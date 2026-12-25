@@ -1,0 +1,272 @@
+import { useMemo, useState } from 'react';
+import { Plus, MapPin, Building2, Trash2, Info, Edit3 } from 'lucide-react';
+import {
+  makePhysical, makeLocations, makeAgencies,
+  type LocationPeriod,
+} from '../../lib/modelDetail';
+import type { Model } from '../../lib/types';
+import type { FullEditorTab } from '../ModelFullEditorModal';
+
+function conv(cm: number) {
+  return { inches: (cm / 2.54).toFixed(1), us: '' };
+}
+
+function MeasureRow({ label, cm, unit = 'cm' }: { label: string; cm: number; unit?: string }) {
+  const [system, setSystem] = useState<'eu' | 'us'>('eu');
+  const val = system === 'eu' ? `${cm} ${unit}` : `${conv(cm).inches} in`;
+  return (
+    <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
+      <div className="flex items-center justify-between">
+        <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">{label}</p>
+        {unit === 'cm' && (
+          <div className="flex rounded border border-[#E5E5E5] overflow-hidden">
+            {(['eu', 'us'] as const).map((s) => (
+              <button
+                key={s}
+                onClick={() => setSystem(s)}
+                className={`px-1.5 py-0.5 text-[8.5px] font-bold uppercase transition-colors ${
+                  system === s ? 'bg-[#111111] text-white' : 'text-[#B0B0B0] hover:text-[#111111]'
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <p className="text-[13px] font-semibold text-[#111111] mt-0.5">{val}</p>
+    </div>
+  );
+}
+
+const LOC_CHIP = {
+  current: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  upcoming: 'bg-sky-50 text-sky-700 border-sky-200',
+  past: 'bg-neutral-100 text-neutral-600 border-neutral-200',
+};
+const LOC_LABEL = { current: 'Attuale', upcoming: 'In arrivo', past: 'Passato' };
+
+export default function DetailsTab({
+  model,
+  onToast,
+  onEditSection,
+}: {
+  model: Model;
+  onToast: (m: string) => void;
+  onEditSection?: (tab: FullEditorTab) => void;
+}) {
+  const phys = useMemo(() => makePhysical(), []);
+  const [locations, setLocations] = useState<LocationPeriod[]>(() => makeLocations(model));
+  const agencies = useMemo(() => makeAgencies(model), [model]);
+  const [addOpen, setAddOpen] = useState(false);
+  const [newCity, setNewCity] = useState('');
+  const [newFrom, setNewFrom] = useState('');
+  const [newTo, setNewTo] = useState('');
+
+  const addPeriod = () => {
+    if (!newCity.trim() || !newFrom) return;
+    setLocations((prev) => [
+      { id: `l${Date.now()}`, city: newCity.trim(), from: newFrom, to: newTo || null, kind: 'upcoming' },
+      ...prev,
+    ]);
+    setAddOpen(false);
+    setNewCity(''); setNewFrom(''); setNewTo('');
+    onToast('Periodo di location aggiunto');
+  };
+
+  const removePeriod = (id: string) => setLocations((prev) => prev.filter((l) => l.id !== id));
+
+  const details: [string, string][] = [
+    ['Ethnicity / Etnia', model.ethnicity || 'Non specificata'],
+    ['Lunghezza capelli', model.hairLength || phys.hairLength],
+    ['Tono pelle', model.skinTone || phys.skin],
+    ['Taglie (IT / US / UK)', `${model.sizes.it} / ${model.sizes.us} / ${model.sizes.uk} · Coppa ${model.cup}`],
+    ['Peso', `${model.weightKg} kg`],
+    ['Denti', model.teethDesc || (model.traits.teeth ? 'Denti perfetti / sorriso regolare' : phys.teeth)],
+    ['Piercing', model.traits.piercings ? 'Sì' : 'No'],
+    ['Tatuaggi', model.traits.tattoos ? (model.tattoosDesc || 'Sì') : 'No'],
+    ['Lentiggini', model.traits.freckles ? 'Sì' : 'No'],
+    ['Cicatrici', model.traits.scars ? 'Sì' : 'No'],
+    ['Sport / Skill', model.sportDesc || (model.skills?.length ? model.skills.join(', ') : phys.sports)],
+    ['Lingue', model.languages?.length ? model.languages.join(', ') : '—'],
+  ];
+
+  const hasSavedReps = Array.isArray(model.representations) && model.representations.length > 0;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Misure & Caratteristiche</h3>
+          {onEditSection && (
+            <button
+              onClick={() => onEditSection('misure')}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E5E5E5] text-[11px] font-medium text-[#111111] hover:bg-[#F8F8F7]"
+            >
+              <Edit3 className="w-3 h-3" /> Modifica Misure
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <MeasureRow label="Altezza" cm={model.heightCm} />
+          <MeasureRow label="Busto" cm={model.bust} />
+          <MeasureRow label="Vita" cm={model.waist} />
+          <MeasureRow label="Fianchi" cm={model.hips} />
+          <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
+            <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">Scarpa</p>
+            <p className="text-[13px] font-semibold text-[#111111] mt-0.5">
+              {model.shoe} EU · {parseInt(model.shoe, 10) - 33} US · {parseInt(model.shoe, 10) - 3.5} UK
+            </p>
+          </div>
+          <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
+            <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">Occhi / Capelli</p>
+            <p className="text-[13px] font-semibold text-[#111111] mt-0.5">{model.eyes} · {model.hair}</p>
+          </div>
+        </div>
+        <div className="mt-2 space-y-1.5">
+          {details.map(([label, value]) => (
+            <div key={label} className="flex items-start gap-3 px-3.5 py-2.5 rounded-lg border border-[#E5E5E5]">
+              <span className="text-[11.5px] text-[#8A8A8A] w-36 shrink-0">{label}</span>
+              <span className="text-[12.5px] text-[#111111]">{value}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Location & Viaggi</h3>
+          <button
+            onClick={() => setAddOpen(true)}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E5E5E5] text-[11px] font-medium text-[#111111] hover:bg-[#F8F8F7] transition-colors"
+          >
+            <Plus className="w-3 h-3" /> Aggiungi Periodo
+          </button>
+        </div>
+        <div className="relative pl-4 space-y-3 border-l border-[#E5E5E5] ml-2">
+          {locations.map((l) => (
+            <div key={l.id} className="relative group">
+              <span className={`absolute -left-[21px] top-2.5 w-2.5 h-2.5 rounded-full border-2 border-white ${
+                l.kind === 'current' ? 'bg-emerald-500' : l.kind === 'upcoming' ? 'bg-sky-500' : 'bg-[#D4D4D4]'
+              }`} />
+              <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-[#E5E5E5] bg-white">
+                <MapPin className="w-3.5 h-3.5 text-[#8A8A8A] shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-[12.5px] font-semibold text-[#111111]">{l.city}</p>
+                  <p className="text-[11px] text-[#8A8A8A]">
+                    {new Date(l.from).toLocaleDateString('it-IT')} → {l.to ? new Date(l.to).toLocaleDateString('it-IT') : 'in corso'}
+                  </p>
+                </div>
+                <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${LOC_CHIP[l.kind]}`}>{LOC_LABEL[l.kind]}</span>
+                {l.kind !== 'current' && (
+                  <button onClick={() => removePeriod(l.id)} className="p-1 opacity-0 group-hover:opacity-100 transition-opacity" aria-label="Rimuovi periodo">
+                    <Trash2 className="w-3 h-3 text-[#B0B0B0] hover:text-red-500" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Agenzie & Rappresentanze</h3>
+          {onEditSection && (
+            <button
+              onClick={() => onEditSection('rappresentanze')}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E5E5E5] text-[11px] font-medium text-[#111111] hover:bg-[#F8F8F7]"
+            >
+              <Edit3 className="w-3 h-3" /> Gestisci Rappresentanze
+            </button>
+          )}
+        </div>
+        <div className="space-y-2">
+          {(model.motherAgencyDetails?.name || model.motherAgency) && (
+            <div className="flex items-center gap-3 px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
+              <div className="w-9 h-9 rounded-lg bg-[#F8F8F7] flex items-center justify-center shrink-0">
+                <Building2 className="w-4 h-4 text-[#6B6B6B]" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-[12.5px] font-semibold text-[#111111]">
+                  {model.motherAgencyDetails?.name || model.motherAgency}
+                </p>
+                <p className="text-[11px] text-[#8A8A8A]">
+                  {model.motherAgencyDetails?.contactName ? `${model.motherAgencyDetails.contactName} · ` : ''}
+                  {model.motherAgencyDetails?.email ? `${model.motherAgencyDetails.email} · ` : ''}
+                  Split {model.motherAgencyDetails?.commissionPct ?? 10}%
+                </p>
+              </div>
+              <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0 bg-[#111111] text-white border-[#111111]">
+                Mother Agency
+              </span>
+            </div>
+          )}
+          {hasSavedReps
+            ? model.representations!.map((rep) => (
+                <div key={rep.id} className="flex items-center gap-3 px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
+                  <div className="w-9 h-9 rounded-lg bg-[#F8F8F7] flex items-center justify-center shrink-0">
+                    <Building2 className="w-4 h-4 text-[#6B6B6B]" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[12.5px] font-semibold text-[#111111]">
+                      {rep.agencyName || 'Agenzia Partner'} · {rep.cityMarket || 'Mercato'}
+                    </p>
+                    <p className="text-[11px] text-[#8A8A8A]">
+                      {rep.startDate ? new Date(rep.startDate).toLocaleDateString('it-IT') : '—'} —{' '}
+                      {rep.endDate ? new Date(rep.endDate).toLocaleDateString('it-IT') : 'in corso'} · Split {rep.commissionSplitPct}%
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0 bg-[#F8F8F7] text-[#525252] border-[#E5E5E5]">
+                    {rep.status}
+                  </span>
+                </div>
+              ))
+            : agencies
+                .filter((a) => a.role !== 'mother')
+                .map((a) => (
+                  <div key={a.id} className="flex items-center gap-3 px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
+                    <div className="w-9 h-9 rounded-lg bg-[#F8F8F7] flex items-center justify-center shrink-0">
+                      <Building2 className="w-4 h-4 text-[#6B6B6B]" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-[12.5px] font-semibold text-[#111111]">{a.name}</p>
+                      <p className="text-[11px] text-[#8A8A8A]">
+                        {new Date(a.contractFrom).toLocaleDateString('it-IT')} — {new Date(a.contractTo).toLocaleDateString('it-IT')} · {a.contact}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0 bg-[#F8F8F7] text-[#6B6B6B] border-[#E5E5E5]">
+                      Placement
+                    </span>
+                  </div>
+                ))}
+        </div>
+        <p className="text-[11px] text-[#B0B0B0] mt-2 flex items-center gap-1">
+          <Info className="w-3 h-3" /> I contratti in scadenza entro 60 giorni generano un alert automatico in cima alla scheda.
+        </p>
+      </div>
+
+      {addOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setAddOpen(false)} />
+          <div className="relative w-full max-w-xs bg-white rounded-2xl shadow-2xl p-5">
+            <h3 className="text-[14px] font-semibold text-[#111111] mb-4">Nuovo periodo location</h3>
+            <input
+              value={newCity}
+              onChange={(e) => setNewCity(e.target.value)}
+              placeholder="Città (es. Parigi — Placement)"
+              className="w-full px-3 py-2 text-[13px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:border-[#E5E5E5] mb-2"
+            />
+            <div className="grid grid-cols-2 gap-2 mb-4">
+              <input type="date" value={newFrom} onChange={(e) => setNewFrom(e.target.value)} className="px-2.5 py-2 text-[12px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:border-[#E5E5E5]" />
+              <input type="date" value={newTo} onChange={(e) => setNewTo(e.target.value)} className="px-2.5 py-2 text-[12px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:border-[#E5E5E5]" />
+            </div>
+            <button onClick={addPeriod} className="w-full py-2 bg-[#111111] text-white text-[12.5px] font-semibold rounded-lg hover:bg-[#2A2A2A] transition-colors">
+              Aggiungi
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,437 @@
+import { useMemo, useState } from 'react';
+import {
+  Check, Lock, Plus, X,
+} from 'lucide-react';
+import type { Model } from '../../lib/types';
+import type { AccountingState } from '../../lib/accountingTypes';
+import {
+  computeChecklistProgress,
+  QUICK_EXTRA_DEPARTMENTS,
+  type Department,
+  type ManagementState,
+  type ModelGovernanceRecord,
+  type PermissionLevel,
+} from '../../lib/managementTypes';
+
+interface Props {
+  models: Model[];
+  management: ManagementState;
+  accounting: AccountingState;
+  searchQuery: string;
+  commissionPermission: PermissionLevel;
+  deletePermission: PermissionLevel;
+  onUpdateModelGovernance: (modelId: string, patch: Partial<ModelGovernanceRecord>) => void;
+  onCreateDepartment: (dept: Omit<Department, 'id'>) => string;
+  onToast: (msg: string) => void;
+}
+
+export default function RosterGovernanceView({
+  models,
+  management,
+  accounting,
+  searchQuery,
+  commissionPermission,
+  deletePermission,
+  onUpdateModelGovernance,
+  onCreateDepartment,
+  onToast,
+}: Props) {
+  const [filterBooker, setFilterBooker] = useState('ALL');
+  const [filterDept, setFilterDept] = useState('ALL');
+  const [filterAgency, setFilterAgency] = useState('ALL');
+  const [filterActive, setFilterActive] = useState<'all' | 'active' | 'inactive'>('all');
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+
+  const revenueByModel = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const tx of accounting.transactions) {
+      if (tx.category === 'agency_fee') continue;
+      map.set(tx.modelId, (map.get(tx.modelId) ?? 0) + tx.amount);
+    }
+    return map;
+  }, [accounting.transactions]);
+
+  const agencies = useMemo(
+    () => Array.from(new Set(models.map((m) => m.motherAgency))).sort(),
+    [models],
+  );
+
+  const rows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return models.filter((m) => {
+      const gov = management.modelGovernance[m.id];
+      if (filterDept !== 'ALL' && gov?.departmentId !== filterDept) return false;
+      if (filterAgency !== 'ALL' && m.motherAgency !== filterAgency) return false;
+      if (filterBooker !== 'ALL' && !(gov?.bookerIds ?? []).includes(filterBooker)) return false;
+      if (filterActive === 'active' && gov && !gov.active) return false;
+      if (filterActive === 'inactive' && (!gov || gov.active)) return false;
+      if (q && !m.name.toLowerCase().includes(q) && !m.motherAgency.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [models, management.modelGovernance, filterDept, filterAgency, filterBooker, filterActive, searchQuery]);
+
+  const editingModel = editingModelId ? models.find((m) => m.id === editingModelId) : undefined;
+  const editingGov = editingModelId ? management.modelGovernance[editingModelId] : undefined;
+
+  const canChangeCommission = commissionPermission !== 'NO_ACCESS';
+  const canToggleActive = deletePermission !== 'NO_ACCESS';
+
+  const ensureAndAssignDepartment = (modelId: string, name: string, color: string, description: string) => {
+    const existing = management.departments.find((d) => d.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      onUpdateModelGovernance(modelId, { departmentId: existing.id });
+      return;
+    }
+    const newId = onCreateDepartment({ name, color, description });
+    onUpdateModelGovernance(modelId, { departmentId: newId });
+    onToast(`Dipartimento "${name}" creato e assegnato`);
+  };
+
+  const toggleBooker = (modelId: string, userId: string) => {
+    const cur = management.modelGovernance[modelId]?.bookerIds ?? [];
+    const next = cur.includes(userId) ? cur.filter((x) => x !== userId) : [...cur, userId];
+    onUpdateModelGovernance(modelId, { bookerIds: next });
+  };
+
+  const toggleChecklist = (modelId: string, itemId: string) => {
+    const cur = management.modelGovernance[modelId]?.checklist ?? {};
+    onUpdateModelGovernance(modelId, { checklist: { ...cur, [itemId]: !cur[itemId] } });
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-2 bg-white border border-[#E5E5E5] rounded-xl p-3">
+        <select
+          value={filterDept}
+          onChange={(e) => setFilterDept(e.target.value)}
+          className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg outline-none"
+        >
+          <option value="ALL">Tutti i dipartimenti</option>
+          {management.departments.map((d) => (
+            <option key={d.id} value={d.id}>{d.name}</option>
+          ))}
+        </select>
+        <select
+          value={filterBooker}
+          onChange={(e) => setFilterBooker(e.target.value)}
+          className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg outline-none"
+        >
+          <option value="ALL">Tutti i booker</option>
+          {management.users.map((u) => (
+            <option key={u.id} value={u.id}>{u.name}</option>
+          ))}
+        </select>
+        <select
+          value={filterAgency}
+          onChange={(e) => setFilterAgency(e.target.value)}
+          className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg outline-none"
+        >
+          <option value="ALL">Tutte le Mother Agency</option>
+          {agencies.map((a) => (
+            <option key={a} value={a}>{a}</option>
+          ))}
+        </select>
+        <select
+          value={filterActive}
+          onChange={(e) => setFilterActive(e.target.value as typeof filterActive)}
+          className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg outline-none"
+        >
+          <option value="all">Stato: Tutti</option>
+          <option value="active">Solo Active</option>
+          <option value="inactive">Solo Inactive</option>
+        </select>
+        <span className="ml-auto text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+          {rows.length} profili
+        </span>
+      </div>
+
+      {/* Table */}
+      <div className="rounded-xl border border-[#E5E5E5] bg-white overflow-x-auto">
+        <table className="w-full text-left border-collapse text-[12.5px]">
+          <thead>
+            <tr className="bg-[#FAFAF9] border-b border-[#E5E5E5] text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+              <th className="px-5 py-3">Modella</th>
+              <th className="px-3 py-3">Dipartimento</th>
+              <th className="px-3 py-3 text-center">Comm. %</th>
+              <th className="px-3 py-3">Booker &amp; Scouter</th>
+              <th className="px-3 py-3">Documenti</th>
+              <th className="px-3 py-3 text-right">Fatturato</th>
+              <th className="px-4 py-3 text-center">Stato</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#EFEFED]">
+            {rows.map((m) => {
+              const gov = management.modelGovernance[m.id];
+              const dept = management.departments.find((d) => d.id === gov?.departmentId);
+              const chk = computeChecklistProgress(gov, management.config.checklistItems);
+              const rev = revenueByModel.get(m.id) ?? 0;
+              return (
+                <tr
+                  key={m.id}
+                  onClick={() => setEditingModelId(m.id)}
+                  className="hover:bg-[#FAFAF9] cursor-pointer transition-colors"
+                >
+                  <td className="px-5 py-3">
+                    <div className="flex items-center gap-3">
+                      <img src={m.cover} alt={m.name} className="w-9 h-12 rounded-md object-cover border border-[#E5E5E5] shrink-0" />
+                      <div>
+                        <p className="font-semibold text-[#111111]">{m.name}</p>
+                        <p className="text-[11px] text-[#8A8A8A]">Mother Agency: {m.motherAgency}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-3 py-3">
+                    {dept ? (
+                      <span
+                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold text-white"
+                        style={{ backgroundColor: dept.color }}
+                      >
+                        {dept.name}
+                      </span>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
+                  <td className="px-3 py-3 text-center">
+                    <span className="px-2 py-0.5 rounded bg-[#F8F8F7] border border-[#E5E5E5] font-semibold text-[#111111] tabular-nums">
+                      {gov?.commissionPct ?? 20}%
+                    </span>
+                  </td>
+                  <td className="px-3 py-3">
+                    <div className="flex flex-wrap gap-1">
+                      {(gov?.bookerIds ?? []).map((uid) => {
+                        const u = management.users.find((x) => x.id === uid);
+                        if (!u) return null;
+                        return (
+                          <span
+                            key={uid}
+                            className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white"
+                            style={{ backgroundColor: u.color }}
+                          >
+                            {u.name}
+                          </span>
+                        );
+                      })}
+                      {gov?.scouterName && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F8F8F7] border border-[#E5E5E5] text-[#6B6B6B]">
+                          Scouter: {gov.scouterName}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-3 py-3 w-36">
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 h-1.5 rounded-full bg-[#EFEFED] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            chk.pct === 100 ? 'bg-emerald-500' : chk.pct >= 66 ? 'bg-amber-500' : 'bg-red-500'
+                          }`}
+                          style={{ width: `${chk.pct}%` }}
+                        />
+                      </div>
+                      <span className="text-[10.5px] font-semibold text-[#6B6B6B] tabular-nums">{chk.done}/{chk.total}</span>
+                    </div>
+                  </td>
+                  <td className="px-3 py-3 text-right font-semibold text-[#111111] tabular-nums">
+                    €{rev.toLocaleString('it-IT')}
+                  </td>
+                  <td className="px-4 py-3 text-center">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                        gov?.active !== false
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-neutral-100 text-neutral-500 border-neutral-200'
+                      }`}
+                    >
+                      {gov?.active !== false ? 'Active' : 'Inactive'}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Quick Edit Drawer */}
+      {editingModel && editingGov && (
+        <div className="fixed inset-0 z-[70] flex">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setEditingModelId(null)} />
+          <div className="relative ml-auto w-full max-w-[440px] h-full bg-white border-l border-[#E5E5E5] shadow-2xl flex flex-col">
+            <div className="flex items-center gap-3 px-6 h-16 border-b border-[#E5E5E5] shrink-0">
+              <img src={editingModel.cover} alt={editingModel.name} className="w-9 h-12 rounded-md object-cover border border-[#E5E5E5]" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[14px] font-semibold text-[#111111] truncate">{editingModel.name}</p>
+                <p className="text-[11px] text-[#8A8A8A]">Governance &amp; Commissioni</p>
+              </div>
+              <button onClick={() => setEditingModelId(null)} className="p-1.5 rounded-md hover:bg-[#F8F8F7]">
+                <X className="w-4 h-4 text-[#6B6B6B]" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              {/* Department */}
+              <div>
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-2">Dipartimento</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {management.departments.map((d) => {
+                    const active = editingGov.departmentId === d.id;
+                    return (
+                      <button
+                        key={d.id}
+                        onClick={() => {
+                          onUpdateModelGovernance(editingModel.id, { departmentId: d.id });
+                          onToast(`${editingModel.name} spostata in ${d.name}`);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold border transition-colors ${
+                          active ? 'text-white border-transparent' : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111]'
+                        }`}
+                        style={active ? { backgroundColor: d.color } : undefined}
+                      >
+                        {d.name}
+                      </button>
+                    );
+                  })}
+                  {QUICK_EXTRA_DEPARTMENTS.filter(
+                    (extra) => !management.departments.some((d) => d.name.toLowerCase() === extra.name.toLowerCase()),
+                  ).map((extra) => (
+                    <button
+                      key={extra.name}
+                      onClick={() =>
+                        ensureAndAssignDepartment(editingModel.id, extra.name, extra.color, extra.description)
+                      }
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium border border-dashed border-[#D4D4D4] text-[#6B6B6B] hover:border-[#111111] hover:text-[#111111]"
+                    >
+                      <Plus className="w-3 h-3" /> {extra.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Commission % */}
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+                    Commissione Agenzia %
+                  </p>
+                  <span className="text-[13px] font-semibold text-[#111111] tabular-nums">
+                    {editingGov.commissionPct}%
+                  </span>
+                </div>
+                {canChangeCommission ? (
+                  <>
+                    <input
+                      type="range"
+                      min={10}
+                      max={35}
+                      value={editingGov.commissionPct}
+                      onChange={(e) =>
+                        onUpdateModelGovernance(editingModel.id, { commissionPct: Number(e.target.value) })
+                      }
+                      className="w-full accent-[#111111]"
+                    />
+                    <div className="flex justify-between text-[10.5px] text-[#8A8A8A] mt-1">
+                      <span>10%</span>
+                      <span>Sincronizzato con Accounting</span>
+                      <span>35%</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#F8F8F7] border border-[#E5E5E5] text-[12px] text-[#8A8A8A]">
+                    <Lock className="w-3.5 h-3.5" /> Il ruolo simulato non dispone del permesso ChangeModelCommission.
+                  </div>
+                )}
+              </div>
+
+              {/* Bookers */}
+              <div>
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-2">Booker Assegnati</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {management.users.map((u) => {
+                    const assigned = editingGov.bookerIds.includes(u.id);
+                    return (
+                      <button
+                        key={u.id}
+                        onClick={() => toggleBooker(editingModel.id, u.id)}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border transition-colors ${
+                          assigned ? 'text-white border-transparent' : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111]'
+                        }`}
+                        style={assigned ? { backgroundColor: u.color } : undefined}
+                      >
+                        {assigned && <Check className="w-3 h-3" />}
+                        {u.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Scouter */}
+              <div>
+                <label className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A] block mb-1.5">
+                  Scouter
+                </label>
+                <input
+                  value={editingGov.scouterName}
+                  onChange={(e) => onUpdateModelGovernance(editingModel.id, { scouterName: e.target.value })}
+                  className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg border border-transparent outline-none focus:bg-white focus:border-[#E5E5E5]"
+                />
+              </div>
+
+              {/* Document Checklist */}
+              <div>
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-2">
+                  Checklist Documenti
+                </p>
+                <div className="space-y-2">
+                  {management.config.checklistItems.map((item) => {
+                    const done = Boolean(editingGov.checklist[item.id]);
+                    return (
+                      <label
+                        key={item.id}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-[#E5E5E5] cursor-pointer hover:bg-[#FAFAF9] text-[12px]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={done}
+                          onChange={() => toggleChecklist(editingModel.id, item.id)}
+                          className="accent-[#111111]"
+                        />
+                        <span className="flex-1 text-[#111111] font-medium">{item.label}</span>
+                        {item.required && (
+                          <span className="text-[9.5px] uppercase font-bold text-[#8A8A8A]">Obbl.</span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Active / Inactive */}
+              <div className="pt-4 border-t border-[#E5E5E5] flex items-center justify-between">
+                <div>
+                  <p className="text-[12.5px] font-semibold text-[#111111]">Stato Profilo</p>
+                  <p className="text-[11px] text-[#8A8A8A]">Attiva o sospendi temporaneamente dal roster.</p>
+                </div>
+                <button
+                  disabled={!canToggleActive}
+                  onClick={() =>
+                    onUpdateModelGovernance(editingModel.id, { active: !editingGov.active })
+                  }
+                  className={`px-3.5 py-1.5 rounded-lg text-[12px] font-semibold border disabled:opacity-40 ${
+                    editingGov.active
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-neutral-300 bg-neutral-100 text-neutral-700'
+                  }`}
+                >
+                  {editingGov.active ? 'Active' : 'Inactive'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Maison Nova — Model & Talent Management",
+  "description": "Gestionale per agenzia di moda importato da GitHub con roster modelle, filtri avanzati, lookalike, package casting e votazioni clienti.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
