@@ -1,4 +1,5 @@
-export type PackageStatus = 'draft' | 'sent' | 'active' | 'expired';
+export type PackageStatus = 'draft' | 'sent' | 'active' | 'expired' | 'archived';
+export type PackageBucket = 'draft' | 'sent' | 'archived';
 export type ClientFeedbackState = 'none' | 'shortlist' | 'request_option';
 
 export const DEFAULT_PACKAGE_ROLES = ['MODELS', 'ACTRESS', 'INFLUENCERS', 'NEW FACES'] as const;
@@ -14,6 +15,7 @@ export interface PackageModelItem {
   role: string;
   books: PackageModelBooks;
   selectedPhotos: string[];
+  selectedPolasCategories?: string[];
   note: string;
   aiMicroNote?: string;
 }
@@ -57,6 +59,7 @@ export interface CuratedPackage {
   items: PackageModelItem[];
   recipients: PackageRecipient[];
   feedbacks: ClientFeedback[];
+  showSocialLinks?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -84,6 +87,7 @@ export const PACKAGE_STATUS_LABELS: Record<PackageStatus, string> = {
   sent: 'Inviato',
   active: 'Attivo',
   expired: 'Scaduto',
+  archived: 'Archiviato',
 };
 
 export const PACKAGE_STATUS_STYLES: Record<PackageStatus, string> = {
@@ -91,7 +95,39 @@ export const PACKAGE_STATUS_STYLES: Record<PackageStatus, string> = {
   sent: 'bg-sky-50 text-sky-800 border-sky-200',
   active: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   expired: 'bg-red-50 text-red-700 border-red-200',
+  archived: 'bg-stone-100 text-stone-600 border-stone-200',
 };
+
+export const PACKAGE_BUCKET_LABELS: Record<PackageBucket, string> = {
+  draft: 'Bozze',
+  sent: 'Inviati',
+  archived: 'Archiviati',
+};
+
+export function isPackageExpired(expiresAt: string): boolean {
+  if (!expiresAt) return false;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  return expiresAt.slice(0, 10) < todayIso;
+}
+
+export function getPackageBucket(pkg: Pick<CuratedPackage, 'status' | 'expiresAt'>): PackageBucket {
+  if (pkg.status === 'archived' || pkg.status === 'expired') return 'archived';
+  if (pkg.status === 'draft') return 'draft';
+  if (isPackageExpired(pkg.expiresAt)) return 'archived';
+  return 'sent';
+}
+
+export function buildArchiveTogglePatch(pkg: CuratedPackage): Partial<CuratedPackage> {
+  const bucket = getPackageBucket(pkg);
+  const now = new Date().toISOString();
+  if (bucket === 'archived') {
+    const nextExpiry = isPackageExpired(pkg.expiresAt)
+      ? new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)
+      : pkg.expiresAt;
+    return { status: 'draft', expiresAt: nextExpiry, updatedAt: now };
+  }
+  return { status: 'archived', updatedAt: now };
+}
 
 export function createTrackingToken(): string {
   return `trk_${Math.random().toString(36).slice(2, 10)}`;

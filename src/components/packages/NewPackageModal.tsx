@@ -3,6 +3,7 @@ import { Sparkles, X } from 'lucide-react';
 import type { Model } from '../../lib/types';
 import type { BookingProject } from '../../lib/bookingTypes';
 import { DEFAULT_PACKAGE_ROLES } from '../../lib/packageTypes';
+import { usePolasCategories } from '../../lib/polasCategories';
 
 interface Props {
   models: Model[];
@@ -17,6 +18,7 @@ interface Props {
     role: string;
     note: string;
     modelIds: string[];
+    selectedPolasCategories?: string[];
   }) => void;
 }
 
@@ -27,6 +29,7 @@ export default function NewPackageModal({
   onClose,
   onCreate,
 }: Props) {
+  const { categories: polasCategories } = usePolasCategories();
   const [title, setTitle] = useState(
     selectedModelIds.length ? `Selezione Casting (${selectedModelIds.length} Talenti)` : 'Nuova Selezione Casting',
   );
@@ -35,8 +38,15 @@ export default function NewPackageModal({
   const [expiresAt, setExpiresAt] = useState('2027-01-15');
   const [role, setRole] = useState<string>('MODELS');
   const [note, setNote] = useState('');
+  const [polasSelection, setPolasSelection] = useState<string[]>([]);
 
   const selectedModels = models.filter((m) => selectedModelIds.includes(m.id));
+
+  const togglePolasCategory = (cat: string) => {
+    setPolasSelection((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat],
+    );
+  };
 
   const submit = () => {
     const cleanClient =
@@ -51,6 +61,7 @@ export default function NewPackageModal({
       role,
       note,
       modelIds: selectedModelIds,
+      selectedPolasCategories: polasSelection.length > 0 ? polasSelection : undefined,
     });
   };
 
@@ -65,7 +76,7 @@ export default function NewPackageModal({
           </button>
         </div>
 
-        <div className="px-6 py-5 space-y-3.5">
+        <div className="px-6 py-5 space-y-3.5 max-h-[75vh] overflow-y-auto">
           <div>
             <label className="text-[11.5px] font-medium text-[#111111] block mb-1">Titolo Package</label>
             <input
@@ -126,6 +137,45 @@ export default function NewPackageModal({
                   <option key={r} value={r}>{r}</option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-[11.5px] font-medium text-[#111111] block mb-1">
+              Sottocategorie Polas da includere
+            </label>
+            <p className="text-[10.5px] text-[#8A8A8A] mb-2">
+              Lascia su “Tutte” oppure seleziona solo quelle richieste (es. Polas Mani).
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPolasSelection([])}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                  polasSelection.length === 0
+                    ? 'bg-[#111111] text-white border-[#111111]'
+                    : 'bg-[#F8F8F7] text-[#525252] border-[#E5E5E5] hover:border-[#111111]'
+                }`}
+              >
+                Tutte
+              </button>
+              {polasCategories.map((cat) => {
+                const active = polasSelection.includes(cat);
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => togglePolasCategory(cat)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                      active
+                        ? 'bg-[#111111] text-white border-[#111111]'
+                        : 'bg-white text-[#525252] border-[#E5E5E5] hover:border-[#111111]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

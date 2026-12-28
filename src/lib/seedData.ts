@@ -2,7 +2,8 @@ export interface SeedModelRow {
   id: string;
   slug: string;
   name: string;
-  division: string;
+  division: 'Women' | 'Men';
+  departments: Array<'Image' | 'Main' | 'New Faces'>;
   status: string;
   status_note: string;
   city: string;
@@ -14,6 +15,7 @@ export interface SeedModelRow {
   shoe: string;
   eyes: string;
   hair: string;
+  hairstyle?: string;
   ethnicity?: string;
   tags: string[];
   description: string;
@@ -34,6 +36,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "slug": "alessia-moretti",
     "name": "Alessia Moretti",
     "division": "Women",
+    "departments": ["Image", "Main"],
     "status": "in-town",
     "status_note": "In Town - Milano",
     "city": "Milano",
@@ -44,7 +47,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "hips": 89,
     "shoe": "39",
     "eyes": "Verdi",
-    "hair": "Castano",
+    "hair": "Castano chiaro",
+    "hairstyle": "Lunghi",
     "ethnicity": "European / White",
     "tags": [
       "Runway",
@@ -79,6 +83,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "slug": "sofia-lindqvist",
     "name": "Sofia Lindqvist",
     "division": "Women",
+    "departments": ["Main"],
     "status": "on-option",
     "status_note": "Opzione 1 - Dior",
     "city": "Milano",
@@ -89,7 +94,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "hips": 90,
     "shoe": "40",
     "eyes": "Azzurri",
-    "hair": "Biondo",
+    "hair": "Platino",
+    "hairstyle": "Lunghi",
     "ethnicity": "European / White",
     "tags": [
       "Runway",
@@ -122,6 +128,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "slug": "camila-reyes",
     "name": "Camila Reyes",
     "division": "Women",
+    "departments": ["Main"],
     "status": "travelling",
     "status_note": "Travelling - Parigi",
     "city": "Parigi",
@@ -133,6 +140,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "shoe": "39",
     "eyes": "Marroni",
     "hair": "Castano scuro",
+    "hairstyle": "Treccine",
     "ethnicity": "Hispanic / Latina",
     "tags": [
       "Commercial",
@@ -164,7 +172,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "id": "seed-yuki-tanaka",
     "slug": "yuki-tanaka",
     "name": "Yuki Tanaka",
-    "division": "New Faces",
+    "division": "Women",
+    "departments": ["New Faces"],
     "status": "available",
     "status_note": "Available",
     "city": "Tokyo",
@@ -175,7 +184,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "hips": 86,
     "shoe": "38",
     "eyes": "Neri",
-    "hair": "Nero",
+    "hair": "Neri",
+    "hairstyle": "Medi",
     "ethnicity": "East Asian",
     "tags": [
       "Beauty",
@@ -208,6 +218,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "slug": "lena-kowalski",
     "name": "Lena Kowalski",
     "division": "Women",
+    "departments": ["Main"],
     "status": "in-town",
     "status_note": "In Town - Milano",
     "city": "Milano",
@@ -218,7 +229,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "hips": 88,
     "shoe": "40",
     "eyes": "Azzurri",
-    "hair": "Biondo cenere",
+    "hair": "Cenere",
+    "hairstyle": "Lunghi",
     "ethnicity": "European / White",
     "tags": [
       "Runway",
@@ -250,7 +262,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "id": "seed-zoe-laurent",
     "slug": "zoe-laurent",
     "name": "Zoe Laurent",
-    "division": "Direct",
+    "division": "Women",
+    "departments": ["Image"],
     "status": "on-option",
     "status_note": "Opzione 2 - Vogue IT",
     "city": "Milano",
@@ -261,13 +274,14 @@ export const SEED_MODELS: SeedModelRow[] = [
     "hips": 89,
     "shoe": "39",
     "eyes": "Verdi",
-    "hair": "Rossi",
+    "hair": "Biondo scuro",
+    "hairstyle": "Medi",
     "ethnicity": "European / White",
     "tags": [
       "Editorial",
       "Beauty"
     ],
-    "description": "Capelli rossi rari, pelle di porcellana, volto da copertina. Booking diretto, nessuna madre agenzia.",
+    "description": "Capelli biondo scuro naturali, pelle di porcellana, volto da copertina. Booking diretto, nessuna madre agenzia.",
     "cover": "https://images.pexels.com/photos/39168902/pexels-photo-39168902.jpeg?auto=compress&cs=tinysrgb&fit=crop&w=600&h=800",
     "photos": [
       "https://images.pexels.com/photos/19222076/pexels-photo-19222076.jpeg?auto=compress&cs=tinysrgb&fit=crop&w=600&h=800",
@@ -293,7 +307,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "id": "seed-maja-novak",
     "slug": "maja-novak",
     "name": "Maja Novak",
-    "division": "New Faces",
+    "division": "Women",
+    "departments": ["New Faces"],
     "status": "available",
     "status_note": "Available",
     "city": "Milano",
@@ -304,11 +319,12 @@ export const SEED_MODELS: SeedModelRow[] = [
     "hips": 87,
     "shoe": "40",
     "eyes": "Grigi",
-    "hair": "Castano",
+    "hair": "Biondo scuro",
+    "hairstyle": "Lunghi",
     "ethnicity": "European / White",
     "tags": [
       "Runway",
-      "New Faces"
+      "Editorial"
     ],
     "description": "Sfilata pura: spalle non larghe ma linea dritta, altezza 181, cresciuta di 3cm nell ultimo anno.",
     "cover": "https://images.pexels.com/photos/3378893/pexels-photo-3378893.jpeg?auto=compress&cs=tinysrgb&fit=crop&w=600&h=800",
@@ -337,6 +353,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "slug": "ines-fernandez",
     "name": "Ines Fernandez",
     "division": "Women",
+    "departments": ["Main"],
     "status": "travelling",
     "status_note": "Travelling - New York",
     "city": "New York",
@@ -346,8 +363,9 @@ export const SEED_MODELS: SeedModelRow[] = [
     "waist": 60,
     "hips": 91,
     "shoe": "39",
-    "eyes": "Marroni",
-    "hair": "Castano",
+    "eyes": "Hazel",
+    "hair": "Castano chiaro",
+    "hairstyle": "Lunghi",
     "ethnicity": "Hispanic / Latina",
     "tags": [
       "Swimwear",
@@ -380,6 +398,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "slug": "nikolai-petrov",
     "name": "Nikolai Petrov",
     "division": "Men",
+    "departments": ["Image", "Main"],
     "status": "in-town",
     "status_note": "In Town - Milano",
     "city": "Milano",
@@ -391,6 +410,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "shoe": "43",
     "eyes": "Azzurri",
     "hair": "Biondo",
+    "hairstyle": "Corti",
     "ethnicity": "European / White",
     "tags": [
       "Runway",
@@ -423,6 +443,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "slug": "adama-diallo",
     "name": "Adama Diallo",
     "division": "Men",
+    "departments": ["Main"],
     "status": "on-option",
     "status_note": "Opzione 1 - Prada",
     "city": "Milano",
@@ -432,8 +453,9 @@ export const SEED_MODELS: SeedModelRow[] = [
     "waist": 78,
     "hips": 94,
     "shoe": "44",
-    "eyes": "Marrone scuro",
-    "hair": "Nero",
+    "eyes": "Marroni",
+    "hair": "Neri",
+    "hairstyle": "Afro",
     "ethnicity": "Black / African Descent",
     "tags": [
       "Runway",
@@ -465,7 +487,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "id": "seed-luca-bianchi",
     "slug": "luca-bianchi",
     "name": "Luca Bianchi",
-    "division": "New Faces",
+    "division": "Men",
+    "departments": ["New Faces"],
     "status": "available",
     "status_note": "Available",
     "city": "Milano",
@@ -476,11 +499,12 @@ export const SEED_MODELS: SeedModelRow[] = [
     "hips": 91,
     "shoe": "43",
     "eyes": "Verdi",
-    "hair": "Castano",
+    "hair": "Castano scuro",
+    "hairstyle": "Corti",
     "ethnicity": "European / White",
     "tags": [
       "Commercial",
-      "New Faces",
+      "Editorial",
       "Beauty"
     ],
     "description": "Nuovo volto italiano, sorriso commerciale, ottimo per e-commerce e catalogo premium.",
@@ -509,7 +533,8 @@ export const SEED_MODELS: SeedModelRow[] = [
     "id": "seed-theo-marchand",
     "slug": "theo-marchand",
     "name": "Theo Marchand",
-    "division": "Direct",
+    "division": "Men",
+    "departments": ["Image"],
     "status": "in-town",
     "status_note": "In Town - Milano",
     "city": "Milano",
@@ -521,6 +546,7 @@ export const SEED_MODELS: SeedModelRow[] = [
     "shoe": "43",
     "eyes": "Verdi",
     "hair": "Castano scuro",
+    "hairstyle": "Rasati",
     "ethnicity": "European / White",
     "tags": [
       "Editorial",

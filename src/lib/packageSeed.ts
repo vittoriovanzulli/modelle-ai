@@ -1,5 +1,6 @@
 import { SEED_MODELS } from './seedData';
 import type { CuratedPackage } from './packageTypes';
+import { isSeedDisabled } from './seedControl';
 
 export const PACKAGES_STORAGE_KEY = 'maison_nova_packages_v2';
 
@@ -277,13 +278,13 @@ export function createInitialPackages(): CuratedPackage[] {
 export function loadPackagesState(): CuratedPackage[] {
   try {
     const raw = localStorage.getItem(PACKAGES_STORAGE_KEY);
-    if (!raw) return createInitialPackages();
+    if (!raw) return isSeedDisabled() ? [] : createInitialPackages();
     const parsed = JSON.parse(raw) as CuratedPackage[];
     if (Array.isArray(parsed)) return parsed;
   } catch {
-    // Fallback to initial seed
+    // Fallback to initial seed or clean state
   }
-  return createInitialPackages();
+  return isSeedDisabled() ? [] : createInitialPackages();
 }
 
 export function savePackagesState(packages: CuratedPackage[]): void {

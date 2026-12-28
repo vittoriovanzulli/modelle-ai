@@ -39,7 +39,7 @@ import {
   type GlobalCommandAiResponse,
 } from '../lib/globalCommandAi';
 import type { CuratedPackage } from '../lib/packageTypes';
-import type { Model } from '../lib/types';
+import { formatBoardDepartmentBadge, type Model } from '../lib/types';
 import type { UsageRightsContract } from '../lib/usageRightsTypes';
 
 export type CommandNavView =
@@ -506,12 +506,13 @@ export default function GlobalCommandBar({
           m.lastName,
           m.stageName,
           m.division,
+          ...(m.departments ?? []),
           m.city,
           m.motherAgency,
           m.motherAgencyDetails?.name,
           m.eyes,
           m.hair,
-          m.hairLength,
+          m.hairstyle,
           m.booker,
           m.nationality,
           m.ethnicity,
@@ -533,8 +534,8 @@ export default function GlobalCommandBar({
         id: `model-${m.id}`,
         group: 'Modelle',
         title: m.name,
-        subtitle: `${m.division} · ${m.heightCm} cm · Occhi ${m.eyes} · Capelli ${m.hair} · ${m.city}${m.motherAgency ? ` · MA: ${m.motherAgency}` : ''}`,
-        badge: m.status === 'in-town' ? 'In Town' : m.division,
+        subtitle: `${formatBoardDepartmentBadge(m)} · ${m.heightCm > 0 ? `${m.heightCm} cm` : '—'} · Occhi ${m.eyes} · Capelli ${m.hair} (${m.hairstyle}) · ${m.city}${m.motherAgency ? ` · MA: ${m.motherAgency}` : ''}`,
+        badge: m.status === 'in-town' ? 'In Town' : formatBoardDepartmentBadge(m),
         badgeTone: m.status === 'in-town' ? 'emerald' : 'neutral',
         icon: <User className="w-4 h-4" />,
         action: () => {
@@ -602,7 +603,7 @@ export default function GlobalCommandBar({
     // 3. CLIENTI & CONTATTI (+ Mother Agencies)
     const matchedClients = clients
       .filter((c) => {
-        const blob = [c.name, c.legalName, c.category, c.email, c.city, c.vatNumber, c.billingAddress, c.notes]
+        const blob = [c.name, c.legalName, c.clientType, c.email, c.city, c.vatNumber, c.billingAddress, c.notes]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -615,7 +616,7 @@ export default function GlobalCommandBar({
         id: `client-${c.id}`,
         group: 'Clienti & Contatti',
         title: c.name,
-        subtitle: `${c.category}${c.city ? ` · ${c.city}` : ''}${c.email ? ` · ${c.email}` : ''}`,
+        subtitle: `${c.clientType}${c.city ? ` · ${c.city}` : ''}${c.email ? ` · ${c.email}` : ''}`,
         badge: 'Brand',
         badgeTone: 'neutral',
         icon: <Building2 className="w-4 h-4" />,

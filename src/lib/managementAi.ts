@@ -2,11 +2,7 @@ import type { AgencySettings, Model } from './types';
 import type { AccountingState } from './accountingTypes';
 import type { BookingState } from './bookingTypes';
 import { ACCOUNTING_TODAY } from './accountingSeed';
-import {
-  computeChecklistProgress,
-  type ManagementState,
-  type WebsiteDivision,
-} from './managementTypes';
+import type { ManagementState, WebsiteDivision } from './managementTypes';
 
 export interface RosterInsight {
   id: string;
@@ -114,28 +110,97 @@ export function computeRosterInsights(
   return insights;
 }
 
+export interface ComplianceIssue {
+  label: string;
+  severity: 'critical' | 'warning';
+  docType?: Model['documentsList'] extends Array<infer T> | undefined
+    ? T extends { type: infer D }
+      ? D
+      : never
+    : never;
+}
+
 export interface ComplianceAlert {
   model: Model;
   severity: 'critical' | 'warning';
   missingItems: string[];
+  issues: ComplianceIssue[];
   upcomingConfirmedEventTitle?: string;
   upcomingDate?: string;
 }
 
-function daysUntil(iso: string | null | undefined, ref = ACCOUNTING_TODAY): number | null {
-  if (!iso) return null;
+export function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function daysUntilDate(iso: string | null | undefined, ref = getTodayIso()): number | null {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso.trim())) return null;
   const [ry, rm, rd] = ref.split('-').map(Number);
-  const [ty, tm, td] = iso.split('-').map(Number);
+  const [ty, tm, td] = iso.trim().split('-').map(Number);
   return Math.round(
     (new Date(ty, (tm || 1) - 1, td || 1).getTime() - new Date(ry, (rm || 1) - 1, rd || 1).getTime()) /
       86400000,
   );
 }
 
+const DOC_TYPE_LABELS: Record<'passport' | 'id_card' | 'visa' | 'medical' | 'contract', string> = {
+  passport: 'Passaporto',
+  id_card: "Carta d'Identità",
+  visa: 'Permesso di Soggiorno / Visto',
+  medical: 'Certificato Medico',
+  contract: 'Contratto Agenzia',
+};
+
+function evaluateDocIssue(
+  label: string,
+  status: string | undefined,
+  expiryDate: string | null | undefined,
+  refToday: string,
+): { label: string; severity: 'critical' | 'warning' } | null {
+  const normStatus = (status ?? '').trim().toLowerCase();
+  const isExplicitlyMissing = normStatus === 'mancante' || normStatus === 'missing';
+  const days = daysUntilDate(expiryDate, refToday);
+
+  if (days !== null) {
+    // If postponed beyond 30 days in the future (and not explicitly missing), never raise an alert
+    if (days > 30 && !isExplicitlyMissing) {
+      return null;
+    }
+    if (isExplicitlyMissing) {
+      return { label: `${label} mancante`, severity: 'critical' };
+    }
+    if (days < 0) {
+      return { label: `${label} scaduto`, severity: 'critical' };
+    }
+    if (days <= 30) {
+      return {
+        label: days === 0 ? `${label} in scadenza oggi` : `${label} in scadenza tra ${days} giorni`,
+        severity: 'warning',
+      };
+    }
+    return null;
+  }
+
+  // No expiry date recorded
+  if (isExplicitlyMissing) {
+    return { label: `${label} mancante`, severity: 'critical' };
+  }
+  if (normStatus === 'scaduto' || normStatus === 'expired') {
+    return { label: `${label} scaduto`, severity: 'critical' };
+  }
+  // Valid / received without expiry date -> no alert
+  return null;
+}
+
 export function computeComplianceAlerts(
   models: Model[],
   management: ManagementState,
   booking: BookingState,
+  refToday = getTodayIso(),
 ): ComplianceAlert[] {
   const alerts: ComplianceAlert[] = [];
 
@@ -143,47 +208,88 @@ export function computeComplianceAlerts(
     const gov = management.modelGovernance[model.id];
     if (gov && !gov.active) continue;
 
-    const missing: string[] = [];
-    const chk = computeChecklistProgress(gov, management.config.checklistItems);
-    missing.push(...chk.missingLabels);
+    const issues: ComplianceIssue[] = [];
+    const seenLabels = new Set<string>();
+    const pushIssue = (issue: ComplianceIssue | null) => {
+      if (!issue || seenLabels.has(issue.label)) return;
+      seenLabels.add(issue.label);
+      issues.push(issue);
+    };
 
-    const passDays = daysUntil(model.passportExpiry);
-    if (passDays !== null && passDays <= 45) {
-      missing.push(passDays < 0 ? 'Passaporto scaduto' : `Passaporto in scadenza tra ${passDays} gg`);
+    const docs = Array.isArray(model.documentsList) ? model.documentsList : [];
+    const handledDocTypes = new Set<string>();
+
+    // 1. Single source of truth: evaluate every document stored inside model.documentsList
+    for (const doc of docs) {
+      handledDocTypes.add(doc.type);
+      const label = DOC_TYPE_LABELS[doc.type] ?? doc.type;
+      const evaluated = evaluateDocIssue(label, doc.status, doc.expiryDate || null, refToday);
+      if (evaluated) {
+        pushIssue({ ...evaluated, docType: doc.type });
+      }
     }
 
-    const contractDays = daysUntil(gov?.docExpiries.contract);
-    if (contractDays !== null && contractDays <= 30) {
-      missing.push(contractDays < 0 ? 'Contratto scaduto' : `Contratto in scadenza tra ${contractDays} gg`);
+    // 2. Fallback to legacy fields ONLY for doc types not present in model.documentsList
+    if (!handledDocTypes.has('passport') && model.passportExpiry) {
+      const evaluated = evaluateDocIssue('Passaporto', 'Valido', model.passportExpiry, refToday);
+      if (evaluated) pushIssue({ ...evaluated, docType: 'passport' });
+    }
+    if (!handledDocTypes.has('visa') && model.visaExpiry) {
+      const evaluated = evaluateDocIssue('Permesso di Soggiorno / Visto', 'Valido', model.visaExpiry, refToday);
+      if (evaluated) pushIssue({ ...evaluated, docType: 'visa' });
+    }
+    if (!handledDocTypes.has('contract') && gov?.docExpiries.contract) {
+      const evaluated = evaluateDocIssue('Contratto Agenzia', 'Valido', gov.docExpiries.contract, refToday);
+      if (evaluated) pushIssue({ ...evaluated, docType: 'contract' });
+    }
+    if (!handledDocTypes.has('medical') && gov?.docExpiries.medical) {
+      const evaluated = evaluateDocIssue('Certificato Medico', 'Valido', gov.docExpiries.medical, refToday);
+      if (evaluated) pushIssue({ ...evaluated, docType: 'medical' });
     }
 
-    const medicalDays = daysUntil(gov?.docExpiries.medical);
-    if (medicalDays !== null && medicalDays <= 30) {
-      missing.push(medicalDays < 0 ? 'Certificato medico scaduto' : `Cert. medico in scadenza tra ${medicalDays} gg`);
+    // 3. Checklist items (skip any doc already explicitly tracked by model.documentsList)
+    for (const item of management.config.checklistItems) {
+      if (!item.required) continue;
+      if (/contratto\s+(?:di\s+)?rappresentanza/i.test(item.label)) continue;
+      const low = item.label.toLowerCase();
+      if ((item.id === 'chk-contract' || low.includes('contratto')) && handledDocTypes.has('contract')) continue;
+      if (
+        (item.id === 'chk-passport' || low.includes('passaport')) &&
+        (handledDocTypes.has('passport') || (low.includes('id') && handledDocTypes.has('id_card')))
+      ) {
+        continue;
+      }
+      if (low.includes("carta d'ident") && !low.includes('passaport') && handledDocTypes.has('id_card')) {
+        continue;
+      }
+      if ((item.id === 'chk-medical' || (low.includes('certificat') && low.includes('medic'))) && handledDocTypes.has('medical')) continue;
+
+      if (!gov?.checklist?.[item.id]) {
+        pushIssue({
+          label: `${item.label} mancante`,
+          severity: item.urgent ? 'critical' : 'warning',
+        });
+      }
     }
 
-    const uniqueMissing = Array.from(new Set(missing));
-    if (uniqueMissing.length === 0) continue;
+    if (issues.length === 0) continue;
 
     const upcomingEvt = booking.events.find(
       (e) =>
         !e.canceled &&
-        e.endDate >= ACCOUNTING_TODAY &&
+        e.endDate >= (refToday || ACCOUNTING_TODAY) &&
         (e.type === 'job' || e.type === 'travel') &&
         e.assignments.some((a) => a.modelId === model.id),
     );
 
-    const severity: 'critical' | 'warning' =
-      upcomingEvt ||
-      (contractDays !== null && contractDays < 0) ||
-      (medicalDays !== null && medicalDays < 0)
-        ? 'critical'
-        : 'warning';
+    const hasCriticalIssue = issues.some((i) => i.severity === 'critical');
+    const severity: 'critical' | 'warning' = hasCriticalIssue ? 'critical' : 'warning';
 
     alerts.push({
       model,
       severity,
-      missingItems: uniqueMissing,
+      missingItems: issues.map((i) => i.label),
+      issues,
       upcomingConfirmedEventTitle: upcomingEvt?.title,
       upcomingDate: upcomingEvt?.startDate,
     });

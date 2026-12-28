@@ -1,13 +1,20 @@
 import { useMemo, useState } from 'react';
 import { Wallet, TrendingUp, Receipt, Clock, FileDown, X } from 'lucide-react';
 import {
-  makeStatement, fmtEuro, daysUntil,
+  fmtEuro,
   type StatementRow, type StatementType,
 } from '../../lib/modelDetail';
+import {
+  isExpenseCategory,
+  type AccountingTransaction,
+} from '../../lib/accountingTypes';
+import type { BookingProject } from '../../lib/bookingTypes';
 import type { Model } from '../../lib/types';
 
 interface Props {
   model: Model;
+  transactions?: AccountingTransaction[];
+  projects?: BookingProject[];
   onToast: (m: string) => void;
 }
 
@@ -27,9 +34,42 @@ function PayBadge({ paid, label }: { paid: boolean; label: string }) {
   );
 }
 
-export default function FinanceTab({ model, onToast }: Props) {
-  const rows = useMemo(() => makeStatement(), []);
-  const [year, setYear] = useState<'all' | '2026'>('all');
+export default function FinanceTab({ model, transactions = [], projects = [], onToast }: Props) {
+  const rows = useMemo<StatementRow[]>(() => {
+    const projectMap = new Map(projects.map((p) => [p.id, p]));
+    return transactions
+      .filter((tx) => tx.modelId === model.id)
+      .map((tx) => {
+        const proj = projectMap.get(tx.projectId);
+        const isExpense = isExpenseCategory(tx.category);
+        const type: StatementType =
+          tx.category === 'agency_fee'
+            ? 'commission'
+            : isExpense
+              ? 'expense'
+              : 'work-day';
+        return {
+          id: tx.id,
+          date: tx.date,
+          type,
+          client: tx.client || proj?.client || '—',
+          project: proj?.title || tx.description || '—',
+          gross: tx.amount,
+          commission: tx.agencyCommissionAmount ?? 0,
+          net: tx.netModelAmount ?? 0,
+          clientPaid: tx.clientPaid,
+          modelPaid: tx.modelPaid,
+        };
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [model.id, transactions, projects]);
+
+  const availableYears = useMemo(() => {
+    const yrs = new Set(rows.map((r) => r.date.slice(0, 4)).filter((y) => y.length === 4));
+    return Array.from(yrs).sort((a, b) => b.localeCompare(a));
+  }, [rows]);
+
+  const [year, setYear] = useState<string>('all');
   const [clientFilter, setClientFilter] = useState<'all' | 'paid' | 'unpaid'>('all');
   const [modelFilter, setModelFilter] = useState<'all' | 'paid' | 'unpaid'>('all');
   const [checked, setChecked] = useState<string[]>([]);
@@ -41,9 +81,9 @@ export default function FinanceTab({ model, onToast }: Props) {
     .filter((r) => (modelFilter === 'all' ? true : modelFilter === 'paid' ? r.modelPaid : !r.modelPaid));
 
   const sum = (fn: (r: StatementRow) => number) => rows.reduce((acc, r) => acc + fn(r), 0);
-  const balance = sum((r) => (r.type === 'commission' || r.type === 'expense' ? -Math.abs(r.net) : r.net));
+  const balance = sum((r) => (r.type === 'commission' ? -Math.abs(r.net) : r.net));
   const totalGross = sum((r) => (r.type === 'work-day' ? r.gross : 0));
-  const expenses = sum((r) => (r.type === 'expense' ? r.net : 0));
+  const expenses = sum((r) => (r.type === 'expense' ? Math.abs(r.gross) : 0));
   const dueFromClients = sum((r) => (r.type === 'work-day' && !r.clientPaid ? r.gross : 0));
 
   const payable = filtered.filter((r) => checked.includes(r.id) && r.type !== 'commission' && r.modelPaid === false);
@@ -58,6 +98,12 @@ export default function FinanceTab({ model, onToast }: Props) {
 
   const toggle = (id: string) =>
     setChecked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const fiscalLabel = model.taxBank?.vatNumber
+    ? `P.IVA ${model.taxBank.vatNumber}`
+    : model.taxBank?.taxId
+      ? `CF ${model.taxBank.taxId}`
+      : 'Dati fiscali non inseriti';
 
   return (
     <div className="space-y-5">
@@ -77,85 +123,99 @@ export default function FinanceTab({ model, onToast }: Props) {
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <select value={year} onChange={(e) => setYear(e.target.value as 'all' | '2026')} className="px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none text-[#111111]">
-          <option value="all">Tutti gli anni</option>
-          <option value="2026">2026</option>
-        </select>
-        <select value={clientFilter} onChange={(e) => setClientFilter(e.target.value as typeof clientFilter)} className="px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none text-[#111111]">
-          <option value="all">Cliente: tutti</option>
-          <option value="paid">Cliente: pagato</option>
-          <option value="unpaid">Cliente: non pagato</option>
-        </select>
-        <select value={modelFilter} onChange={(e) => setModelFilter(e.target.value as typeof modelFilter)} className="px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none text-[#111111]">
-          <option value="all">Modella: tutti</option>
-          <option value="paid">Modella: pagato</option>
-          <option value="unpaid">Modella: non pagato</option>
-        </select>
-        {checked.length > 0 && (
-          <button
-            onClick={createPayment}
-            className="ml-auto px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] transition-colors"
-          >
-            Crea Pagamento Modella ({payable.length})
-          </button>
-        )}
-      </div>
+      {rows.length === 0 ? (
+        <div className="py-12 px-4 text-center rounded-2xl border border-dashed border-[#D4D4D4] bg-[#FAFAF9] space-y-2">
+          <Wallet className="w-7 h-7 text-[#B0B0B0] mx-auto" />
+          <p className="text-[13.5px] font-semibold text-[#111111]">Nessun movimento contabile</p>
+          <p className="text-[12px] text-[#8A8A8A] max-w-sm mx-auto">
+            I compensi, i diritti d&apos;uso e le spese registrate nei progetti per questo talento appariranno qui automaticamente.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <select value={year} onChange={(e) => setYear(e.target.value)} className="px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none text-[#111111]">
+              <option value="all">Tutti gli anni</option>
+              {availableYears.map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+            <select value={clientFilter} onChange={(e) => setClientFilter(e.target.value as typeof clientFilter)} className="px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none text-[#111111]">
+              <option value="all">Cliente: tutti</option>
+              <option value="paid">Cliente: pagato</option>
+              <option value="unpaid">Cliente: non pagato</option>
+            </select>
+            <select value={modelFilter} onChange={(e) => setModelFilter(e.target.value as typeof modelFilter)} className="px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none text-[#111111]">
+              <option value="all">Modella: tutti</option>
+              <option value="paid">Modella: pagato</option>
+              <option value="unpaid">Modella: non pagato</option>
+            </select>
+            {checked.length > 0 && (
+              <button
+                onClick={createPayment}
+                className="ml-auto px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] transition-colors"
+              >
+                Crea Pagamento Modella ({payable.length})
+              </button>
+            )}
+          </div>
 
-      <div className="rounded-xl border border-[#E5E5E5] overflow-hidden">
-        <table className="w-full text-left">
-          <thead>
-            <tr className="bg-[#F8F8F7] text-[10px] uppercase tracking-wider text-[#8A8A8A]">
-              <th className="px-3 py-2.5 font-medium w-8" />
-              <th className="px-2 py-2.5 font-medium">Data</th>
-              <th className="px-2 py-2.5 font-medium">Tipo</th>
-              <th className="px-2 py-2.5 font-medium">Cliente / Progetto</th>
-              <th className="px-2 py-2.5 font-medium text-right">Lordo</th>
-              <th className="px-2 py-2.5 font-medium text-right">Comm.</th>
-              <th className="px-2 py-2.5 font-medium text-right">Netto</th>
-              <th className="px-3 py-2.5 font-medium">Stati</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((r) => {
-              const payableRow = r.type !== 'commission' && !r.modelPaid;
-              return (
-                <tr key={r.id} className="border-t border-[#E5E5E5] text-[12px] hover:bg-[#FAFAF9] transition-colors">
-                  <td className="px-3 py-2.5">
-                    <input
-                      type="checkbox"
-                      checked={checked.includes(r.id)}
-                      onChange={() => toggle(r.id)}
-                      disabled={!payableRow}
-                      className="w-3.5 h-3.5 accent-[#111111] disabled:opacity-20"
-                      aria-label={`Seleziona ${r.client}`}
-                    />
-                  </td>
-                  <td className="px-2 py-2.5 text-[#6B6B6B] whitespace-nowrap">{new Date(r.date).toLocaleDateString('it-IT')}</td>
-                  <td className="px-2 py-2.5"><span className="text-[10.5px] font-semibold text-[#111111] bg-[#F8F8F7] rounded px-1.5 py-0.5 whitespace-nowrap">{TYPE_LABEL[r.type]}</span></td>
-                  <td className="px-2 py-2.5">
-                    <p className="font-semibold text-[#111111]">{r.client}</p>
-                    <p className="text-[10.5px] text-[#8A8A8A]">{r.project}</p>
-                  </td>
-                  <td className={`px-2 py-2.5 text-right font-medium ${r.gross < 0 ? 'text-red-500' : 'text-[#111111]'}`}>{fmtEuro(r.gross)}</td>
-                  <td className="px-2 py-2.5 text-right text-[#8A8A8A]">{r.commission ? fmtEuro(r.commission) : '—'}</td>
-                  <td className={`px-2 py-2.5 text-right font-semibold ${r.net < 0 ? 'text-red-500' : 'text-[#111111]'}`}>{fmtEuro(r.net)}</td>
-                  <td className="px-3 py-2.5">
-                    <div className="flex flex-col gap-1 items-start">
-                      <PayBadge paid={r.clientPaid} label="Cliente" />
-                      <PayBadge paid={r.modelPaid} label="Modella" />
-                    </div>
-                  </td>
+          <div className="rounded-xl border border-[#E5E5E5] overflow-hidden">
+            <table className="w-full text-left">
+              <thead>
+                <tr className="bg-[#F8F8F7] text-[10px] uppercase tracking-wider text-[#8A8A8A]">
+                  <th className="px-3 py-2.5 font-medium w-8" />
+                  <th className="px-2 py-2.5 font-medium">Data</th>
+                  <th className="px-2 py-2.5 font-medium">Tipo</th>
+                  <th className="px-2 py-2.5 font-medium">Cliente / Progetto</th>
+                  <th className="px-2 py-2.5 font-medium text-right">Lordo</th>
+                  <th className="px-2 py-2.5 font-medium text-right">Comm.</th>
+                  <th className="px-2 py-2.5 font-medium text-right">Netto</th>
+                  <th className="px-3 py-2.5 font-medium">Stati</th>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {filtered.length === 0 && <p className="text-[12.5px] text-[#8A8A8A] py-6 text-center">Nessun movimento con questi filtri.</p>}
-      </div>
-      <p className="text-[11px] text-[#B0B0B0]">
-        Seleziona le righe non ancora saldate alla modella per generare una ricevuta di pagamento.
-      </p>
+              </thead>
+              <tbody>
+                {filtered.map((r) => {
+                  const payableRow = r.type !== 'commission' && !r.modelPaid;
+                  return (
+                    <tr key={r.id} className="border-t border-[#E5E5E5] text-[12px] hover:bg-[#FAFAF9] transition-colors">
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          checked={checked.includes(r.id)}
+                          onChange={() => toggle(r.id)}
+                          disabled={!payableRow}
+                          className="w-3.5 h-3.5 accent-[#111111] disabled:opacity-20"
+                          aria-label={`Seleziona ${r.client}`}
+                        />
+                      </td>
+                      <td className="px-2 py-2.5 text-[#6B6B6B] whitespace-nowrap">{new Date(r.date).toLocaleDateString('it-IT')}</td>
+                      <td className="px-2 py-2.5"><span className="text-[10.5px] font-semibold text-[#111111] bg-[#F8F8F7] rounded px-1.5 py-0.5 whitespace-nowrap">{TYPE_LABEL[r.type]}</span></td>
+                      <td className="px-2 py-2.5">
+                        <p className="font-semibold text-[#111111]">{r.client}</p>
+                        <p className="text-[10.5px] text-[#8A8A8A]">{r.project}</p>
+                      </td>
+                      <td className={`px-2 py-2.5 text-right font-medium ${r.gross < 0 ? 'text-red-500' : 'text-[#111111]'}`}>{fmtEuro(r.gross)}</td>
+                      <td className="px-2 py-2.5 text-right text-[#8A8A8A]">{r.commission ? fmtEuro(r.commission) : '—'}</td>
+                      <td className={`px-2 py-2.5 text-right font-semibold ${r.net < 0 ? 'text-red-500' : 'text-[#111111]'}`}>{fmtEuro(r.net)}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-col gap-1 items-start">
+                          <PayBadge paid={r.clientPaid} label="Cliente" />
+                          <PayBadge paid={r.modelPaid} label="Modella" />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {filtered.length === 0 && <p className="text-[12.5px] text-[#8A8A8A] py-6 text-center">Nessun movimento con questi filtri.</p>}
+          </div>
+          <p className="text-[11px] text-[#B0B0B0]">
+            Seleziona le righe non ancora saldate alla modella per generare una ricevuta di pagamento.
+          </p>
+        </>
+      )}
 
       {receipt && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
@@ -194,7 +254,7 @@ export default function FinanceTab({ model, onToast }: Props) {
                 <span className="text-[15px] font-semibold">{fmtEuro(receipt.rows.reduce((a, r) => a + r.net, 0))}</span>
               </div>
               <p className="text-[10.5px] text-[#B0B0B0] mt-3">
-                Profilo fiscale: {model.sizes.it ? 'P.IVA IT 01234567890' : ''} · Condizioni NET 30. Documento valido come proforma.
+                Profilo fiscale: {fiscalLabel}. Documento valido come proforma.
               </p>
             </div>
             <div className="px-5 py-4 border-t border-[#E5E5E5] flex gap-2 justify-end">
@@ -205,7 +265,7 @@ export default function FinanceTab({ model, onToast }: Props) {
                 <FileDown className="w-3.5 h-3.5" /> Esporta / Stampa PDF
               </button>
               <button onClick={() => setReceipt(null)} className="px-4 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] transition-colors">
-                Segna come pagato
+                Chiudi
               </button>
             </div>
           </div>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, Clock, Eye, EyeOff, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { CheckCircle2, Clock, Eye, EyeOff, Pencil, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import {
   formatItalianShortDate,
   getContractStatus,
@@ -13,6 +13,7 @@ interface Props {
   onProposeRenewal: (contract: UsageRightsContract) => void;
   onDismissAlert?: (contractId: string) => void;
   onRestoreAlert?: (contractId: string) => void;
+  onEditContract?: (contract: UsageRightsContract) => void;
   onDeleteContract?: (contractId: string) => void;
 }
 
@@ -27,6 +28,7 @@ export default function RightsTab({
   onProposeRenewal,
   onDismissAlert,
   onRestoreAlert,
+  onEditContract,
   onDeleteContract,
 }: Props) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -179,6 +181,16 @@ export default function RightsTab({
                           className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-medium text-[#525252] hover:text-[#111111] hover:border-[#111111]"
                         >
                           <Eye className="w-3.5 h-3.5" /> Riattiva
+                        </button>
+                      )}
+                      {onEditContract && (
+                        <button
+                          type="button"
+                          onClick={() => onEditContract(c)}
+                          title="Modifica contratto diritti"
+                          className="p-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[#6B6B6B] hover:text-[#111111] hover:border-[#111111]"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
                       )}
                       {onDeleteContract && (

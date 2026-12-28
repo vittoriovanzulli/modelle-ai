@@ -2,10 +2,16 @@ import { useState } from 'react';
 import { Sparkles, ArrowRight, X, Wand2, Loader2 } from 'lucide-react';
 import type { FilterState } from '../lib/types';
 import { DEFAULT_FILTERS, ALL_TAGS, STATUSES } from '../lib/types';
+import {
+  buildDefaultFilters,
+  clampFiltersToBounds,
+  type MeasurementBounds,
+} from '../lib/modelFilter';
 
 interface Props {
   onClose: () => void;
   onApply: (filters: Partial<FilterState>, summary: string) => void;
+  bounds?: MeasurementBounds;
 }
 
 interface ParsedCriteria {
@@ -47,7 +53,7 @@ export function parseMessage(raw: string): ParsedCriteria {
   return criteria;
 }
 
-export default function AiCopilotModal({ onClose, onApply }: Props) {
+export default function AiCopilotModal({ onClose, onApply, bounds }: Props) {
   const [text, setText] = useState('');
   const [phase, setPhase] = useState<'input' | 'analyzing' | 'result'>('input');
   const [parsed, setParsed] = useState<ParsedCriteria | null>(null);
@@ -63,17 +69,16 @@ export default function AiCopilotModal({ onClose, onApply }: Props) {
 
   const apply = () => {
     if (!parsed) return;
-    onApply(
-      {
-        ...DEFAULT_FILTERS,
-        query: '',
-        heightMin: parsed.heightMin ?? DEFAULT_FILTERS.heightMin,
-        heightMax: parsed.heightMax ?? DEFAULT_FILTERS.heightMax,
-        tags: parsed.tags.filter((t): t is typeof ALL_TAGS[number] => ALL_TAGS.includes(t)),
-        statuses: ['in-town', 'available'] as typeof STATUSES,
-      },
-      buildSummary(parsed),
-    );
+    const base = bounds ? buildDefaultFilters(bounds) : { ...DEFAULT_FILTERS };
+    const nextFilters: FilterState = {
+      ...base,
+      query: '',
+      heightMin: parsed.heightMin ?? base.heightMin,
+      heightMax: parsed.heightMax ?? base.heightMax,
+      tags: parsed.tags.filter((t): t is typeof ALL_TAGS[number] => ALL_TAGS.includes(t)),
+      statuses: ['in-town', 'available'] as typeof STATUSES,
+    };
+    onApply(bounds ? clampFiltersToBounds(nextFilters, bounds) : nextFilters, buildSummary(parsed));
     onClose();
   };
 

@@ -38,16 +38,21 @@ interface Props {
   onSaveMotherAgency: (ma: MotherAgency) => void;
   onDeleteMotherAgency: (maId: string) => void;
   onToast: (msg: string) => void;
+  paymentTermsOptions?: string[];
+  exclusivitySectors?: string[];
+  clientTypes?: string[];
   focusTarget?: { seq: number; tab: Tab; clientId?: string; query?: string } | null;
 }
 
-const TERMS_OPTIONS: PaymentTerms[] = ['Immediate', 'NET 30', 'NET 60'];
-const TERMS_LABEL: Record<PaymentTerms, string> = {
-  Immediate: 'Immediate / Rimessa Diretta',
-  'NET 30': 'NET 30',
-  'NET 60': 'NET 60',
-};
+const DEFAULT_TERMS_OPTIONS: PaymentTerms[] = [
+  'Rimessa Diretta / Immediate',
+  'NET 15',
+  'NET 30',
+  'NET 60',
+  '50% Anticipo + 50% Consegna',
+];
 const CURRENCY_OPTIONS: Array<'EUR' | 'USD' | 'GBP'> = ['EUR', 'USD', 'GBP'];
+const DEFAULT_CLIENT_TYPES = ['Brand', 'Casa di produzione', 'Casting Director', 'Fotografo'];
 
 export default function ContactsModule({
   state,
@@ -59,8 +64,23 @@ export default function ContactsModule({
   onSaveMotherAgency,
   onDeleteMotherAgency,
   onToast,
+  paymentTermsOptions = [],
+  exclusivitySectors = [],
+  clientTypes = [],
   focusTarget,
 }: Props) {
+  const availablePaymentTerms = useMemo(
+    () => (paymentTermsOptions.length > 0 ? paymentTermsOptions : DEFAULT_TERMS_OPTIONS),
+    [paymentTermsOptions],
+  );
+  const availableSectors = useMemo(
+    () => (exclusivitySectors.length > 0 ? exclusivitySectors : ALL_PRODUCT_CATEGORIES),
+    [exclusivitySectors],
+  );
+  const availableClientTypes = useMemo(
+    () => (clientTypes.length > 0 ? clientTypes : DEFAULT_CLIENT_TYPES),
+    [clientTypes],
+  );
   const [tab, setTab] = useState<Tab>('clients');
   const [localQ, setLocalQ] = useState('');
   const [editingClient, setEditingClient] = useState<ClientBrand | 'new' | null>(null);
@@ -92,7 +112,7 @@ export default function ContactsModule({
         (c) =>
           !q ||
           c.name.toLowerCase().includes(q) ||
-          c.category.toLowerCase().includes(q) ||
+          c.clientType.toLowerCase().includes(q) ||
           c.vatNumber.toLowerCase().includes(q) ||
           c.email.toLowerCase().includes(q),
       ),
@@ -219,7 +239,7 @@ export default function ContactsModule({
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
                             <span className="inline-block px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-bold text-[#6B6B6B]">
-                              {c.category}
+                              {c.clientType}
                             </span>
                             {c.currency && (
                               <span className="inline-block px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold">
@@ -232,7 +252,7 @@ export default function ContactsModule({
                             <p className="text-[11px] text-[#6B6B6B] truncate">{c.legalName}</p>
                           )}
                           <p className="text-[11.5px] text-[#8A8A8A] mt-0.5">
-                            P.IVA: {c.vatNumber || '—'} · {TERMS_LABEL[c.defaultPaymentTerms]}
+                            P.IVA: {c.vatNumber || '—'} · {c.defaultPaymentTerms}
                           </p>
                         </div>
                         <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -415,6 +435,9 @@ export default function ContactsModule({
               ? []
               : state.contacts.filter((ct) => ct.clientId === editingClient.id)
           }
+          paymentTermsOptions={availablePaymentTerms}
+          exclusivitySectors={availableSectors}
+          clientTypes={availableClientTypes}
           onSave={(c, syncedContacts) => {
             onSaveClient(c, syncedContacts);
             onToast(editingClient === 'new' ? `Cliente "${c.name}" aggiunto al CRM` : 'Profilo aggiornato con successo');
@@ -464,7 +487,7 @@ function buildClientDraft(initial?: ClientBrand): ClientBrand {
     id: initial?.id ?? `cli-${Date.now()}`,
     name: initial?.name ?? '',
     legalName: initial?.legalName ?? initial?.name ?? '',
-    category: initial?.category ?? 'Luxury Fashion',
+    clientType: initial?.clientType ?? 'Brand',
     vatNumber: initial?.vatNumber ?? '',
     sdiOrPec: initial?.sdiOrPec ?? '',
     billingAddress: initial?.billingAddress ?? '',
@@ -485,11 +508,17 @@ function buildClientDraft(initial?: ClientBrand): ClientBrand {
 function ClientFormModal({
   initial,
   initialContacts,
+  paymentTermsOptions,
+  exclusivitySectors,
+  clientTypes,
   onSave,
   onClose,
 }: {
   initial?: ClientBrand;
   initialContacts: ContactPerson[];
+  paymentTermsOptions: string[];
+  exclusivitySectors: string[];
+  clientTypes: string[];
   onSave: (client: ClientBrand, contacts: ContactPerson[]) => void;
   onClose: () => void;
 }) {
@@ -556,6 +585,7 @@ function ClientFormModal({
       ...draft,
       name: draft.name.trim(),
       legalName: draft.legalName?.trim() || draft.name.trim(),
+      clientType: draft.clientType || 'Brand',
       vatNumber: draft.vatNumber.trim(),
       sdiOrPec: draft.sdiOrPec?.trim() || '',
       billingAddress: draft.billingAddress.trim(),
@@ -603,7 +633,7 @@ function ClientFormModal({
                 )}
               </div>
               <p className="text-[11.5px] text-[#8A8A8A] mt-0.5">
-                {draft.category} · {TERMS_LABEL[draft.defaultPaymentTerms]} · {contacts.length} referent{contacts.length === 1 ? 'e' : 'i'}
+                {draft.clientType} · {draft.defaultPaymentTerms} · {contacts.length} referent{contacts.length === 1 ? 'e' : 'i'}
               </p>
             </div>
             <button onClick={onClose} className="w-9 h-9 rounded-lg border border-[#E5E5E5] flex items-center justify-center hover:bg-[#F8F8F7] shrink-0">
@@ -649,9 +679,9 @@ function ClientFormModal({
                 </div>
                 <div className="grid sm:grid-cols-3 gap-3">
                   <div>
-                    <label className={lblCls}>Categoria Merceologica (Esclusive)</label>
-                    <select value={draft.category} onChange={(e) => patch({ category: e.target.value as ProductCategory })} className={fieldCls}>
-                      {ALL_PRODUCT_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                    <label className={lblCls}>Tipologia Cliente / Ruolo *</label>
+                    <select value={draft.clientType} onChange={(e) => patch({ clientType: e.target.value })} className={fieldCls}>
+                      {Array.from(new Set([...clientTypes, draft.clientType].filter(Boolean))).map((t) => <option key={t} value={t}>{t}</option>)}
                     </select>
                   </div>
                   <div>
@@ -711,8 +741,8 @@ function ClientFormModal({
                       onChange={(e) => patch({ defaultPaymentTerms: e.target.value as PaymentTerms })}
                       className={fieldCls}
                     >
-                      {TERMS_OPTIONS.map((t) => (
-                        <option key={t} value={t}>{TERMS_LABEL[t]}</option>
+                      {Array.from(new Set([...paymentTermsOptions, draft.defaultPaymentTerms].filter(Boolean))).map((t) => (
+                        <option key={t} value={t}>{t}</option>
                       ))}
                     </select>
                   </div>

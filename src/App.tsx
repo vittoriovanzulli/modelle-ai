@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutGrid, List as ListIcon, CheckSquare, Square, Plus, Sparkles, Bookmark, X, Download, Printer,
 } from 'lucide-react';
@@ -6,6 +6,7 @@ import Sidebar from './components/Sidebar';
 import Topbar, { type AppMode } from './components/Topbar';
 import { MobileBottomNav, MobileMenuDrawer } from './components/MobileNav';
 import ModelCard from './components/ModelCard';
+import AdaptiveCoverImg from './components/AdaptiveCoverImg';
 import ModelList from './components/ModelList';
 import ModelDrawer from './components/ModelDrawer';
 import SelectionBar from './components/SelectionBar';
@@ -30,8 +31,7 @@ import InvoicePreviewModal from './components/accounting/InvoicePreviewModal';
 import AiSmartPackageModal from './components/packages/AiSmartPackageModal';
 import UsageRightsModal from './components/UsageRightsModal';
 import RenewalEmailModal from './components/RenewalEmailModal';
-import AddEditModelModal from './components/AddEditModelModal';
-import ModelFullEditorModal, { type FullEditorTab } from './components/ModelFullEditorModal';
+import { ModelProfileEditor, type FullEditorTab } from './components/ModelFullEditorModal';
 import ContactsModule from './components/contacts/ContactsModule';
 import {
   createEmptyContactsState,
@@ -52,7 +52,6 @@ import {
 import {
   formatItalianShortDate,
   getActiveExclusivitiesForModel,
-  getExpiringRightsAlerts,
   loadUsageRights,
   saveUsageRights,
   type UsageRightsContract,
@@ -84,12 +83,22 @@ import { analyzeConflicts, type BookingConflict } from './lib/bookingAi';
 import { loadPackagesState, savePackagesState } from './lib/packageSeed';
 import { ACCOUNTING_TODAY, loadAccountingState, saveAccountingState } from './lib/accountingSeed';
 import { loadManagementState, saveManagementState } from './lib/managementSeed';
-import { computeComplianceAlerts } from './lib/managementAi';
+import {
+  getTodosForScope,
+  loadTodosState,
+  saveTodosState,
+  updateTodosForScope,
+  type TodoScope,
+  type TodosState,
+} from './lib/todosStore';
+import type { TodoTask } from './lib/modelDetail';
+import { computeComplianceAlerts, daysUntilDate } from './lib/managementAi';
 import {
   computeChecklistProgress,
   type AgencyConfig,
   type ConfigSection,
   type Department,
+  type ManagedConfigListKey,
   type ManagementState,
   type ManagementTab,
   type ModelGovernanceRecord,
@@ -116,9 +125,20 @@ import {
 } from './lib/bookingTypes';
 import type { ClientFeedbackState, CuratedPackage } from './lib/packageTypes';
 import {
-  DEFAULT_FILTERS, CURRENT_USER,
+  BOARDS, ROSTER_DEPARTMENTS, DEFAULT_FILTERS, CURRENT_USER,
+  formatBoardDepartmentBadge, rosterDepartmentIdToName, rosterDepartmentNameToId,
+  type Board, type RosterDepartment,
   type FilterState, type Model, type Package, type PackageVote, type Verdict, type SavedSearch, type ModelSet,
 } from './lib/types';
+import { isSeedDisabled, setSeedDisabled } from './lib/seedControl';
+import {
+  areBoundsEqual,
+  buildDefaultFilters,
+  clampFiltersToBounds,
+  computeMeasurementBounds,
+  isRangeFilterActive,
+  syncFiltersWithBounds,
+} from './lib/modelFilter';
 
 const SAVED_SEARCHES_KEY = 'maison_nova_saved_searches_v1';
 const SETS_STORAGE_KEY = 'maison_nova_sets_v1';
@@ -156,7 +176,7 @@ function buildCompositHtml(models: Model[], agencyName: string): string {
       <div class="info">
         <h2>${escapeHtml(m.name)}</h2>
         <p>${m.heightCm} cm · ${m.bust}-${m.waist}-${m.hips} · Scarpa ${escapeHtml(m.shoe)}</p>
-        <p>${escapeHtml(m.eyes)} · ${escapeHtml(m.hair)} · ${escapeHtml(m.division)}</p>
+        <p>${escapeHtml(m.eyes)} · ${escapeHtml(m.hair)} (${escapeHtml(m.hairstyle)}) · ${escapeHtml(formatBoardDepartmentBadge(m))}</p>
         <p class="tag">${escapeHtml(m.tags.join(' · '))}</p>
       </div>
     </div>`,
@@ -210,7 +230,9 @@ export default function App() {
   const { models, loading, error, addModel, updateModel, deleteModel, replaceModels } = useModels();
   const { settings, save: saveSettings } = useAgencySettings();
   const [view, setView] = useState('dashboard');
-  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const measurementBounds = useMemo(() => computeMeasurementBounds(models), [models]);
+  const prevBoundsRef = useRef(measurementBounds);
+  const [filters, setFilters] = useState<FilterState>(() => buildDefaultFilters(measurementBounds));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
   const [browserView, setBrowserView] = useState<'cards' | 'list'>('cards');
@@ -228,8 +250,10 @@ export default function App() {
     return Array.isArray(loaded) ? loaded : [];
   });
   const [sets, setSets] = useState<ModelSet[]>(() => {
-    const loaded = loadFromStorage<ModelSet[]>(SETS_STORAGE_KEY, DEFAULT_SETS);
-    return Array.isArray(loaded) && loaded.length > 0 ? loaded : DEFAULT_SETS;
+    const cleanDefault: ModelSet[] = [{ id: 'set-default', name: 'My List', modelIds: [] }];
+    const fallback = isSeedDisabled() ? cleanDefault : DEFAULT_SETS;
+    const loaded = loadFromStorage<ModelSet[]>(SETS_STORAGE_KEY, fallback);
+    return Array.isArray(loaded) && loaded.length > 0 ? loaded : fallback;
   });
   const [activeSetId, setActiveSetId] = useState<string | null>(null);
   const [activeSmartList, setActiveSmartList] = useState<SmartListId | null>(null);
@@ -239,14 +263,69 @@ export default function App() {
   const [bookingState, setBookingState] = useState<BookingState>(() => loadBookingState());
   const [accountingState, setAccountingState] = useState<AccountingState>(() => loadAccountingState());
   const [managementState, setManagementState] = useState<ManagementState>(() => loadManagementState());
+  const [todosState, setTodosState] = useState<TodosState>(() => loadTodosState());
   const [appMode, setAppMode] = useState<AppMode>('booking');
   const [accountingTab, setAccountingTab] = useState<AccountingTab>('billing');
   const [managementTab, setManagementTab] = useState<ManagementTab>('roster');
   const [configSection, setConfigSection] = useState<ConfigSection>('tags');
   const [complianceOpen, setComplianceOpen] = useState(false);
+  const [sentinelReturn, setSentinelReturn] = useState<{
+    modelId: string;
+    highlightDocTypes: string[];
+  } | null>(null);
+  const [drawerTabRequest, setDrawerTabRequest] = useState<{
+    seq: number;
+    tab: 'overview' | 'media' | 'details' | 'docs' | 'finance' | 'rights';
+  } | null>(null);
   const [curatedPackages, setCuratedPackages] = useState<CuratedPackage[]>(() => loadPackagesState());
   const [activePackageId, setActivePackageId] = useState<string | null>(null);
-  const [clientPortal, setClientPortal] = useState<{ pkgId: string; recipientId?: string } | null>(null);
+  const [clientPortal, setClientPortal] = useState<{
+    pkgId: string;
+    recipientId?: string;
+    modelId?: string | null;
+  } | null>(() => {
+    const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+    const matchModel = raw.match(/^package\/([^/]+)\/model\/([^/]+)$/);
+    if (matchModel) {
+      return {
+        pkgId: decodeURIComponent(matchModel[1]),
+        modelId: decodeURIComponent(matchModel[2]),
+      };
+    }
+    const matchPkg = raw.match(/^package\/([^/]+)$/);
+    if (matchPkg) {
+      return { pkgId: decodeURIComponent(matchPkg[1]), modelId: null };
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    const syncFromHash = () => {
+      const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+      const matchModel = raw.match(/^package\/([^/]+)\/model\/([^/]+)$/);
+      if (matchModel) {
+        const pkgId = decodeURIComponent(matchModel[1]);
+        const modelId = decodeURIComponent(matchModel[2]);
+        setClientPortal((prev) => ({
+          pkgId,
+          recipientId: prev?.pkgId === pkgId ? prev.recipientId : undefined,
+          modelId,
+        }));
+        return;
+      }
+      const matchPkg = raw.match(/^package\/([^/]+)$/);
+      if (matchPkg) {
+        const pkgId = decodeURIComponent(matchPkg[1]);
+        setClientPortal((prev) => ({
+          pkgId,
+          recipientId: prev?.pkgId === pkgId ? prev.recipientId : undefined,
+          modelId: null,
+        }));
+      }
+    };
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
+  }, []);
   const [clientRequests, setClientRequests] = useState<ClientRequest[]>(() => loadClientRequests());
   const [requestsInboxOpen, setRequestsInboxOpen] = useState(false);
   const [commandBarOpen, setCommandBarOpen] = useState(false);
@@ -254,6 +333,7 @@ export default function App() {
   const [dashCallSheet, setDashCallSheet] = useState<TodayOnSetItem | null>(null);
   const [dashReminderInvoiceId, setDashReminderInvoiceId] = useState<string | null>(null);
   const [previewInvoiceOpenReminder, setPreviewInvoiceOpenReminder] = useState(false);
+  const [editingRightsContract, setEditingRightsContract] = useState<UsageRightsContract | null>(null);
   const [aiModelIdsFilter, setAiModelIdsFilter] = useState<string[] | null>(null);
   const [bookingFocus, setBookingFocus] = useState<{
     seq: number;
@@ -279,8 +359,9 @@ export default function App() {
   const [openPkg, setOpenPkg] = useState<Package | null>(null);
   const [usageRights, setUsageRights] = useState<UsageRightsContract[]>(() => loadUsageRights());
   const [contactsState, setContactsState] = useState<ContactsState>(() => loadContactsState());
-  const [modelModal, setModelModal] = useState<{ mode: 'new' } | { mode: 'edit'; model: Model } | null>(null);
-  const [fullEditor, setFullEditor] = useState<{ model: Model; tab: FullEditorTab } | null>(null);
+  const [fullEditor, setFullEditor] = useState<
+    { mode: 'edit'; model: Model; tab: FullEditorTab } | { mode: 'create'; tab: FullEditorTab } | null
+  >(null);
   const [rightsModalTarget, setRightsModalTarget] = useState<{
     eventId?: string;
     projectId?: string;
@@ -315,6 +396,10 @@ export default function App() {
   }, [managementState]);
 
   useEffect(() => {
+    saveTodosState(todosState);
+  }, [todosState]);
+
+  useEffect(() => {
     savePackagesState(curatedPackages);
   }, [curatedPackages]);
 
@@ -335,26 +420,20 @@ export default function App() {
     [managementState.users],
   );
 
-  const expiringRights = useMemo(
-    () =>
-      getExpiringRightsAlerts(usageRights, 30).map(({ contract, daysRemaining }) => ({
-        contract,
-        daysRemaining,
-        modelName: models.find((m) => m.id === contract.modelId)?.name ?? 'Modella',
-      })),
-    [usageRights, models],
-  );
-
   const handleDismissRightsAlert = (contractId: string) => {
     setUsageRights((prev) =>
-      prev.map((c) => (c.id === contractId ? { ...c, reminderDismissed: true } : c)),
+      prev.map((c) =>
+        c.id === contractId ? { ...c, reminderDismissed: true, status: 'dismissed' as const } : c,
+      ),
     );
     setToast('Avviso nascosto dal radar (contratto ed esclusiva restano attivi)');
   };
 
   const handleRestoreRightsAlert = (contractId: string) => {
     setUsageRights((prev) =>
-      prev.map((c) => (c.id === contractId ? { ...c, reminderDismissed: false } : c)),
+      prev.map((c) =>
+        c.id === contractId ? { ...c, reminderDismissed: false, status: 'active' as const } : c,
+      ),
     );
     setToast('Avviso riattivato nel Usage & Exclusivity Radar');
   };
@@ -362,6 +441,74 @@ export default function App() {
   const handleDeleteRightsContract = (contractId: string) => {
     setUsageRights((prev) => prev.filter((c) => c.id !== contractId));
     setToast('Avviso e contratto diritti eliminati');
+  };
+
+  const handleDeleteProject = (
+    projectId: string,
+    options: { deletePackages: boolean },
+  ) => {
+    const target = bookingState.projects.find((p) => p.id === projectId);
+    if (!target) return;
+
+    const removedTxIds = new Set(
+      accountingState.transactions
+        .filter((t) => t.projectId === projectId)
+        .map((t) => t.id),
+    );
+
+    const nextBooking: BookingState = {
+      ...bookingState,
+      projects: bookingState.projects.filter((p) => p.id !== projectId),
+      events: bookingState.events.filter((e) => e.projectId !== projectId),
+    };
+
+    const nextAccounting: AccountingState = {
+      ...accountingState,
+      transactions: accountingState.transactions.filter((t) => t.projectId !== projectId),
+      invoices: accountingState.invoices.map((inv) => {
+        const touchesProject = inv.projectIds.includes(projectId);
+        const touchesTx = inv.transactionIds.some((tid) => removedTxIds.has(tid));
+        if (!touchesProject && !touchesTx) return inv;
+        return {
+          ...inv,
+          projectIds: inv.projectIds.filter((pid) => pid !== projectId),
+          transactionIds: inv.transactionIds.filter((tid) => !removedTxIds.has(tid)),
+        };
+      }),
+    };
+
+    const nextUsageRights = usageRights.filter((r) => r.projectId !== projectId);
+
+    const linkedPkgIds = new Set(target.packageIds ?? []);
+    const nextPackages = options.deletePackages
+      ? curatedPackages.filter((pkg) => pkg.projectId !== projectId && !linkedPkgIds.has(pkg.id))
+      : curatedPackages.map((pkg) =>
+          pkg.projectId === projectId || linkedPkgIds.has(pkg.id)
+            ? { ...pkg, projectId: undefined }
+            : pkg,
+        );
+
+    const nextTodosByProject = { ...todosState.byProject };
+    delete nextTodosByProject[projectId];
+    const nextTodos = { ...todosState, byProject: nextTodosByProject };
+
+    setBookingState(nextBooking);
+    saveBookingState(nextBooking);
+    setAccountingState(nextAccounting);
+    saveAccountingState(nextAccounting);
+    setUsageRights(nextUsageRights);
+    saveUsageRights(nextUsageRights);
+    setCuratedPackages(nextPackages);
+    savePackagesState(nextPackages);
+    setTodosState(nextTodos);
+    saveTodosState(nextTodos);
+
+    if (bookingFocus?.projectId === projectId) {
+      setBookingFocus(null);
+    }
+    setAppMode('booking');
+    setView('booking');
+    setToast(`Progetto "${target.title}" eliminato definitivamente`);
   };
 
   const pendingClientRequestsCount = useMemo(
@@ -383,10 +530,21 @@ export default function App() {
         curatedPackages,
         accountingState,
         managementState,
+        usageRights,
         clientRequests,
       }),
-    [models, bookingState, curatedPackages, accountingState, managementState, clientRequests],
+    [
+      models,
+      bookingState,
+      curatedPackages,
+      accountingState,
+      managementState,
+      usageRights,
+      clientRequests,
+    ],
   );
+
+  const expiringRights = dashboardMetrics.urgent.expiringRights;
 
   // Global Cmd+K / Ctrl+K listener
   useEffect(() => {
@@ -405,10 +563,11 @@ export default function App() {
     [accountingState.invoices],
   );
 
-  const complianceCount = useMemo(
-    () => computeComplianceAlerts(models, managementState, bookingState).length,
+  const complianceAlerts = useMemo(
+    () => computeComplianceAlerts(models, managementState, bookingState),
     [models, managementState, bookingState],
   );
+  const complianceCount = complianceAlerts.length;
 
   const activeUser = useMemo(
     () => managementState.users.find((u) => u.id === managementState.activeUserId) ?? managementState.users[0],
@@ -454,8 +613,22 @@ export default function App() {
     [models, workingTodayIds],
   );
 
+  useEffect(() => {
+    const prev = prevBoundsRef.current;
+    if (areBoundsEqual(prev, measurementBounds)) return;
+    setFilters((f) => syncFiltersWithBounds(f, prev, measurementBounds));
+    prevBoundsRef.current = measurementBounds;
+  }, [measurementBounds]);
+
   const filtered = useMemo(() => {
     const q = filters.query.trim().toLowerCase();
+    const heightActive = isRangeFilterActive(filters.heightMin, filters.heightMax, measurementBounds.height);
+    const bustActive = isRangeFilterActive(filters.bustMin, filters.bustMax, measurementBounds.bust);
+    const waistActive = isRangeFilterActive(filters.waistMin, filters.waistMax, measurementBounds.waist);
+    const hipsActive = isRangeFilterActive(filters.hipsMin, filters.hipsMax, measurementBounds.hips);
+    const weightActive = isRangeFilterActive(filters.weightMin, filters.weightMax, measurementBounds.weight);
+    const sizeActive = isRangeFilterActive(filters.sizeMin, filters.sizeMax, measurementBounds.size);
+    const shoeActive = isRangeFilterActive(filters.shoeMin, filters.shoeMax, measurementBounds.shoe);
     return models.filter((m) => {
       if (activeSetId) {
         const set = sets.find((s) => s.id === activeSetId);
@@ -474,26 +647,36 @@ export default function App() {
           m.booker.toLowerCase().includes(q) ||
           m.motherAgency.toLowerCase().includes(q) ||
           m.city.toLowerCase().includes(q) ||
-          (m.ethnicity ?? '').toLowerCase().includes(q)
+          (m.ethnicity ?? '').toLowerCase().includes(q) ||
+          m.division.toLowerCase().includes(q) ||
+          (m.departments ?? []).some((d) => d.toLowerCase().includes(q))
         )
       ) {
         return false;
       }
       if (filters.divisions.length && !filters.divisions.includes(m.division)) return false;
+      if (filters.departments?.length) {
+        const mDepts = m.departments ?? [];
+        if (!filters.departments.some((d) => mDepts.includes(d))) return false;
+      }
       if (filters.statuses.length && !filters.statuses.includes(m.status)) return false;
       if (filters.mineOnly && m.booker !== CURRENT_USER) return false;
       if (filters.inTownOnly && m.status !== 'in-town') return false;
-      if (m.heightCm < filters.heightMin || m.heightCm > filters.heightMax) return false;
-      if (m.bust < filters.bustMin || m.bust > filters.bustMax) return false;
-      if (m.waist < filters.waistMin || m.waist > filters.waistMax) return false;
-      if (m.hips < filters.hipsMin || m.hips > filters.hipsMax) return false;
-      if (m.weightKg < filters.weightMin || m.weightKg > filters.weightMax) return false;
-      const sizeIt = parseInt(m.sizes.it, 10);
-      if (!Number.isNaN(sizeIt) && (sizeIt < filters.sizeMin || sizeIt > filters.sizeMax)) return false;
+      if (heightActive && (m.heightCm < filters.heightMin || m.heightCm > filters.heightMax)) return false;
+      if (bustActive && (m.bust < filters.bustMin || m.bust > filters.bustMax)) return false;
+      if (waistActive && (m.waist < filters.waistMin || m.waist > filters.waistMax)) return false;
+      if (hipsActive && (m.hips < filters.hipsMin || m.hips > filters.hipsMax)) return false;
+      if (weightActive && (m.weightKg < filters.weightMin || m.weightKg > filters.weightMax)) return false;
+      if (sizeActive) {
+        const sizeIt = parseInt(m.sizes.it, 10);
+        if (!Number.isNaN(sizeIt) && (sizeIt < filters.sizeMin || sizeIt > filters.sizeMax)) return false;
+      }
       const cupIdx = ['A', 'B', 'C', 'D'].indexOf(m.cup);
       if (cupIdx !== -1 && (cupIdx < filters.cupMin || cupIdx > filters.cupMax)) return false;
-      const shoe = parseInt(m.shoe, 10);
-      if (!Number.isNaN(shoe) && (shoe < filters.shoeMin || shoe > filters.shoeMax)) return false;
+      if (shoeActive) {
+        const shoe = parseInt(m.shoe, 10);
+        if (!Number.isNaN(shoe) && (shoe < filters.shoeMin || shoe > filters.shoeMax)) return false;
+      }
       if (
         filters.eyes.length &&
         !filters.eyes.some((e) => (e === 'Marroni' ? m.eyes.startsWith('Marron') : m.eyes === e))
@@ -501,7 +684,7 @@ export default function App() {
         return false;
       }
       if (filters.hair.length && !filters.hair.includes(m.hair)) return false;
-      if (filters.hairLengths.length && !filters.hairLengths.includes(m.hairLength)) return false;
+      if (filters.hairstyles?.length && !filters.hairstyles.includes(m.hairstyle)) return false;
       if (filters.ethnicities?.length && !filters.ethnicities.includes(m.ethnicity ?? '')) return false;
       if (filters.tags.length && !filters.tags.some((t) => m.tags.includes(t))) return false;
       for (const [key, val] of Object.entries(filters.traits)) {
@@ -511,7 +694,7 @@ export default function App() {
       }
       return true;
     });
-  }, [models, filters, sets, activeSetId, activeSmartList, workingTodayIds, aiModelIdsFilter]);
+  }, [models, filters, measurementBounds, sets, activeSetId, activeSmartList, workingTodayIds, aiModelIdsFilter]);
 
   const lookalikeSorted = useMemo(() => {
     if (!lookalike) return filtered;
@@ -595,19 +778,54 @@ export default function App() {
   };
 
   const updateCuratedPackage = (id: string, updater: (pkg: CuratedPackage) => CuratedPackage) => {
-    setCuratedPackages((prev) =>
-      prev.map((p) => (p.id === id ? { ...updater(p), updatedAt: new Date().toISOString() } : p)),
-    );
+    setCuratedPackages((prev) => {
+      const next = prev.map((p) => (p.id === id ? { ...updater(p), updatedAt: new Date().toISOString() } : p));
+      savePackagesState(next);
+      return next;
+    });
   };
 
   const createCuratedPackage = (pkg: CuratedPackage) => {
-    setCuratedPackages((prev) => [pkg, ...prev]);
+    setCuratedPackages((prev) => {
+      const next = [pkg, ...prev];
+      savePackagesState(next);
+      return next;
+    });
     setActivePackageId(pkg.id);
     setView('packages');
   };
 
+  const createProjectCuratedPackage = (projectId: string, pkg: CuratedPackage) => {
+    setCuratedPackages((prev) => {
+      const next = [pkg, ...prev];
+      savePackagesState(next);
+      return next;
+    });
+    setBookingState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId
+          ? { ...p, packageIds: Array.from(new Set([pkg.id, ...p.packageIds])) }
+          : p,
+      ),
+    }));
+    setToast(`Smart Package "${pkg.title}" creato e collegato al progetto`);
+  };
+
   const deleteCuratedPackage = (id: string) => {
-    setCuratedPackages((prev) => prev.filter((p) => p.id !== id));
+    setCuratedPackages((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      savePackagesState(next);
+      return next;
+    });
+    setBookingState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.packageIds.includes(id)
+          ? { ...p, packageIds: p.packageIds.filter((pid) => pid !== id) }
+          : p,
+      ),
+    }));
     if (activePackageId === id) setActivePackageId(null);
     if (clientPortal?.pkgId === id) setClientPortal(null);
     setToast('Package eliminato');
@@ -674,7 +892,16 @@ export default function App() {
         ),
       }));
     }
-    setClientPortal({ pkgId, recipientId });
+    setClientPortal({ pkgId, recipientId, modelId: null });
+    try {
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}#/package/${encodeURIComponent(pkgId)}`,
+      );
+    } catch {
+      // Ignore restricted iframe history errors
+    }
   };
 
   const handleTrackPortalView = (
@@ -781,10 +1008,10 @@ export default function App() {
         const newProj: BookingProject = {
           id: targetProjectId,
           client: req.client,
+          billingClient: req.client,
           title: req.pkgTitle,
-          category: 'Client Request',
+          category: managementState.config.projectCategories[0] || 'Campaign',
           booker: CURRENT_USER,
-          estimatedFee: req.offeredFeeEur ?? 0,
           commissionPct: 20,
           expenses: [],
           recipients: [req.recipientEmail],
@@ -794,10 +1021,6 @@ export default function App() {
         };
         matchedProject = newProj;
         nextProjects = [newProj, ...prev.projects];
-      } else if (req.offeredFeeEur && matchedProject.estimatedFee === 0) {
-        nextProjects = prev.projects.map((p) =>
-          p.id === matchedProject!.id ? { ...p, estimatedFee: req.offeredFeeEur! } : p,
-        );
       }
 
       const dayStatuses: Record<string, ModelDayStatus> = {};
@@ -849,7 +1072,7 @@ export default function App() {
         campaignTitle: req.pkgTitle,
         shootingDate: startDate,
         modelIds: req.modelIds,
-        estimatedFeeEur: req.offeredFeeEur ?? existingProj?.estimatedFee ?? 0,
+        estimatedFeeEur: req.offeredFeeEur ?? 0,
         initialDuration: mapRequestedDurationToRightsDuration(req.requestedDuration),
         initialChannels: mappedChannels.length ? mappedChannels : undefined,
         initialTerritory: mapRequestedTerritoryToRightsTerritory(req.requestedTerritory),
@@ -898,7 +1121,9 @@ export default function App() {
       campaignTitle: ev.title,
       shootingDate: ev.startDate,
       modelIds: ev.assignments.map((a) => a.modelId),
-      estimatedFeeEur: proj?.estimatedFee || 6500,
+      estimatedFeeEur: accountingState.transactions
+        .filter((t) => t.projectId === ev.projectId)
+        .reduce((sum, t) => sum + t.amount, 0),
       onAfterConfirm: () => {
         promoteEventToConfirmedJob(ev.id);
         setToast('Job confermato e diritti d’uso salvati in archivio');
@@ -966,7 +1191,9 @@ export default function App() {
 
   const handleExecuteAiCommand = (cmd: ParsedAiCommand) => {
     if (cmd.kind === 'filter_models') {
-      setFilters({ ...DEFAULT_FILTERS, ...cmd.filters });
+      setFilters(
+        clampFiltersToBounds({ ...buildDefaultFilters(measurementBounds), ...cmd.filters }, measurementBounds),
+      );
       setAiSummary(cmd.summary);
       setActiveSetId(null);
       setActiveSmartList(null);
@@ -1013,7 +1240,6 @@ export default function App() {
           title: payload.title,
           category: 'Option',
           booker: CURRENT_USER,
-          estimatedFee: 4500,
           commissionPct: 20,
           expenses: [],
           recipients: [],
@@ -1100,8 +1326,65 @@ export default function App() {
     if (u) setToast(`Simulazione ruolo attiva: ${u.role} (${u.name})`);
   };
 
-  const handleUpdateModelGovernance = (modelId: string, patch: Partial<ModelGovernanceRecord>) => {
+  const commitManagementState = (updater: (prev: ManagementState) => ManagementState) => {
     setManagementState((prev) => {
+      const next = updater(prev);
+      saveManagementState(next);
+      return next;
+    });
+  };
+
+  const commitTodosState = (updater: (prev: TodosState) => TodosState) => {
+    setTodosState((prev) => {
+      const next = updater(prev);
+      saveTodosState(next);
+      return next;
+    });
+  };
+
+  const handleToggleTodo = (scope: TodoScope, todoId: string) => {
+    commitTodosState((prev) =>
+      updateTodosForScope(prev, scope, (list) =>
+        list.map((x) => (x.id === todoId ? { ...x, done: !x.done } : x)),
+      ),
+    );
+  };
+
+  const handleAddTodo = (scope: TodoScope, task: Omit<TodoTask, 'id'>) => {
+    commitTodosState((prev) =>
+      updateTodosForScope(prev, scope, (list) => [
+        { ...task, id: `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
+        ...list,
+      ]),
+    );
+  };
+
+  const handleDeleteTodo = (scope: TodoScope, todoId: string) => {
+    commitTodosState((prev) =>
+      updateTodosForScope(prev, scope, (list) => list.filter((x) => x.id !== todoId)),
+    );
+  };
+
+  const handleUpdateTodo = (scope: TodoScope, todoId: string, patch: Partial<Omit<TodoTask, 'id'>>) => {
+    commitTodosState((prev) =>
+      updateTodosForScope(prev, scope, (list) =>
+        list.map((x) => (x.id === todoId ? { ...x, ...patch } : x)),
+      ),
+    );
+    setToast('Attività aggiornata');
+  };
+
+  const handleToggleChecklistItem = (modelId: string, itemId: string) => {
+    const existingGov = managementState.modelGovernance[modelId];
+    const nextChecked = !Boolean(existingGov?.checklist?.[itemId]);
+    const docTypeMap: Record<string, 'contract' | 'passport' | 'medical'> = {
+      'chk-contract': 'contract',
+      'chk-passport': 'passport',
+      'chk-medical': 'medical',
+    };
+    const mappedDocType = docTypeMap[itemId];
+
+    commitManagementState((prev) => {
       const existing = prev.modelGovernance[modelId] ?? {
         modelId,
         departmentId: prev.departments[0]?.id ?? 'dept-main',
@@ -1112,24 +1395,173 @@ export default function App() {
         checklist: {},
         docExpiries: {},
       };
+      const curVal = Boolean(existing.checklist[itemId]);
+      const nextVal = !curVal;
+      const nextDocExpiries = { ...existing.docExpiries };
+      if (nextVal && mappedDocType === 'contract' && nextDocExpiries.contract) {
+        const d = daysUntilDate(nextDocExpiries.contract);
+        if (d !== null && d < 0) nextDocExpiries.contract = null;
+      }
+      if (nextVal && mappedDocType === 'medical' && nextDocExpiries.medical) {
+        const d = daysUntilDate(nextDocExpiries.medical);
+        if (d !== null && d < 0) nextDocExpiries.medical = null;
+      }
       return {
         ...prev,
         modelGovernance: {
           ...prev.modelGovernance,
-          [modelId]: { ...existing, ...patch },
+          [modelId]: {
+            ...existing,
+            checklist: { ...existing.checklist, [itemId]: nextVal },
+            docExpiries: nextDocExpiries,
+          },
         },
       };
     });
 
-    // Live sync individual model commission % to uninvoiced Accounting work_day/buyout transactions
+    if (mappedDocType) {
+      const targetModel = models.find((m) => m.id === modelId);
+      if (targetModel && Array.isArray(targetModel.documentsList) && targetModel.documentsList.some((d) => d.type === mappedDocType)) {
+        const nextDocs = targetModel.documentsList.map((d) => {
+          if (d.type !== mappedDocType) return d;
+          if (nextChecked) {
+            const expDays = d.expiryDate ? daysUntilDate(d.expiryDate) : null;
+            return {
+              ...d,
+              status: 'Valido' as const,
+              expiryDate: expDays !== null && expDays < 0 ? '' : d.expiryDate,
+            };
+          }
+          return { ...d, status: 'Mancante' as const };
+        });
+        const passportDoc = nextDocs.find((d) => d.type === 'passport');
+        const nextModel: Model = {
+          ...targetModel,
+          documentsList: nextDocs,
+          passportExpiry: passportDoc ? (passportDoc.expiryDate || null) : targetModel.passportExpiry,
+          lastUpdated: new Date().toISOString().slice(0, 10),
+        };
+        updateModel(nextModel);
+        if (openModel?.id === modelId) setOpenModel(nextModel);
+      }
+    }
+  };
+
+  const handleAddChecklistItem = (label: string, urgent: boolean) => {
+    const clean = label.trim();
+    if (!clean) return;
+    commitManagementState((prev) => ({
+      ...prev,
+      config: {
+        ...prev.config,
+        checklistItems: [
+          ...prev.config.checklistItems,
+          { id: `chk-${Date.now()}`, label: clean, required: true, urgent },
+        ],
+      },
+    }));
+    setToast(`Voce "${clean}" aggiunta alla checklist`);
+  };
+
+  const handleDeleteChecklistItem = (itemId: string) => {
+    commitManagementState((prev) => ({
+      ...prev,
+      config: {
+        ...prev.config,
+        checklistItems: prev.config.checklistItems.filter((c) => c.id !== itemId),
+      },
+    }));
+  };
+
+  const handleUpdateModelGovernance = (
+    modelId: string,
+    patch: Partial<ModelGovernanceRecord>,
+    opts?: { skipModelSync?: boolean },
+  ) => {
+    commitManagementState((prev) => {
+      const existing = prev.modelGovernance[modelId] ?? {
+        modelId,
+        departmentId: prev.departments[0]?.id ?? 'dept-main',
+        departmentIds: [prev.departments[0]?.id ?? 'dept-main'],
+        commissionPct: 20,
+        bookerIds: [],
+        scouterName: '',
+        active: true,
+        checklist: {},
+        docExpiries: {},
+      };
+      const merged: ModelGovernanceRecord = { ...existing, ...patch };
+      if (Array.isArray(patch.departmentIds) && patch.departmentIds.length > 0 && !patch.departmentId) {
+        merged.departmentId = patch.departmentIds[0];
+      } else if (patch.departmentId && !patch.departmentIds) {
+        merged.departmentIds = [patch.departmentId];
+      }
+      return {
+        ...prev,
+        modelGovernance: {
+          ...prev.modelGovernance,
+          [modelId]: merged,
+        },
+      };
+    });
+
+    // Live sync governance department(s) and primary booker back to Model
+    if (!opts?.skipModelSync && (patch.departmentIds || patch.departmentId || patch.bookerIds)) {
+      const targetModel = models.find((m) => m.id === modelId);
+      if (targetModel) {
+        let modelPatch: Partial<Model> = {};
+        let hasPatch = false;
+
+        if (patch.departmentIds || patch.departmentId) {
+          const rawIds = patch.departmentIds ?? (patch.departmentId ? [patch.departmentId] : []);
+          const mappedDepts = rawIds
+            .map((id) => rosterDepartmentIdToName(id))
+            .filter((d): d is RosterDepartment => d !== null);
+          if (mappedDepts.length > 0) {
+            modelPatch = { ...modelPatch, departments: mappedDepts };
+            hasPatch = true;
+          }
+        }
+
+        if (Array.isArray(patch.bookerIds)) {
+          const primaryUser =
+            patch.bookerIds.length > 0
+              ? managementState.users.find((u) => u.id === patch.bookerIds![0])
+              : undefined;
+          const nextBookerName = primaryUser?.name ?? '';
+          modelPatch = {
+            ...modelPatch,
+            booker: nextBookerName,
+            bookerName: nextBookerName,
+            bookerId: primaryUser?.id ?? '',
+          };
+          hasPatch = true;
+        }
+
+        if (hasPatch) {
+          const nextModel: Model = { ...targetModel, ...modelPatch };
+          updateModel(nextModel);
+          if (openModel?.id === modelId) setOpenModel(nextModel);
+        }
+      }
+    }
+
+    // Live sync individual model commission % to uninvoiced Accounting Tipo A transactions
     if (typeof patch.commissionPct === 'number') {
       const nextPct = patch.commissionPct;
       setAccountingState((prev) => ({
         ...prev,
         transactions: prev.transactions.map((t) => {
           if (t.modelId !== modelId || t.invoiced) return t;
-          if (t.category !== 'work_day' && t.category !== 'buyout') return t;
-          const calc = computeTransactionAmounts(t.amount, t.category, nextPct);
+          if (t.category !== 'work_day' && t.category !== 'work_day_usages' && t.category !== 'buyout') return t;
+          const calc = computeTransactionAmounts(
+            t.amount,
+            t.category,
+            nextPct,
+            t.clientAgencyFeePct ?? 0,
+            t.billable,
+            t.paidBy ?? 'agency',
+          );
           return { ...t, ...calc };
         }),
       }));
@@ -1138,7 +1570,7 @@ export default function App() {
 
   const handleCreateDepartment = (dept: Omit<Department, 'id'>): string => {
     const id = `dept-${Date.now()}`;
-    setManagementState((prev) => ({
+    commitManagementState((prev) => ({
       ...prev,
       departments: [...prev.departments, { ...dept, id }],
     }));
@@ -1146,15 +1578,86 @@ export default function App() {
   };
 
   const handleUpdateDivisions = (websiteDivisions: WebsiteDivision[]) => {
-    setManagementState((prev) => ({ ...prev, websiteDivisions }));
+    commitManagementState((prev) => ({ ...prev, websiteDivisions }));
   };
 
   const handleUpdateConfig = (config: AgencyConfig) => {
-    setManagementState((prev) => ({ ...prev, config }));
+    commitManagementState((prev) => ({ ...prev, config }));
+  };
+
+  const handleRenameConfigItem = (
+    field: ManagedConfigListKey,
+    oldValue: string,
+    newValue: string,
+  ) => {
+    if (!oldValue || !newValue || oldValue === newValue) return;
+    if (field === 'projectCategories') {
+      setBookingState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.category === oldValue ? { ...p, category: newValue } : p,
+        ),
+      }));
+    } else if (field === 'expenseCategories') {
+      setAccountingState((prev) => ({
+        ...prev,
+        transactions: prev.transactions.map((t) =>
+          t.category === oldValue || t.category.toLowerCase() === oldValue.toLowerCase()
+            ? { ...t, category: newValue }
+            : t,
+        ),
+        invoices: prev.invoices.map((inv) => ({
+          ...inv,
+          lines: inv.lines.map((l) =>
+            l.category === oldValue || l.category.toLowerCase() === oldValue.toLowerCase()
+              ? { ...l, category: newValue }
+              : l,
+          ),
+        })),
+      }));
+      setBookingState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => ({
+          ...p,
+          expenses: p.expenses.map((ex) =>
+            ex.category === oldValue || ex.category.toLowerCase() === oldValue.toLowerCase()
+              ? { ...ex, category: newValue }
+              : ex,
+          ),
+        })),
+      }));
+    } else if (field === 'usageTypes') {
+      setUsageRights((prev) =>
+        prev.map((c) =>
+          c.channels.includes(oldValue)
+            ? { ...c, channels: c.channels.map((ch) => (ch === oldValue ? newValue : ch)) }
+            : c,
+        ),
+      );
+    } else if (field === 'paymentTerms') {
+      setContactsState((prev) => ({
+        ...prev,
+        clients: prev.clients.map((c) =>
+          c.defaultPaymentTerms === oldValue ? { ...c, defaultPaymentTerms: newValue } : c,
+        ),
+      }));
+      setAccountingState((prev) => ({
+        ...prev,
+        invoices: prev.invoices.map((inv) =>
+          inv.paymentTerms === oldValue ? { ...inv, paymentTerms: newValue } : inv,
+        ),
+      }));
+    } else if (field === 'exclusivitySectors') {
+      setUsageRights((prev) =>
+        prev.map((c) =>
+          c.exclusivityCategory === oldValue ? { ...c, exclusivityCategory: newValue } : c,
+        ),
+      );
+    }
   };
 
   const handleUpdatePermission = (userId: string, key: PermissionPolicyKey, level: PermissionLevel) => {
-    setManagementState((prev) => ({
+    commitManagementState((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
         u.id === userId ? { ...u, permissions: { ...u.permissions, [key]: level } } : u,
@@ -1163,7 +1666,7 @@ export default function App() {
   };
 
   const handleToggleUserDepartment = (userId: string, deptId: string) => {
-    setManagementState((prev) => ({
+    commitManagementState((prev) => ({
       ...prev,
       users: prev.users.map((u) => {
         if (u.id !== userId) return u;
@@ -1176,20 +1679,47 @@ export default function App() {
     }));
   };
 
+  const commitAccountingState = (updater: (prev: AccountingState) => AccountingState) => {
+    setAccountingState((prev) => {
+      const next = updater(prev);
+      saveAccountingState(next);
+      return next;
+    });
+  };
+
   const handleAddTransaction = (tx: AccountingTransaction) => {
     const modelComm = managementState.modelGovernance[tx.modelId]?.commissionPct;
     const enriched =
-      typeof modelComm === 'number' && (tx.category === 'work_day' || tx.category === 'buyout')
-        ? { ...tx, ...computeTransactionAmounts(tx.amount, tx.category, modelComm) }
+      typeof modelComm === 'number' &&
+      (tx.category === 'work_day' || tx.category === 'work_day_usages' || tx.category === 'buyout')
+        ? {
+            ...tx,
+            ...computeTransactionAmounts(
+              tx.amount,
+              tx.category,
+              modelComm,
+              tx.clientAgencyFeePct ?? 0,
+              tx.billable,
+              tx.paidBy ?? 'agency',
+            ),
+          }
         : tx;
-    setAccountingState((prev) => ({
+    commitAccountingState((prev) => ({
       ...prev,
       transactions: [enriched, ...prev.transactions],
     }));
   };
 
+  const handleUpdateTransaction = (updated: AccountingTransaction) => {
+    commitAccountingState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) => (t.id === updated.id ? updated : t)),
+    }));
+    setToast(`Transazione "${updated.description}" aggiornata`);
+  };
+
   const handleToggleBillable = (txId: string) => {
-    setAccountingState((prev) => ({
+    commitAccountingState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) =>
         t.id === txId && !t.invoiced ? { ...t, billable: !t.billable } : t,
@@ -1198,7 +1728,7 @@ export default function App() {
   };
 
   const handleSetAllProjectBillable = (projectId: string) => {
-    setAccountingState((prev) => ({
+    commitAccountingState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) =>
         t.projectId === projectId && !t.invoiced ? { ...t, billable: true } : t,
@@ -1208,15 +1738,29 @@ export default function App() {
   };
 
   const handleDeleteTransaction = (txId: string) => {
-    setAccountingState((prev) => ({
-      ...prev,
-      transactions: prev.transactions.filter((t) => t.id !== txId || t.invoiced),
-    }));
+    commitAccountingState((prev) => {
+      const removedIds = new Set([`il-${txId}`, `il-fee-${txId}`, `il-exp-${txId}`]);
+      const nextTransactions = prev.transactions.filter((t) => t.id !== txId);
+      const nextInvoices = prev.invoices.map((inv) => {
+        if (!inv.transactionIds.includes(txId)) return inv;
+        const nextTxIds = inv.transactionIds.filter((id) => id !== txId);
+        const nextLines = inv.lines.filter((l) => !removedIds.has(l.id));
+        const subtotal = Math.round(nextLines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+        const vatAmount = Math.round(subtotal * (inv.vatPct / 100) * 100) / 100;
+        const total = Math.round((subtotal + vatAmount) * 100) / 100;
+        return { ...inv, transactionIds: nextTxIds, lines: nextLines, subtotal, vatAmount, total };
+      });
+      return {
+        ...prev,
+        transactions: nextTransactions,
+        invoices: nextInvoices,
+      };
+    });
     setToast('Transazione eliminata');
   };
 
   const handleToggleClientPaid = (txId: string) => {
-    setAccountingState((prev) => ({
+    commitAccountingState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) =>
         t.id === txId ? { ...t, clientPaid: !t.clientPaid } : t,
@@ -1226,7 +1770,7 @@ export default function App() {
 
   const handleCreateInvoice = (invoice: Invoice, txIds: string[]) => {
     const idSet = new Set(txIds);
-    setAccountingState((prev) => ({
+    commitAccountingState((prev) => ({
       ...prev,
       invoices: [invoice, ...prev.invoices],
       transactions: prev.transactions.map((t) =>
@@ -1236,7 +1780,7 @@ export default function App() {
   };
 
   const handleConfirmInvoice = (invoiceId: string, invoiceNumber: string, issueDate: string) => {
-    setAccountingState((prev) => ({
+    commitAccountingState((prev) => ({
       ...prev,
       invoices: prev.invoices.map((inv) =>
         inv.id === invoiceId
@@ -1254,7 +1798,7 @@ export default function App() {
   };
 
   const handleToggleInvoicePaid = (invoiceId: string, paid: boolean, paidDate?: string) => {
-    setAccountingState((prev) => {
+    commitAccountingState((prev) => {
       const target = prev.invoices.find((i) => i.id === invoiceId);
       const txIdSet = new Set(target?.transactionIds ?? []);
       return {
@@ -1276,15 +1820,81 @@ export default function App() {
     setToast(paid ? 'Fattura segnata come Paid — saldi modelle aggiornati' : 'Fattura riportata su Not Paid');
   };
 
+  const handleUpdateInvoice = (updated: Invoice) => {
+    const txIdSet = new Set(updated.transactionIds);
+    const isPaid = updated.status === 'paid';
+    commitAccountingState((prev) => ({
+      ...prev,
+      invoices: prev.invoices.map((inv) => (inv.id === updated.id ? updated : inv)),
+      transactions: prev.transactions.map((t) =>
+        txIdSet.has(t.id) || t.invoiceId === updated.id ? { ...t, clientPaid: isPaid } : t,
+      ),
+    }));
+    setToast(`Fattura ${updated.invoiceNumber} aggiornata`);
+  };
+
+  const handleDeleteInvoice = (invoiceId: string) => {
+    commitAccountingState((prev) => {
+      const target = prev.invoices.find((i) => i.id === invoiceId);
+      const txIdSet = new Set(target?.transactionIds ?? []);
+      return {
+        ...prev,
+        invoices: prev.invoices.filter((inv) => inv.id !== invoiceId),
+        transactions: prev.transactions.map((t) =>
+          txIdSet.has(t.id) || t.invoiceId === invoiceId
+            ? { ...t, invoiced: false, invoiceId: undefined, clientPaid: false }
+            : t,
+        ),
+      };
+    });
+    if (dashReminderInvoiceId === invoiceId) setDashReminderInvoiceId(null);
+    setToast('Fattura eliminata — voci rimesse in "To Bill"');
+  };
+
   const handleCreateModelPayment = (payment: ModelPayment) => {
     const txIdSet = new Set(payment.transactionIds);
-    setAccountingState((prev) => ({
+    commitAccountingState((prev) => ({
       ...prev,
       modelPayments: [payment, ...prev.modelPayments],
       transactions: prev.transactions.map((t) =>
         txIdSet.has(t.id) ? { ...t, modelPaid: true, modelPaymentId: payment.id } : t,
       ),
     }));
+  };
+
+  const handleUpdateModelPayment = (updated: ModelPayment) => {
+    commitAccountingState((prev) => ({
+      ...prev,
+      modelPayments: prev.modelPayments.map((p) => (p.id === updated.id ? updated : p)),
+    }));
+    setToast(`Pagamento "${updated.reference}" aggiornato`);
+  };
+
+  const handleDeleteModelPayment = (paymentId: string) => {
+    commitAccountingState((prev) => {
+      const target = prev.modelPayments.find((p) => p.id === paymentId);
+      const txIdSet = new Set(target?.transactionIds ?? []);
+      return {
+        ...prev,
+        modelPayments: prev.modelPayments.filter((p) => p.id !== paymentId),
+        transactions: prev.transactions.map((t) =>
+          txIdSet.has(t.id) || t.modelPaymentId === paymentId
+            ? { ...t, modelPaid: false, modelPaymentId: undefined }
+            : t,
+        ),
+      };
+    });
+    setToast('Pagamento modella eliminato — transazioni rimesse in saldo');
+  };
+
+  const handleUpdateRightsContract = (updated: UsageRightsContract) => {
+    setUsageRights((prev) => {
+      const next = prev.map((c) => (c.id === updated.id ? updated : c));
+      saveUsageRights(next);
+      return next;
+    });
+    setEditingRightsContract(null);
+    setToast(`Diritti d'uso "${updated.campaignTitle}" aggiornati`);
   };
 
   const handleVote = async (modelId: string, verdict: Verdict, note: string) => {
@@ -1301,7 +1911,7 @@ export default function App() {
   };
 
   const resetAllFilters = () => {
-    setFilters({ ...DEFAULT_FILTERS });
+    setFilters(buildDefaultFilters(measurementBounds));
     clearBrowserContext();
   };
 
@@ -1316,7 +1926,34 @@ export default function App() {
             settings={settings}
             bookingEvents={bookingState.events}
             initialRecipientId={clientPortal.recipientId}
-            onBack={() => setClientPortal(null)}
+            initialModelId={clientPortal.modelId ?? null}
+            onSelectModelUrl={(modelId) => {
+              setClientPortal((prev) => (prev ? { ...prev, modelId } : null));
+              try {
+                const nextHash = modelId
+                  ? `#/package/${encodeURIComponent(portalPkg.id)}/model/${encodeURIComponent(modelId)}`
+                  : `#/package/${encodeURIComponent(portalPkg.id)}`;
+                window.history.replaceState(
+                  null,
+                  '',
+                  `${window.location.pathname}${window.location.search}${nextHash}`,
+                );
+              } catch {
+                // Ignore restricted iframe history errors
+              }
+            }}
+            onBack={() => {
+              setClientPortal(null);
+              try {
+                window.history.replaceState(
+                  null,
+                  '',
+                  `${window.location.pathname}${window.location.search}`,
+                );
+              } catch {
+                // Ignore restricted iframe history errors
+              }
+            }}
             onTrackView={(recId, modelId, tab) =>
               handleTrackPortalView(portalPkg.id, recId, modelId, tab)
             }
@@ -1404,6 +2041,7 @@ export default function App() {
               expiringRights={expiringRights}
               onProposeRenewal={setRenewalContract}
               onDismissRightsAlert={handleDismissRightsAlert}
+              onEditRightsContract={setEditingRightsContract}
               onDeleteRightsContract={handleDeleteRightsContract}
               onOpenCommandBar={() => setCommandBarOpen(true)}
               onOpenClientRequests={() => setRequestsInboxOpen(true)}
@@ -1430,6 +2068,11 @@ export default function App() {
                 setView('accounting');
               }}
               onOpenAiPackageBuilder={() => setAiPackageBrief('')}
+              agencyTodos={getTodosForScope(todosState, { kind: 'agency' })}
+              onToggleAgencyTodo={(todoId) => handleToggleTodo({ kind: 'agency' }, todoId)}
+              onAddAgencyTodo={(task) => handleAddTodo({ kind: 'agency' }, task)}
+              onDeleteAgencyTodo={(todoId) => handleDeleteTodo({ kind: 'agency' }, todoId)}
+              onUpdateAgencyTodo={(todoId, patch) => handleUpdateTodo({ kind: 'agency' }, todoId, patch)}
             />
           </>
         )}
@@ -1480,6 +2123,7 @@ export default function App() {
                   setActiveSetId(null);
                 }}
                 smartListCounts={smartListCounts}
+                bounds={measurementBounds}
               />
 
               <main className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-5 pb-24 md:pb-5">
@@ -1504,7 +2148,7 @@ export default function App() {
                     </button>
 
                     <button
-                      onClick={() => setModelModal({ mode: 'new' })}
+                      onClick={() => setFullEditor({ mode: 'create', tab: 'anagrafica' })}
                       className="flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-[12.5px] font-semibold text-white bg-[#111111] rounded-lg hover:bg-[#2A2A2A] transition-colors"
                     >
                       <Plus className="w-4 h-4" /> <span className="hidden sm:inline">Add New Model</span><span className="sm:hidden">New</span>
@@ -1515,7 +2159,7 @@ export default function App() {
                         onClick={() => {
                           setAiSummary(null);
                           setAiModelIdsFilter(null);
-                          setFilters({ ...DEFAULT_FILTERS, query: '' });
+                          setFilters({ ...buildDefaultFilters(measurementBounds), query: '' });
                         }}
                         className="flex items-center gap-1.5 px-3 py-2 text-[12px] font-medium text-sky-800 bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors"
                       >
@@ -1556,6 +2200,90 @@ export default function App() {
                         {selectionMode ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
                         Multiple Selection
                       </button>
+                    </div>
+                  </div>
+
+                  {/* Quick Switcher: Board & Department */}
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 mb-4 pb-3 border-b border-[#EFEFED]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] mr-1">
+                        Board
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFilters((prev) => ({ ...prev, divisions: [] }))}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                          filters.divisions.length === 0
+                            ? 'bg-[#111111] text-white border-[#111111]'
+                            : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111] hover:text-[#111111]'
+                        }`}
+                      >
+                        All
+                      </button>
+                      {BOARDS.map((b) => {
+                        const active = filters.divisions.length === 1 && filters.divisions[0] === b;
+                        return (
+                          <button
+                            key={b}
+                            type="button"
+                            onClick={() =>
+                              setFilters((prev) => ({
+                                ...prev,
+                                divisions: active ? [] : [b],
+                              }))
+                            }
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                              active
+                                ? 'bg-[#111111] text-white border-[#111111]'
+                                : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111] hover:text-[#111111]'
+                            }`}
+                          >
+                            {b}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="hidden sm:block w-px h-4 bg-[#E5E5E5]" />
+
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] mr-1">
+                        Department
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFilters((prev) => ({ ...prev, departments: [] }))}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                          (filters.departments?.length ?? 0) === 0
+                            ? 'bg-[#111111] text-white border-[#111111]'
+                            : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111] hover:text-[#111111]'
+                        }`}
+                      >
+                        All
+                      </button>
+                      {ROSTER_DEPARTMENTS.map((dept) => {
+                        const selectedDepts = filters.departments ?? [];
+                        const active = selectedDepts.length === 1 && selectedDepts[0] === dept;
+                        return (
+                          <button
+                            key={dept}
+                            type="button"
+                            onClick={() =>
+                              setFilters((prev) => ({
+                                ...prev,
+                                departments: active ? [] : [dept],
+                              }))
+                            }
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                              active
+                                ? 'bg-[#111111] text-white border-[#111111]'
+                                : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111] hover:text-[#111111]'
+                            }`}
+                          >
+                            {dept}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1731,7 +2459,7 @@ export default function App() {
                           </button>
                         )}
                         <button
-                          onClick={() => setModelModal({ mode: 'new' })}
+                          onClick={() => setFullEditor({ mode: 'create', tab: 'anagrafica' })}
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[13px] font-semibold hover:bg-[#2A2A2A]"
                         >
                           <Plus className="w-4 h-4" /> Add New Model
@@ -1862,6 +2590,15 @@ export default function App() {
                 sets={sets}
                 savedSearches={savedSearches}
                 packages={packages}
+                curatedPackages={curatedPackages}
+                onCreateCuratedPackage={createProjectCuratedPackage}
+                onUpdateCuratedPackage={updateCuratedPackage}
+                onDeleteCuratedPackage={deleteCuratedPackage}
+                onOpenClientPortal={openClientPortal}
+                onOpenPackageEditor={(pkgId) => {
+                  setActivePackageId(pkgId);
+                  setView('packages');
+                }}
                 bookingState={bookingState}
                 onUpdateBookingState={(updater) => setBookingState((prev) => updater(prev))}
                 onCreatePackageFromModels={async (title, note, modelIds) => {
@@ -1911,6 +2648,7 @@ export default function App() {
                   handleAddTransaction(tx);
                   setToast(`Transazione "${tx.description}" aggiunta al progetto`);
                 }}
+                onUpdateAccountingTx={handleUpdateTransaction}
                 onToggleTxBillable={handleToggleBillable}
                 onSetAllProjectBillable={handleSetAllProjectBillable}
                 onDeleteAccountingTx={handleDeleteTransaction}
@@ -1937,6 +2675,17 @@ export default function App() {
                   setToast(`Progetto "${project.title}" creato e salvato`);
                 }}
                 focusTarget={bookingFocus}
+                projectTodosById={todosState.byProject}
+                onToggleProjectTodo={(projectId, todoId) => handleToggleTodo({ kind: 'project', id: projectId }, todoId)}
+                onAddProjectTodo={(projectId, task) => handleAddTodo({ kind: 'project', id: projectId }, task)}
+                onDeleteProjectTodo={(projectId, todoId) => handleDeleteTodo({ kind: 'project', id: projectId }, todoId)}
+                onUpdateProjectTodo={(projectId, todoId, patch) => handleUpdateTodo({ kind: 'project', id: projectId }, todoId, patch)}
+                accountingInvoices={accountingState.invoices}
+                projectCategories={managementState.config.projectCategories}
+                expenseCategories={managementState.config.expenseCategories}
+                usageTypes={managementState.config.usageTypes}
+                exclusivitySectors={managementState.config.exclusivitySectors}
+                onDeleteProject={handleDeleteProject}
               />
             </main>
           </>
@@ -1975,20 +2724,30 @@ export default function App() {
                   booking={bookingState}
                   models={models}
                   settings={settings}
+                  clients={contactsState.clients}
                   activeTab={accountingTab}
                   onTabChange={setAccountingTab}
                   searchQuery={filters.query}
                   expiringRights={expiringRights}
                   onProposeRenewal={setRenewalContract}
                   onDismissRightsAlert={handleDismissRightsAlert}
+                  onEditRightsContract={setEditingRightsContract}
                   onDeleteRightsContract={handleDeleteRightsContract}
                   onAddTransaction={handleAddTransaction}
+                  onUpdateTransaction={handleUpdateTransaction}
+                  onDeleteTransaction={handleDeleteTransaction}
                   onToggleBillable={handleToggleBillable}
                   onToggleClientPaid={handleToggleClientPaid}
                   onCreateInvoice={handleCreateInvoice}
                   onConfirmInvoice={handleConfirmInvoice}
                   onToggleInvoicePaid={handleToggleInvoicePaid}
+                  onUpdateInvoice={handleUpdateInvoice}
+                  onDeleteInvoice={handleDeleteInvoice}
                   onCreateModelPayment={handleCreateModelPayment}
+                  onUpdateModelPayment={handleUpdateModelPayment}
+                  onDeleteModelPayment={handleDeleteModelPayment}
+                  expenseCategories={managementState.config.expenseCategories}
+                  paymentTermsOptions={managementState.config.paymentTerms}
                   onToast={setToast}
                 />
               )}
@@ -2008,6 +2767,9 @@ export default function App() {
               <ContactsModule
                 state={contactsState}
                 searchQuery={filters.query}
+                paymentTermsOptions={managementState.config.paymentTerms}
+                exclusivitySectors={managementState.config.exclusivitySectors}
+                clientTypes={managementState.config.clientTypes}
                 focusTarget={contactsFocus}
                 onSaveClient={(client: ClientBrand, syncedContacts?: ContactPerson[]) => {
                   setContactsState((prev) => {
@@ -2100,12 +2862,31 @@ export default function App() {
                 complianceOpen={complianceOpen}
                 onComplianceOpenChange={setComplianceOpen}
                 onUpdateModelGovernance={handleUpdateModelGovernance}
+                onUpdateModelBoard={(modelId, board: Board) => {
+                  const target = models.find((m) => m.id === modelId);
+                  if (!target) return;
+                  const nextModel: Model = { ...target, division: board };
+                  updateModel(nextModel);
+                  if (openModel?.id === modelId) setOpenModel(nextModel);
+                }}
                 onCreateDepartment={handleCreateDepartment}
                 onUpdateDivisions={handleUpdateDivisions}
                 onUpdateConfig={handleUpdateConfig}
+                onRenameConfigItem={handleRenameConfigItem}
                 onSelectSimulatedUser={handleSelectSimulatedUser}
                 onUpdatePermission={handleUpdatePermission}
                 onToggleUserDepartment={handleToggleUserDepartment}
+                onOpenModelDocs={(targetModel, highlightDocTypes) => {
+                  setComplianceOpen(false);
+                  setAppMode('booking');
+                  setView('browser');
+                  setOpenModel(targetModel);
+                  setDrawerTabRequest({ seq: Date.now(), tab: 'docs' });
+                  setSentinelReturn({
+                    modelId: targetModel.id,
+                    highlightDocTypes: highlightDocTypes ?? [],
+                  });
+                }}
                 onToast={setToast}
               />
             </main>
@@ -2137,6 +2918,7 @@ export default function App() {
                     contacts: contactsState,
                     clientRequests,
                     usageRights,
+                    todos: todosState,
                     savedSearches,
                     sets,
                   });
@@ -2147,6 +2929,7 @@ export default function App() {
                   try {
                     const raw = await file.text();
                     const parsed = parseDatabaseBackupJson(raw);
+                    setSeedDisabled(true);
                     replaceModels(parsed.models);
                     await saveSettings(parsed.agencySettings);
                     setBookingState(parsed.booking);
@@ -2156,6 +2939,7 @@ export default function App() {
                     setContactsState(parsed.contacts);
                     setClientRequests(parsed.clientRequests);
                     setUsageRights(parsed.usageRights);
+                    if (parsed.todos) setTodosState(parsed.todos);
                     setSavedSearches(parsed.savedSearches);
                     setSets(parsed.sets.length > 0 ? parsed.sets : [{ id: 'set-default', name: 'My List', modelIds: [] }]);
                     try {
@@ -2180,6 +2964,7 @@ export default function App() {
                   setCuratedPackages([]);
                   setAccountingState(clean.accounting);
                   setManagementState(clean.management);
+                  setTodosState(clean.todos);
                   setContactsState(createEmptyContactsState());
                   setClientRequests([]);
                   setUsageRights([]);
@@ -2225,7 +3010,10 @@ export default function App() {
 
       <ModelDrawer
         model={openModel}
-        onClose={() => setOpenModel(null)}
+        onClose={() => {
+          setOpenModel(null);
+          setSentinelReturn(null);
+        }}
         onToast={setToast}
         checklistProgress={
           openModel
@@ -2242,8 +3030,13 @@ export default function App() {
         onProposeRenewal={setRenewalContract}
         onDismissRightsAlert={handleDismissRightsAlert}
         onRestoreRightsAlert={handleRestoreRightsAlert}
+        onEditRightsContract={setEditingRightsContract}
         onDeleteRightsContract={handleDeleteRightsContract}
-        onEditModel={(m, tab) => setFullEditor({ model: m, tab: tab ?? 'anagrafica' })}
+        onEditModel={(m, tab) => setFullEditor({ mode: 'edit', model: m, tab: tab ?? 'anagrafica' })}
+        onUpdateModel={(nextModel) => {
+          updateModel(nextModel);
+          setOpenModel((prev) => (prev && prev.id === nextModel.id ? nextModel : prev));
+        }}
         onDeleteModel={(id) => {
           deleteModel(id);
           setOpenModel(null);
@@ -2262,13 +3055,48 @@ export default function App() {
           });
           setToast('Modella eliminata dal roster');
         }}
+        checklistItems={managementState.config.checklistItems}
+        checklistState={openModel ? managementState.modelGovernance[openModel.id]?.checklist ?? {} : {}}
+        onToggleChecklistItem={handleToggleChecklistItem}
+        onAddChecklistItem={handleAddChecklistItem}
+        onDeleteChecklistItem={handleDeleteChecklistItem}
+        modelTodos={openModel ? getTodosForScope(todosState, { kind: 'model', id: openModel.id }) : []}
+        onToggleTodo={(modelId, todoId) => handleToggleTodo({ kind: 'model', id: modelId }, todoId)}
+        onAddTodo={(modelId, task) => handleAddTodo({ kind: 'model', id: modelId }, task)}
+        onDeleteTodo={(modelId, todoId) => handleDeleteTodo({ kind: 'model', id: modelId }, todoId)}
+        onUpdateTodo={(modelId, todoId, patch) => handleUpdateTodo({ kind: 'model', id: modelId }, todoId, patch)}
+        complianceAlert={openModel ? complianceAlerts.find((a) => a.model.id === openModel.id) : undefined}
+        initialTabRequest={drawerTabRequest}
+        highlightDocTypes={
+          openModel && sentinelReturn?.modelId === openModel.id
+            ? sentinelReturn.highlightDocTypes
+            : undefined
+        }
+        onBackToSentinel={
+          openModel && sentinelReturn?.modelId === openModel.id
+            ? () => {
+                setOpenModel(null);
+                setSentinelReturn(null);
+                setAppMode('management');
+                setView('management');
+                setManagementTab('roster');
+                setComplianceOpen(true);
+              }
+            : undefined
+        }
+        bookingEvents={bookingState.events}
+        bookingProjects={bookingState.projects}
+        accountingTransactions={accountingState.transactions}
       />
 
       {aiOpen && (
         <AiCopilotModal
+          bounds={measurementBounds}
           onClose={() => setAiOpen(false)}
           onApply={(f, summary) => {
-            setFilters({ ...DEFAULT_FILTERS, ...f });
+            setFilters(
+              clampFiltersToBounds({ ...buildDefaultFilters(measurementBounds), ...f }, measurementBounds),
+            );
             setAiSummary(summary);
             setView('browser');
             setActiveSetId(null);
@@ -2376,11 +3204,11 @@ export default function App() {
               <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-3">
                 {selectedModels.map((m) => (
                   <div key={m.id} className="rounded-xl border border-[#E5E5E5] bg-white overflow-hidden">
-                    <img src={m.cover} alt={m.name} className="w-full aspect-[3/4] object-cover" />
+                    <AdaptiveCoverImg src={m.cover} alt={m.name} className="w-full aspect-[3/4]" />
                     <div className="p-3">
                       <p className="text-[13px] font-semibold text-[#111111]">{m.name}</p>
                       <p className="text-[11px] text-[#6B6B6B]">{m.heightCm} cm · {m.bust}–{m.waist}–{m.hips} · Scarpa {m.shoe}</p>
-                      <p className="text-[10.5px] text-[#8A8A8A] mt-0.5">{m.eyes} · {m.hair} · {m.division}</p>
+                      <p className="text-[10.5px] text-[#8A8A8A] mt-0.5">{m.eyes} · {m.hair} ({m.hairstyle}) · {formatBoardDepartmentBadge(m)}</p>
                       <p className="text-[10px] text-[#B0B0B0] mt-1">{m.tags.join(' · ')}</p>
                     </div>
                   </div>
@@ -2424,7 +3252,7 @@ export default function App() {
         onOpenModelsInBrowser={(modelIds, label) => {
           setActiveSetId(null);
           setActiveSmartList(null);
-          setFilters({ ...DEFAULT_FILTERS });
+          setFilters(buildDefaultFilters(measurementBounds));
           setAiModelIdsFilter(modelIds);
           setAiSummary(`${label} (${modelIds.length})`);
           setAppMode('booking');
@@ -2555,6 +3383,8 @@ export default function App() {
             initialShowReminder={previewInvoiceOpenReminder}
             onConfirmInvoice={handleConfirmInvoice}
             onTogglePaid={handleToggleInvoicePaid}
+            onUpdateInvoice={handleUpdateInvoice}
+            onDeleteInvoice={handleDeleteInvoice}
             onClose={() => {
               setDashReminderInvoiceId(null);
               setPreviewInvoiceOpenReminder(false);
@@ -2599,6 +3429,8 @@ export default function App() {
           initialChannels={rightsModalTarget.initialChannels}
           initialTerritory={rightsModalTarget.initialTerritory}
           initialNotes={rightsModalTarget.initialNotes}
+          usageTypes={managementState.config.usageTypes}
+          exclusivitySectors={managementState.config.exclusivitySectors}
           onConfirm={(contracts) => {
             setUsageRights((prev) => [...contracts, ...prev]);
             const after = rightsModalTarget.onAfterConfirm;
@@ -2621,6 +3453,21 @@ export default function App() {
         />
       )}
 
+      {editingRightsContract && (
+        <UsageRightsModal
+          client={editingRightsContract.client}
+          campaignTitle={editingRightsContract.campaignTitle}
+          projectId={editingRightsContract.projectId}
+          shootingDate={editingRightsContract.shootingDate}
+          models={models.filter((m) => m.id === editingRightsContract.modelId)}
+          editingContract={editingRightsContract}
+          usageTypes={managementState.config.usageTypes}
+          exclusivitySectors={managementState.config.exclusivitySectors}
+          onUpdate={handleUpdateRightsContract}
+          onClose={() => setEditingRightsContract(null)}
+        />
+      )}
+
       {renewalContract && (
         <RenewalEmailModal
           contract={renewalContract}
@@ -2636,6 +3483,7 @@ export default function App() {
                 c.id === targetId
                   ? {
                       ...c,
+                      status: 'renewal_sent' as const,
                       renewalProposal: {
                         sentAt,
                         via,
@@ -2658,58 +3506,114 @@ export default function App() {
         />
       )}
 
-      {modelModal && (
-        <AddEditModelModal
-          initialModel={modelModal.mode === 'edit' ? modelModal.model : null}
-          departments={managementState.departments}
-          motherAgencies={contactsState.motherAgencies}
-          bookerNames={bookerNames}
-          initialCommissionPct={
-            modelModal.mode === 'edit'
-              ? managementState.modelGovernance[modelModal.model.id]?.commissionPct ?? 20
-              : 20
-          }
-          initialDepartmentId={
-            modelModal.mode === 'edit'
-              ? managementState.modelGovernance[modelModal.model.id]?.departmentId
-              : managementState.departments[0]?.id
-          }
-          onSave={({ model, departmentId, commissionPct, isEdit }) => {
-            if (isEdit) {
-              updateModel(model);
-              if (openModel?.id === model.id) setOpenModel(model);
-            } else {
-              addModel(model);
-            }
-            handleUpdateModelGovernance(model.id, { departmentId, commissionPct });
-            setModelModal(null);
-            setToast(isEdit ? 'Scheda modella aggiornata' : `Modella "${model.name}" aggiunta al roster`);
-          }}
-          onClose={() => setModelModal(null)}
-        />
-      )}
-
       {fullEditor && (
-        <ModelFullEditorModal
-          model={fullEditor.model}
+        <ModelProfileEditor
+          key={fullEditor.mode === 'create' ? 'create-new-model' : `edit-${fullEditor.model.id}`}
+          mode={fullEditor.mode}
+          model={fullEditor.mode === 'edit' ? fullEditor.model : null}
           initialTab={fullEditor.tab}
           departments={managementState.departments}
           motherAgencies={contactsState.motherAgencies}
           bookerNames={bookerNames}
+          bookers={managementState.users.map((u) => ({ id: u.id, name: u.name }))}
           initialCommissionPct={
-            managementState.modelGovernance[fullEditor.model.id]?.commissionPct ?? 20
+            fullEditor.mode === 'edit'
+              ? managementState.modelGovernance[fullEditor.model.id]?.commissionPct ?? 20
+              : null
           }
           initialDepartmentId={
-            managementState.modelGovernance[fullEditor.model.id]?.departmentId
+            fullEditor.mode === 'edit'
+              ? managementState.modelGovernance[fullEditor.model.id]?.departmentId
+              : managementState.departments[0]?.id
           }
-          onSave={({ model, departmentId, commissionPct }) => {
-            updateModel(model);
-            if (openModel?.id === model.id) setOpenModel(model);
-            setFullEditor((prev) => (prev ? { ...prev, model } : null));
-            handleUpdateModelGovernance(model.id, {
-              ...(departmentId ? { departmentId } : {}),
-              commissionPct,
-            });
+          initialDocExpiries={
+            fullEditor.mode === 'edit'
+              ? managementState.modelGovernance[fullEditor.model.id]?.docExpiries
+              : undefined
+          }
+          initialChecklist={
+            fullEditor.mode === 'edit'
+              ? managementState.modelGovernance[fullEditor.model.id]?.checklist
+              : undefined
+          }
+          onSave={({ model, departmentId, commissionPct, isCreate }) => {
+            const docs = Array.isArray(model.documentsList) ? model.documentsList : [];
+            const isDocValid = (d: { status: string; expiryDate?: string }) => {
+              const norm = d.status.trim().toLowerCase();
+              if (norm === 'mancante' || norm === 'missing') return false;
+              const days = d.expiryDate ? daysUntilDate(d.expiryDate) : null;
+              if (days !== null) return days >= 0;
+              return norm === 'valido' || norm === 'valid';
+            };
+            const contractDoc = docs.find((d) => d.type === 'contract');
+            const medicalDoc = docs.find((d) => d.type === 'medical');
+            const passportDoc = docs.find((d) => d.type === 'passport');
+            const idCardDoc = docs.find((d) => d.type === 'id_card');
+
+            const cleanBookerName = (model.booker ?? model.bookerName ?? '').trim();
+            const matchedBookerUser = managementState.users.find(
+              (u) =>
+                (model.bookerId && u.id === model.bookerId) ||
+                (cleanBookerName && u.name.trim().toLowerCase() === cleanBookerName.toLowerCase()),
+            );
+            const syncedModel: Model = {
+              ...model,
+              booker: cleanBookerName,
+              bookerName: cleanBookerName,
+              bookerId: cleanBookerName ? (matchedBookerUser?.id ?? model.bookerId ?? '') : '',
+            };
+
+            if (isCreate) {
+              addModel(syncedModel);
+            } else {
+              updateModel(syncedModel);
+              if (openModel?.id === syncedModel.id) setOpenModel(syncedModel);
+              setFullEditor((prev) =>
+                prev && prev.mode === 'edit' ? { ...prev, model: syncedModel } : prev,
+              );
+            }
+
+            const existingGov = managementState.modelGovernance[syncedModel.id];
+            const nextDocExpiries = {
+              ...(existingGov?.docExpiries ?? {}),
+              contract: contractDoc ? (contractDoc.expiryDate || null) : null,
+              medical: medicalDoc ? (medicalDoc.expiryDate || null) : null,
+            };
+            const passportSatisfied = passportDoc
+              ? isDocValid(passportDoc)
+              : idCardDoc
+                ? isDocValid(idCardDoc)
+                : false;
+            const nextChecklist = {
+              ...(existingGov?.checklist ?? {}),
+              'chk-contract': contractDoc ? isDocValid(contractDoc) : false,
+              'chk-medical': medicalDoc ? isDocValid(medicalDoc) : false,
+              'chk-passport': passportSatisfied,
+            };
+
+            const nextDeptIds = (syncedModel.departments ?? []).map((d) => rosterDepartmentNameToId(d));
+            const fallbackDeptIds = nextDeptIds.length > 0 ? nextDeptIds : (departmentId ? [departmentId] : []);
+            const nextBookerIds = matchedBookerUser ? [matchedBookerUser.id] : [];
+
+            handleUpdateModelGovernance(
+              syncedModel.id,
+              {
+                ...(fallbackDeptIds.length > 0
+                  ? { departmentId: fallbackDeptIds[0], departmentIds: fallbackDeptIds }
+                  : {}),
+                bookerIds: nextBookerIds,
+                commissionPct,
+                docExpiries: nextDocExpiries,
+                checklist: nextChecklist,
+              },
+              { skipModelSync: true },
+            );
+
+            if (isCreate) {
+              setFullEditor(null);
+              setOpenModel(syncedModel);
+              setToast(`Modella "${syncedModel.name}" creata e salvata`);
+            }
           }}
           onClose={() => setFullEditor(null)}
           onToast={setToast}

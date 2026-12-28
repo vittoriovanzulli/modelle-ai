@@ -1,19 +1,17 @@
+import { isSeedDisabled } from './seedControl';
 import {
-  CLIENT_BILLING_DIRECTORY,
-  computeTransactionAmounts,
-  computeTransactionBreakdown,
-  getInvoiceLineSection,
-  isExpenseCategory,
   type AccountingState,
   type AccountingTransaction,
   type ExpensePaidBy,
   type Invoice,
   type TransactionCategory,
 } from './accountingTypes';
+import { getTodayIso } from './bookingTypes';
+import { CLIENT_BILLING_DIRECTORY, computeTransactionAmounts, computeTransactionBreakdown, getInvoiceLineSection, isExpenseCategory } from './accountingTypes';
 
 export const ACCOUNTING_STORAGE_KEY = 'maison_nova_accounting_v1';
 export const ACCOUNTING_SCHEMA_VERSION = 2;
-export const ACCOUNTING_TODAY = '2026-12-24';
+export const ACCOUNTING_TODAY = getTodayIso();
 
 function makeTx(params: {
   id: string;
@@ -102,7 +100,7 @@ export function createInitialAccountingState(): AccountingState {
       modelId: 'seed-alessia-moretti',
       booker: 'Giulia Sartori',
       date: '2026-11-18',
-      category: 'travel',
+      category: 'Travel',
       description: 'Car service NCC fitting & backstage',
       amount: 240,
       paidBy: 'model',
@@ -139,7 +137,7 @@ export function createInitialAccountingState(): AccountingState {
       modelId: 'seed-alessia-moretti',
       booker: 'Giulia Sartori',
       date: '2026-12-24',
-      category: 'hair_makeup',
+      category: 'Others',
       description: 'Preparazione capelli & skin prep extra backstage',
       amount: 320,
       paidBy: 'agency',
@@ -156,7 +154,7 @@ export function createInitialAccountingState(): AccountingState {
       modelId: 'seed-adama-diallo',
       booker: 'Giulia Sartori',
       date: '2026-12-24',
-      category: 'lunch',
+      category: 'Lunch',
       description: 'Lunch team produzione & talenti',
       amount: 85,
       paidBy: 'agency',
@@ -193,7 +191,7 @@ export function createInitialAccountingState(): AccountingState {
       modelId: 'seed-camila-reyes',
       booker: 'Marco Bellini',
       date: '2026-11-05',
-      category: 'travel',
+      category: 'Travel',
       description: 'Volo A/R Air France LIN–CDG + Transfer',
       amount: 720,
       paidBy: 'agency',
@@ -211,7 +209,7 @@ export function createInitialAccountingState(): AccountingState {
       modelId: 'seed-sofia-lindqvist',
       booker: 'Marco Bellini',
       date: '2026-12-23',
-      category: 'hair_makeup',
+      category: 'Others',
       description: 'Touch-up make-up dewy studio Parigi',
       amount: 450,
       paidBy: 'agency',
@@ -263,7 +261,7 @@ export function createInitialAccountingState(): AccountingState {
       modelId: 'seed-yuki-tanaka',
       booker: 'Giulia Sartori',
       date: '2026-12-24',
-      category: 'lunch',
+      category: 'Lunch',
       description: 'Catering studio Superstudio Più',
       amount: 110,
       paidBy: 'agency',
@@ -300,7 +298,7 @@ export function createInitialAccountingState(): AccountingState {
       modelId: 'seed-lena-kowalski',
       booker: 'Elena Vitale',
       date: '2026-12-10',
-      category: 'travel',
+      category: 'Taxi',
       description: 'Taxi transfer stazione centrale – showroom',
       amount: 64,
       paidBy: 'model',
@@ -388,7 +386,7 @@ export function createInitialAccountingState(): AccountingState {
           id: 'il-3',
           description: 'Car service NCC fitting & backstage (anticipo modella)',
           modelId: 'seed-alessia-moretti',
-          category: 'travel',
+          category: 'Travel',
           amount: 240,
           section: 'expense',
         },
@@ -476,7 +474,7 @@ export function createInitialAccountingState(): AccountingState {
           id: 'il-6',
           description: 'Volo A/R Air France LIN–CDG + Transfer',
           modelId: 'seed-camila-reyes',
-          category: 'travel',
+          category: 'Travel',
           amount: 720,
           section: 'expense',
         },
@@ -594,10 +592,20 @@ function migrateAccountingState(parsed: AccountingState): AccountingState {
   };
 }
 
+export function createEmptyAccountingState(): AccountingState {
+  return {
+    schemaVersion: ACCOUNTING_SCHEMA_VERSION,
+    transactions: [],
+    invoices: [],
+    modelPayments: [],
+    bankAccounts: [],
+  };
+}
+
 export function loadAccountingState(): AccountingState {
   try {
     const raw = localStorage.getItem(ACCOUNTING_STORAGE_KEY);
-    if (!raw) return createInitialAccountingState();
+    if (!raw) return isSeedDisabled() ? createEmptyAccountingState() : createInitialAccountingState();
     const parsed = JSON.parse(raw) as AccountingState;
     if (
       parsed &&
@@ -614,9 +622,9 @@ export function loadAccountingState(): AccountingState {
       return migrated;
     }
   } catch {
-    // Fallback to initial seed state
+    // Fallback to initial seed or clean state
   }
-  return createInitialAccountingState();
+  return isSeedDisabled() ? createEmptyAccountingState() : createInitialAccountingState();
 }
 
 export function saveAccountingState(state: AccountingState): void {

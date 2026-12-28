@@ -1,35 +1,84 @@
 export type Currency = 'EUR' | 'USD' | 'GBP';
-export type PaymentTerms = 'NET 30' | 'NET 60' | 'Immediate';
+export type PaymentTerms = string;
+export const DEFAULT_PAYMENT_TERMS_OPTIONS: string[] = [
+  'Rimessa Diretta / Immediate',
+  'NET 15',
+  'NET 30',
+  'NET 60',
+  '50% Anticipo + 50% Consegna',
+];
 export type AccountingTab = 'billing' | 'invoices' | 'statements' | 'reports';
 
 export type TransactionCategory =
   | 'work_day'
+  | 'work_day_usages'
   | 'agency_fee'
+  | 'buyout'
+  | 'Travel'
+  | 'Taxi'
+  | 'Manicure'
+  | 'Lunch'
+  | 'Hotel'
+  | 'Others'
   | 'travel'
   | 'hair_makeup'
   | 'lunch'
   | 'expense'
-  | 'buyout';
+  | (string & {});
 
-export const TRANSACTION_CATEGORY_LABELS: Record<TransactionCategory, string> = {
+export const TRANSACTION_CATEGORY_LABELS: Record<string, string> = {
   work_day: 'Work Day',
+  work_day_usages: 'Work Day + Usages',
   agency_fee: 'Agency Fee %',
-  travel: 'Travel / Taxi',
-  hair_makeup: 'Hair & Make up',
-  lunch: 'Lunch',
-  expense: 'Production Expense',
   buyout: 'Usage / Buyout',
+  Travel: 'Travel',
+  Taxi: 'Taxi',
+  Manicure: 'Manicure',
+  Lunch: 'Lunch',
+  Hotel: 'Hotel',
+  Others: 'Others',
+  // Legacy keys kept readable for existing saved transactions
+  travel: 'Travel',
+  taxi: 'Taxi',
+  manicure: 'Manicure',
+  lunch: 'Lunch',
+  hotel: 'Hotel',
+  others: 'Others',
+  hair_makeup: 'Others (Hair & Make up)',
+  expense: 'Others',
 };
 
-export const TRANSACTION_CATEGORY_BADGES: Record<TransactionCategory, string> = {
+const DEFAULT_EXPENSE_BADGE = 'bg-sky-50 text-sky-800 border-sky-200';
+
+export const TRANSACTION_CATEGORY_BADGES: Record<string, string> = {
   work_day: 'bg-[#111111] text-white border-[#111111]',
+  work_day_usages: 'bg-indigo-50 text-indigo-800 border-indigo-200 uppercase tracking-wide',
   agency_fee: 'bg-neutral-100 text-neutral-800 border-neutral-300',
-  travel: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  hair_makeup: 'bg-pink-50 text-pink-700 border-pink-200',
-  lunch: 'bg-amber-50 text-amber-800 border-amber-200',
-  expense: 'bg-sky-50 text-sky-800 border-sky-200',
   buyout: 'bg-violet-50 text-violet-800 border-violet-200',
+  Travel: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  Taxi: 'bg-teal-50 text-teal-800 border-teal-200',
+  Manicure: 'bg-pink-50 text-pink-700 border-pink-200',
+  Lunch: 'bg-amber-50 text-amber-800 border-amber-200',
+  Hotel: 'bg-blue-50 text-blue-800 border-blue-200',
+  Others: 'bg-neutral-100 text-neutral-700 border-neutral-200',
+  // Legacy keys
+  travel: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  taxi: 'bg-teal-50 text-teal-800 border-teal-200',
+  manicure: 'bg-pink-50 text-pink-700 border-pink-200',
+  lunch: 'bg-amber-50 text-amber-800 border-amber-200',
+  hotel: 'bg-blue-50 text-blue-800 border-blue-200',
+  others: 'bg-neutral-100 text-neutral-700 border-neutral-200',
+  hair_makeup: 'bg-pink-50 text-pink-700 border-pink-200',
+  expense: DEFAULT_EXPENSE_BADGE,
 };
+
+export function getTransactionCategoryLabel(category: string): string {
+  return TRANSACTION_CATEGORY_LABELS[category] ?? TRANSACTION_CATEGORY_LABELS[category.toLowerCase()] ?? category;
+}
+
+export function getTransactionCategoryBadge(category: string): string {
+  return TRANSACTION_CATEGORY_BADGES[category] ?? TRANSACTION_CATEGORY_BADGES[category.toLowerCase()] ?? DEFAULT_EXPENSE_BADGE;
+}
 
 export type ExpensePaidBy = 'agency' | 'model' | 'client';
 
@@ -45,17 +94,19 @@ export const EXPENSE_PAID_BY_BADGES: Record<ExpensePaidBy, string> = {
   client: 'bg-sky-50 text-sky-700 border-sky-200',
 };
 
-export const EXPENSE_CATEGORIES: TransactionCategory[] = [
-  'travel',
-  'hair_makeup',
-  'lunch',
-  'expense',
+export const EXPENSE_CATEGORIES: string[] = [
+  'Travel',
+  'Taxi',
+  'Manicure',
+  'Lunch',
+  'Hotel',
+  'Others',
 ];
 
-export const WORK_CATEGORIES: TransactionCategory[] = ['work_day', 'buyout'];
+export const WORK_CATEGORIES: TransactionCategory[] = ['work_day', 'work_day_usages', 'buyout'];
 
 export function isExpenseCategory(category: TransactionCategory): boolean {
-  return EXPENSE_CATEGORIES.includes(category);
+  return !WORK_CATEGORIES.includes(category) && category !== 'agency_fee';
 }
 
 export const CURRENCY_SYMBOLS: Record<Currency, string> = {
@@ -98,6 +149,7 @@ export interface AccountingTransaction {
   modelPaid: boolean;
   modelPaymentId?: string;
   notes?: string;
+  usageDetails?: string;
   receiptName?: string;
   createdAt: string;
 }
@@ -122,6 +174,8 @@ export interface Invoice {
   issueDate: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
   client: string;
+  /** Brand / Referente del progetto di riferimento quando diverso dal soggetto fiscale */
+  brandClient?: string;
   clientVat: string;
   clientAddress: string;
   projectIds: string[];
@@ -329,7 +383,7 @@ export function getTransactionAgencyProfit(tx: AccountingTransaction): number {
 export interface FourPillarsSummary {
   clientTotalBilled: number; // Compenso Lordo + Agency Fee Cliente + Spese Accessorie Fatturabili
   clientTotalPotential: number; // Incluso spese non fatturabili (solo per confronto interno)
-  modelGrossFees: number; // Somma compensi lordi (work_day + buyout)
+  modelGrossFees: number; // Somma compensi lordi (work_day + work_day_usages + buyout)
   clientAgencyFees: number; // Somma agency fee addebitate al cliente (inline + legacy)
   modelCommissions: number; // Somma trattenute agenzia alla modella
   modelReimbursements: number; // Somma spese anticipate dalla modella (paidBy === 'model')
@@ -375,7 +429,7 @@ export function computeFourPillarsSummary(txs: AccountingTransaction[]): FourPil
       continue;
     }
 
-    // Tipo A: work_day / buyout
+    // Tipo A: work_day / work_day_usages / buyout
     const fee = getTransactionClientAgencyFee(tx);
     modelGrossFees += tx.amount;
     clientAgencyFees += fee;
@@ -419,7 +473,7 @@ export function getInvoiceLineSection(line: InvoiceLine): InvoiceLineSection {
   if (line.isAgencyFee || line.category === 'agency_fee' || line.category === 'grouped_agency_fee') {
     return 'agency_fee';
   }
-  if (line.category !== 'work_day' && line.category !== 'buyout') {
+  if (line.category !== 'work_day' && line.category !== 'work_day_usages' && line.category !== 'buyout') {
     return 'expense';
   }
   return 'honorarium';
@@ -468,8 +522,10 @@ export function formatMoneyShort(amount: number, currency: Currency = 'EUR'): st
 export function computeDueDate(issueDate: string, terms: PaymentTerms): string {
   const [y, m, d] = issueDate.split('-').map(Number);
   const dt = new Date(y, (m || 1) - 1, d || 1);
-  if (terms === 'NET 30') dt.setDate(dt.getDate() + 30);
-  else if (terms === 'NET 60') dt.setDate(dt.getDate() + 60);
+  const netMatch = /net\s*(\d+)/i.exec(terms ?? '');
+  if (netMatch) {
+    dt.setDate(dt.getDate() + Number(netMatch[1]));
+  }
   const yy = dt.getFullYear();
   const mm = String(dt.getMonth() + 1).padStart(2, '0');
   const dd = String(dt.getDate()).padStart(2, '0');

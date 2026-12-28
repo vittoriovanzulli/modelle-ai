@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Bookmark, Check } from 'lucide-react';
-import { STATUS_LABELS, CURRENT_USER, type Model, type ModelSet } from '../lib/types';
+import { formatBoardDepartmentBadge, STATUS_LABELS, CURRENT_USER, type Model, type ModelSet } from '../lib/types';
 import type { LookalikeInfo } from './ModelCard';
 
 interface Props {
@@ -66,13 +66,18 @@ export default function ModelList({
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="text-[13.5px] font-semibold text-[#111111] truncate">{m.name}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-[13.5px] font-semibold text-[#111111] truncate">{m.name}</p>
+                      <span className="px-1.5 py-0.5 rounded bg-[#F5F5F4] border border-[#E5E5E5] text-[9px] font-bold uppercase tracking-wider text-[#111111] shrink-0">
+                        {formatBoardDepartmentBadge(m)}
+                      </span>
+                    </div>
                     <p className="text-[11px] text-[#8A8A8A] truncate">
-                      {m.division} · {m.heightCm} cm · {m.bust}-{m.waist}-{m.hips}
+                      {m.heightCm > 0 ? `${m.heightCm} cm` : '—'} · {m.bust}-{m.waist}-{m.hips}
                     </p>
-                    {m.ethnicity && (
-                      <p className="text-[10.5px] text-[#6B6B6B] truncate">{m.ethnicity}</p>
-                    )}
+                    <p className="text-[10.5px] text-[#6B6B6B] truncate">
+                      {m.hair} · {m.hairstyle} · Occhi {m.eyes}{m.ethnicity ? ` · ${m.ethnicity}` : ''}
+                    </p>
                   </div>
                   {lk && (
                     <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold shrink-0">
@@ -121,8 +126,10 @@ export default function ModelList({
             <tr className="bg-[#F8F8F7] text-[10px] uppercase tracking-wider text-[#8A8A8A]">
               {selectionMode && <th className="pl-4 py-2.5 w-8" />}
               <th className="px-3 py-2.5 font-medium">Modella</th>
-              <th className="px-3 py-2.5 font-medium">Divisione</th>
+              <th className="px-3 py-2.5 font-medium">Board / Dept</th>
               <th className="px-3 py-2.5 font-medium">Ethnicity</th>
+              <th className="px-3 py-2.5 font-medium">Capelli / Hairstyle</th>
+              <th className="px-3 py-2.5 font-medium">Occhi</th>
               <th className="px-3 py-2.5 font-medium">Stato</th>
               <th className="px-3 py-2.5 font-medium">Misure</th>
               <th className="px-3 py-2.5 font-medium">Booker</th>
@@ -170,8 +177,16 @@ export default function ModelList({
                       </div>
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 text-[#6B6B6B]">{m.division}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#F5F5F4] border border-[#E5E5E5] text-[10px] font-bold uppercase tracking-wider text-[#111111]">
+                      {formatBoardDepartmentBadge(m)}
+                    </span>
+                  </td>
                   <td className="px-3 py-2.5 text-[#6B6B6B] whitespace-nowrap">{m.ethnicity || '—'}</td>
+                  <td className="px-3 py-2.5 text-[#6B6B6B] whitespace-nowrap">
+                    {m.hair} · {m.hairstyle}
+                  </td>
+                  <td className="px-3 py-2.5 text-[#6B6B6B] whitespace-nowrap">{m.eyes}</td>
                   <td className="px-3 py-2.5">
                     <span className="flex items-center gap-1.5 text-[#111111] whitespace-nowrap">
                       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_DOT[m.status]}`} />

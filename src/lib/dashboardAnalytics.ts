@@ -13,8 +13,15 @@ import { computeComplianceAlerts, type ComplianceAlert } from './managementAi';
 import type { ManagementState } from './managementTypes';
 import type { CuratedPackage } from './packageTypes';
 import type { FilterState, Model } from './types';
+import { getExpiringRightsAlerts, type UsageRightsContract } from './usageRightsTypes';
 
 export const DASHBOARD_TODAY = ACCOUNTING_TODAY; // '2026-12-24'
+
+export interface DashboardExpiringRight {
+  contract: UsageRightsContract;
+  daysRemaining: number;
+  modelName: string;
+}
 
 export interface TodayOnSetItem {
   event: BookingEvent;
@@ -78,6 +85,7 @@ export interface DashboardMetrics {
     optionsToConfirm: OptionToConfirmItem[];
     complianceAlerts: ComplianceAlert[];
     overdueInvoices: Invoice[];
+    expiringRights: DashboardExpiringRight[];
   };
 }
 
@@ -104,6 +112,7 @@ export function computeExecutiveDashboardMetrics(params: {
   curatedPackages: CuratedPackage[];
   accountingState: AccountingState;
   managementState: ManagementState;
+  usageRights?: UsageRightsContract[];
   clientRequests: ClientRequest[];
 }): DashboardMetrics {
   const {
@@ -112,6 +121,7 @@ export function computeExecutiveDashboardMetrics(params: {
     curatedPackages,
     accountingState,
     managementState,
+    usageRights = [],
     clientRequests,
   } = params;
 
@@ -147,28 +157,22 @@ export function computeExecutiveDashboardMetrics(params: {
   const conversionRatePct =
     conversionDenom > 0 ? Math.round((jobAssignments / conversionDenom) * 100) : 0;
 
-  // Projected Agency Revenue (accrued tx fees + unbilled project estimated commissions)
-  const accruedAgencyFees = accountingState.transactions.reduce(
-    (sum, tx) => sum + getTransactionAgencyProfit(tx),
-    0,
+  // Agency Revenue strictly from real recorded transactions
+  const projectedAgencyRevenue = Math.round(
+    accountingState.transactions.reduce((sum, tx) => sum + getTransactionAgencyProfit(tx), 0),
   );
-  const billedProjectIds = new Set(accountingState.transactions.map((t) => t.projectId));
-  const unbilledEstimatedCommissions = bookingState.projects
-    .filter((p) => !billedProjectIds.has(p.id))
-    .reduce((sum, p) => sum + Math.round((p.estimatedFee * (p.commissionPct || 20)) / 100), 0);
-  const projectedAgencyRevenue = Math.round(accruedAgencyFees + unbilledEstimatedCommissions);
 
-  // Projected Week Revenue (events touching [today, today + 6])
+  // Real Agency Revenue for projects touching [today, today + 6]
   const weekProjectIds = new Set(
     activeEvents
       .filter((e) => e.endDate >= DASHBOARD_TODAY && e.startDate <= weekEnd)
       .map((e) => e.projectId),
   );
-  const projectedWeekRevenue = Array.from(weekProjectIds).reduce((sum, pid) => {
-    const p = projectMap.get(pid);
-    if (!p) return sum;
-    return sum + Math.round((p.estimatedFee * (p.commissionPct || 20)) / 100);
-  }, 0);
+  const projectedWeekRevenue = Math.round(
+    accountingState.transactions
+      .filter((tx) => weekProjectIds.has(tx.projectId))
+      .reduce((sum, tx) => sum + getTransactionAgencyProfit(tx), 0),
+  );
 
   // Roster Utilization (% of in-town models engaged today/week)
   const inTownModels = models.filter((m) => m.status === 'in-town');
@@ -242,12 +246,19 @@ export function computeExecutiveDashboardMetrics(params: {
 
   const optionsExpiringSoon = optionsToConfirm.filter((o) => o.daysUntil <= 3).length;
 
-  // Urgent queues
+  // Urgent queues — 100% dynamically derived from live global state
   const pendingRequests = clientRequests.filter((r) => r.status === 'pending');
   const conflicts = analyzeConflicts(bookingState.projects, bookingState.events, models);
   const complianceAlerts = computeComplianceAlerts(models, managementState, bookingState);
   const overdueInvoices = accountingState.invoices.filter((inv) =>
     isInvoiceOverdue(inv, DASHBOARD_TODAY),
+  );
+  const expiringRights: DashboardExpiringRight[] = getExpiringRightsAlerts(usageRights, 30).map(
+    ({ contract, daysRemaining }) => ({
+      contract,
+      daysRemaining,
+      modelName: modelMap.get(contract.modelId)?.name ?? 'Modella',
+    }),
   );
 
   // Pipeline Funnel
@@ -319,7 +330,10 @@ export function computeExecutiveDashboardMetrics(params: {
       revenueEstimate: 0,
     };
     existing.projectsCount += 1;
-    existing.revenueEstimate += Math.round((p.estimatedFee * (p.commissionPct || 20)) / 100);
+    const projectRealProfit = accountingState.transactions
+      .filter((tx) => tx.projectId === p.id)
+      .reduce((sum, tx) => sum + getTransactionAgencyProfit(tx), 0);
+    existing.revenueEstimate += Math.round(projectRealProfit);
     bookerStats.set(p.booker, existing);
   }
   for (const ev of activeEvents) {
@@ -357,6 +371,7 @@ export function computeExecutiveDashboardMetrics(params: {
       optionsToConfirm,
       complianceAlerts,
       overdueInvoices,
+      expiringRights,
     },
   };
 }
@@ -483,17 +498,20 @@ export function parseGlobalCommand(raw: string, models: Model[]): ParsedAiComman
     const parts: string[] = [];
 
     if (/(biond|blonde)/.test(q)) {
-      filters.hair = ['Biondo', 'Biondo cenere'];
+      filters.hair = ['Biondo', 'Biondo scuro', 'Platino', 'Cenere'];
       parts.push('Capelli biondi');
     } else if (/(castan|brunett)/.test(q)) {
-      filters.hair = ['Castano', 'Castano scuro'];
+      filters.hair = ['Castano chiaro', 'Castano scuro'];
       parts.push('Capelli castani');
     } else if (/(ner|corvin)/.test(q)) {
-      filters.hair = ['Nero'];
+      filters.hair = ['Neri'];
       parts.push('Capelli neri');
-    } else if (/(ross)/.test(q)) {
-      filters.hair = ['Rossi'];
-      parts.push('Capelli rossi');
+    } else if (/(cenere)/.test(q)) {
+      filters.hair = ['Cenere'];
+      parts.push('Capelli cenere');
+    } else if (/(platin)/.test(q)) {
+      filters.hair = ['Platino'];
+      parts.push('Capelli platino');
     }
 
     const heightMatch = q.match(/(?:sopra|oltre|>|>=|min)\s*(\d{3})/);

@@ -73,7 +73,8 @@ export interface CommandDatabaseSummary {
     heightCm: number;
     eyes: string;
     hair: string;
-    hairLength: string;
+    hairstyle: string;
+    ethnicity?: string;
     tags: string[];
     motherAgency: string;
     booker: string;
@@ -90,7 +91,7 @@ export interface CommandDatabaseSummary {
     client: string;
     category: string;
     booker: string;
-    estimatedFee: number;
+    department?: string;
     notes?: string;
   }>;
   events: Array<{
@@ -109,7 +110,7 @@ export interface CommandDatabaseSummary {
   clients: Array<{
     id: string;
     name: string;
-    category: string;
+    clientType: string;
     email: string;
     city?: string;
     vatNumber?: string;
@@ -269,12 +270,14 @@ export function buildCommandDatabaseSummary(params: {
         id: m.id,
         name: m.name,
         division: m.division,
+        departments: m.departments ?? [],
         status: m.status,
         city: m.city,
         heightCm: m.heightCm,
         eyes: m.eyes,
         hair: m.hair,
-        hairLength: m.hairLength,
+        hairstyle: m.hairstyle,
+        ethnicity: m.ethnicity,
         tags: m.tags,
         motherAgency: m.motherAgency,
         booker: m.booker,
@@ -292,7 +295,7 @@ export function buildCommandDatabaseSummary(params: {
       client: p.client,
       category: p.category,
       booker: p.booker,
-      estimatedFee: p.estimatedFee,
+      department: p.department,
       notes: (p.notes || '').slice(0, 100),
     })),
     events: events.map((e) => {
@@ -316,7 +319,7 @@ export function buildCommandDatabaseSummary(params: {
     clients: clients.map((c) => ({
       id: c.id,
       name: c.name,
-      category: c.category,
+      clientType: c.clientType,
       email: c.email,
       city: c.city,
       vatNumber: c.vatNumber,
@@ -701,20 +704,33 @@ export function interpretCommandLocally(
   const eyesRules: Array<[string[], string]> = [
     [['occhi verdi', 'verde', 'verdi', 'green'], 'Verdi'],
     [['occhi azzurri', 'azzurr', 'blu', 'blue'], 'Azzurri'],
-    [['occhi marroni', 'marron', 'scuri', 'brown'], 'Marron'],
-    [['occhi nocciola', 'nocciola', 'hazel'], 'Nocciola'],
+    [['occhi marroni', 'marron', 'scuri', 'brown'], 'Marroni'],
+    [['occhi hazel', 'occhi nocciola', 'nocciola', 'hazel'], 'Hazel'],
     [['occhi grigi', 'grigi', 'grey'], 'Grigi'],
+    [['occhi neri', 'black eyes'], 'Neri'],
   ];
   const hairRules: Array<[string[], string]> = [
-    [['biond', 'blonde', 'blond'], 'Biondi'],
-    [['castan', 'brunette', 'brown hair'], 'Castani'],
+    [['platino', 'platinum'], 'Platino'],
+    [['cenere', 'ash'], 'Cenere'],
+    [['biondo scuro', 'dark blonde'], 'Biondo scuro'],
+    [['biond', 'blonde', 'blond'], 'Biondo'],
+    [['castano scuro', 'dark brown'], 'Castano scuro'],
+    [['castano chiaro', 'light brown'], 'Castano chiaro'],
+    [['castan', 'brunette', 'brown hair'], 'Castano'],
     [['neri', 'nero', 'mora', 'black hair'], 'Neri'],
-    [['ross', 'redhead', 'ginger'], 'Rossi'],
   ];
   const wantEyes = eyesRules.find(([toks]) => toks.some((t) => lower.includes(t)))?.[1];
   const wantHair = hairRules.find(([toks]) => toks.some((t) => lower.includes(t)))?.[1];
-  const wantShortHair = lower.includes('capelli corti') || lower.includes('corti');
-  const wantLongHair = lower.includes('capelli lunghi') || lower.includes('lunghi');
+  const wantHairstyle = (
+    [
+      [['rasat', 'buzz'], 'Rasati'],
+      [['treccin', 'braid'], 'Treccine'],
+      [['afro'], 'Afro'],
+      [['capelli corti', 'corti'], 'Corti'],
+      [['capelli medi', 'medi'], 'Medi'],
+      [['capelli lunghi', 'lunghi'], 'Lunghi'],
+    ] as Array<[string[], string]>
+  ).find(([toks]) => toks.some((t) => lower.includes(t)))?.[1];
   const wantFreeWeek = lower.includes('questa settimana') || lower.includes('settimana');
   const wantFree = lower.includes('liber') || lower.includes('disponibil') || lower.includes('free');
   const dateHint = resolveDateHint(lower, today);
@@ -724,14 +740,19 @@ export function interpretCommandLocally(
   const wantCity = ['milano', 'parigi', 'londra', 'new york', 'roma'].find((c) => lower.includes(c));
   const wantDiv = (
     [
-      ['new face', 'New Faces'],
       ['men', 'Men'],
       ['uomo', 'Men'],
       ['uomini', 'Men'],
       ['women', 'Women'],
       ['donna', 'Women'],
       ['donne', 'Women'],
-      ['direct', 'Direct'],
+    ] as Array<[string, string]>
+  ).find(([k]) => lower.includes(k))?.[1];
+  const wantDept = (
+    [
+      ['new face', 'New Faces'],
+      ['image', 'Image'],
+      ['main', 'Main'],
     ] as Array<[string, string]>
   ).find(([k]) => lower.includes(k))?.[1];
   const wantTags = ['editorial', 'runway', 'beauty', 'commercial', 'luxury', 'swimwear', 'lingerie', 'street', 'fitness', 'bridal'].filter((t) =>
@@ -744,20 +765,34 @@ export function interpretCommandLocally(
     ['sportiv', 'sportiva'],
   ].filter(([k]) => lower.includes(k)).map(([, v]) => v);
 
+  const ethnicityRules: Array<[RegExp, string]> = [
+    [/\b(european|white|europe[aoei]|caucasic(?:h[ei]|[aoei])?)\b/i, 'European / White'],
+    [/\b(black|african|ner[ae]|african[aoei])\b/i, 'Black / African Descent'],
+    [/\b(southeast asian|sud-?est asiatic(?:h[ei]|[aoei])?)\b/i, 'Southeast Asian'],
+    [/\b(south asian|sud asiatic(?:h[ei]|[aoei])?|indian[aoei]?)\b/i, 'South Asian'],
+    [/\b(east asian|asiatic(?:h[ei]|[aoei])?|asian|giappones[ei]|cines[ei]|corean[aoei])\b/i, 'East Asian'],
+    [/\b(middle eastern|north african|medioriental[ei]|nordafrican[aoei]|arab[aoei])\b/i, 'Middle Eastern / North African'],
+    [/\b(hispanic|latin[aoei]|ispanic(?:h[ei]|[aoei])?)\b/i, 'Hispanic / Latina'],
+    [/\b(indigenous|native|indigen[aoei]|nativ[aoei])\b/i, 'Indigenous / Native'],
+    [/\b(pacific islander|polinesian[aoei]|pacifico)\b/i, 'Pacific Islander'],
+    [/\b(mixed|multiracial|mist[ae]|meticc[ia]?|mulatt[aoei])\b/i, 'Mixed / Multiracial'],
+  ];
+  const wantEthnicity = ethnicityRules.find(([rx]) => rx.test(lower))?.[1];
   const hasModelConstraint = Boolean(
-    wantEyes || wantHair || wantShortHair || wantLongHair || wantFree || wantFreeWeek || dateHint || heightMin || wantInTown || wantCity || wantDiv || wantTags.length || wantTraits.length,
+    wantEyes || wantHair || wantHairstyle || wantEthnicity || wantFree || wantFreeWeek || dateHint || heightMin || wantInTown || wantCity || wantDiv || wantDept || wantTags.length || wantTraits.length,
   );
 
   if (hasModelConstraint) {
     const matchedModels = summary.models.filter((m) => {
       if (wantEyes && !m.eyes.toLowerCase().includes(wantEyes.toLowerCase())) return false;
       if (wantHair && !m.hair.toLowerCase().includes(wantHair.toLowerCase())) return false;
-      if (wantShortHair && m.hairLength !== 'Corti') return false;
-      if (wantLongHair && m.hairLength !== 'Lunghe') return false;
+      if (wantHairstyle && m.hairstyle !== wantHairstyle) return false;
+      if (wantEthnicity && (m.ethnicity ?? '').toLowerCase() !== wantEthnicity.toLowerCase()) return false;
       if (heightMin && m.heightCm < heightMin) return false;
       if (wantInTown && m.status !== 'in-town') return false;
       if (wantCity && !m.city.toLowerCase().includes(wantCity)) return false;
       if (wantDiv && m.division !== wantDiv) return false;
+      if (wantDept && !((m as { departments?: string[] }).departments ?? []).includes(wantDept)) return false;
       if (wantTags.length && !wantTags.some((t) => m.tags.some((mt) => mt.toLowerCase().includes(t)))) return false;
       if (wantTraits.length && !wantTraits.every((tr) => m.traits.includes(tr))) return false;
       if (wantFree && dateHint && m.busyDates.includes(dateHint.date)) return false;
@@ -813,7 +848,7 @@ export function interpretCommandLocally(
   // 8. GENERAL FULL-DATABASE KEYWORD FALLBACK
   const tokens = lower.split(/\s+/).filter((t) => t.length >= 3);
   const mHits = summary.models.filter((m) => {
-    const blob = `${m.name} ${m.city} ${m.motherAgency} ${m.eyes} ${m.hair} ${m.tags.join(' ')} ${m.notes ?? ''}`.toLowerCase();
+    const blob = `${m.name} ${m.city} ${m.motherAgency} ${m.eyes} ${m.hair} ${m.hairstyle} ${m.ethnicity ?? ''} ${m.tags.join(' ')} ${m.notes ?? ''}`.toLowerCase();
     return tokens.some((t) => blob.includes(t));
   });
   const pHits = summary.projects.filter((p) => {
@@ -821,7 +856,7 @@ export function interpretCommandLocally(
     return tokens.some((t) => blob.includes(t));
   });
   const cHits = summary.clients.filter((c) => {
-    const blob = `${c.name} ${c.category} ${c.email} ${c.city ?? ''}`.toLowerCase();
+    const blob = `${c.name} ${c.clientType} ${c.email} ${c.city ?? ''}`.toLowerCase();
     return tokens.some((t) => blob.includes(t));
   });
   const iHits = summary.invoices.filter((i) => {

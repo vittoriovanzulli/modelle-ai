@@ -1,14 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
 import { Briefcase, Check, FileText, Receipt, Sparkles, Upload, X } from 'lucide-react';
-import { CURRENT_USER, type Model } from '../../lib/types';
-import type { BookingProject } from '../../lib/bookingTypes';
+import { CURRENT_USER, formatBoardDepartmentBadge, type Model } from '../../lib/types';
+import { getProjectBillingClient, type BookingProject } from '../../lib/bookingTypes';
 import {
   computeTransactionBreakdown,
   EXPENSE_CATEGORIES,
   EXPENSE_PAID_BY_LABELS,
   formatMoney,
+  getTransactionCategoryLabel,
   isExpenseCategory,
-  TRANSACTION_CATEGORY_LABELS,
   WORK_CATEGORIES,
   type AccountingTransaction,
   type ExpensePaidBy,
@@ -26,9 +26,13 @@ interface Props {
   projects: BookingProject[];
   defaultProjectId?: string;
   defaultModelId?: string;
+  priorityModelIds?: string[];
   initialMode?: 'manual' | 'ai';
   initialKind?: 'work' | 'expense';
+  editingTransaction?: AccountingTransaction;
+  expenseCategories?: string[];
   onAdd: (tx: AccountingTransaction) => void;
+  onSaveEdit?: (tx: AccountingTransaction) => void;
   onClose: () => void;
 }
 
@@ -39,28 +43,69 @@ export default function AddTransactionModal({
   projects,
   defaultProjectId,
   defaultModelId,
+  priorityModelIds,
   initialMode = 'manual',
   initialKind = 'work',
+  editingTransaction,
+  expenseCategories = [],
   onAdd,
+  onSaveEdit,
   onClose,
 }: Props) {
-  const initialProject = projects.find((p) => p.id === (defaultProjectId ?? projects[0]?.id));
-  const [mode, setMode] = useState<'manual' | 'ai'>(initialMode);
-  const [txKind, setTxKind] = useState<TxKind>(initialMode === 'ai' ? 'expense' : initialKind);
-  const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? '');
-  const [modelId, setModelId] = useState(defaultModelId ?? models[0]?.id ?? '');
-  const [date, setDate] = useState(ACCOUNTING_TODAY);
-  const [category, setCategory] = useState<TransactionCategory>(
-    (initialMode === 'ai' ? 'expense' : initialKind) === 'work' ? 'work_day' : 'travel',
+  const dynamicExpenseCategories = useMemo(() => {
+    const base = expenseCategories.length > 0 ? expenseCategories : EXPENSE_CATEGORIES;
+    const set = new Set<string>(base);
+    if (editingTransaction && isExpenseCategory(editingTransaction.category)) {
+      set.add(editingTransaction.category);
+    }
+    return Array.from(set);
+  }, [expenseCategories, editingTransaction]);
+  const isEditing = Boolean(editingTransaction);
+  const initialProject = projects.find(
+    (p) => p.id === (editingTransaction?.projectId ?? defaultProjectId ?? projects[0]?.id),
   );
-  const [description, setDescription] = useState('');
-  const [amount, setAmount] = useState('');
-  const [commissionPct, setCommissionPct] = useState<number>(initialProject?.commissionPct ?? 20);
-  const [clientAgencyFeePct, setClientAgencyFeePct] = useState<number>(20);
-  const [paidBy, setPaidBy] = useState<ExpensePaidBy>('agency');
-  const [billable, setBillable] = useState(true);
-  const [notes, setNotes] = useState('');
-  const [receiptName, setReceiptName] = useState<string | undefined>(undefined);
+  const initIsExpense = editingTransaction
+    ? isExpenseCategory(editingTransaction.category)
+    : (initialMode === 'ai' ? 'expense' : initialKind) === 'expense';
+  const [mode, setMode] = useState<'manual' | 'ai'>(isEditing ? 'manual' : initialMode);
+  const [txKind, setTxKind] = useState<TxKind>(initIsExpense ? 'expense' : 'work');
+  const [projectId, setProjectId] = useState(
+    editingTransaction?.projectId ?? defaultProjectId ?? projects[0]?.id ?? '',
+  );
+  const [modelId, setModelId] = useState(
+    editingTransaction?.modelId ??
+      defaultModelId ??
+      (priorityModelIds && priorityModelIds.length > 0 ? priorityModelIds[0] : undefined) ??
+      models[0]?.id ??
+      '',
+  );
+  const [date, setDate] = useState(editingTransaction?.date ?? ACCOUNTING_TODAY);
+  const [category, setCategory] = useState<TransactionCategory>(
+    editingTransaction
+      ? editingTransaction.category === 'agency_fee'
+        ? 'work_day'
+        : editingTransaction.category
+      : initIsExpense
+        ? (dynamicExpenseCategories[0] ?? 'Travel')
+        : 'work_day',
+  );
+  const [description, setDescription] = useState(editingTransaction?.description ?? '');
+  const [amount, setAmount] = useState(
+    editingTransaction ? String(editingTransaction.amount) : '',
+  );
+  const [commissionPct, setCommissionPct] = useState<number>(
+    editingTransaction?.agencyCommissionPct ?? initialProject?.commissionPct ?? 20,
+  );
+  const [clientAgencyFeePct, setClientAgencyFeePct] = useState<number>(
+    editingTransaction?.clientAgencyFeePct ?? 20,
+  );
+  const [paidBy, setPaidBy] = useState<ExpensePaidBy>(editingTransaction?.paidBy ?? 'agency');
+  const [billable, setBillable] = useState(editingTransaction?.billable ?? true);
+  const [clientPaid, setClientPaid] = useState(editingTransaction?.clientPaid ?? false);
+  const [modelPaid, setModelPaid] = useState(editingTransaction?.modelPaid ?? false);
+  const [notes, setNotes] = useState(editingTransaction?.notes ?? '');
+  const [usageDetails, setUsageDetails] = useState(editingTransaction?.usageDetails ?? '');
+  const [receiptName, setReceiptName] = useState<string | undefined>(editingTransaction?.receiptName);
   const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
 
   // AI Parser state
@@ -92,8 +137,8 @@ export default function AddTransactionModal({
     setTxKind(nextKind);
     if (nextKind === 'work') {
       if (!WORK_CATEGORIES.includes(category)) setCategory('work_day');
-    } else if (!EXPENSE_CATEGORIES.includes(category)) {
-      setCategory('travel');
+    } else if (!dynamicExpenseCategories.includes(category)) {
+      setCategory(dynamicExpenseCategories[0] ?? 'Travel');
     }
   };
 
@@ -105,6 +150,7 @@ export default function AddTransactionModal({
       defaultProjectId: projectId,
       defaultModelId: modelId,
       receiptFileName: fName,
+      expenseCategories: dynamicExpenseCategories,
     });
     setAiResult(parsed);
     setProjectId(parsed.projectId || projectId);
@@ -138,10 +184,34 @@ export default function AddTransactionModal({
 
   const handleSubmit = () => {
     if (!selectedProject || !modelId || numericAmount <= 0 || !description.trim()) return;
+    if (editingTransaction && onSaveEdit) {
+      const billingClientName = getProjectBillingClient(selectedProject);
+      const updated: AccountingTransaction = {
+        ...editingTransaction,
+        projectId: selectedProject.id,
+        client: billingClientName,
+        modelId,
+        booker: selectedProject.booker || editingTransaction.booker || CURRENT_USER,
+        date,
+        category,
+        description: description.trim(),
+        amount: numericAmount,
+        ...previewBreakdown,
+        billable,
+        clientPaid,
+        modelPaid,
+        notes: notes.trim() || undefined,
+        usageDetails: category === 'work_day_usages' ? (usageDetails.trim() || undefined) : undefined,
+        receiptName,
+      };
+      onSaveEdit(updated);
+      onClose();
+      return;
+    }
     const tx: AccountingTransaction = {
       id: `tx-${Date.now()}`,
       projectId: selectedProject.id,
-      client: selectedProject.client,
+      client: getProjectBillingClient(selectedProject),
       modelId,
       booker: selectedProject.booker || CURRENT_USER,
       date,
@@ -154,6 +224,7 @@ export default function AddTransactionModal({
       clientPaid: false,
       modelPaid: false,
       notes: notes.trim() || undefined,
+      usageDetails: category === 'work_day_usages' ? (usageDetails.trim() || undefined) : undefined,
       receiptName,
       createdAt: new Date().toISOString(),
     };
@@ -161,7 +232,7 @@ export default function AddTransactionModal({
     onClose();
   };
 
-  const availableCategories = txKind === 'work' ? WORK_CATEGORIES : EXPENSE_CATEGORIES;
+  const availableCategories = txKind === 'work' ? WORK_CATEGORIES : dynamicExpenseCategories;
 
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
@@ -169,9 +240,13 @@ export default function AddTransactionModal({
       <div className="relative w-full max-w-2xl max-h-[92vh] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-6 h-14 border-b border-[#E5E5E5] shrink-0">
           <div>
-            <h3 className="text-[14.5px] font-semibold text-[#111111]">Aggiungi Transazione</h3>
+            <h3 className="text-[14.5px] font-semibold text-[#111111]">
+              {isEditing ? 'Modifica Transazione' : 'Aggiungi Transazione'}
+            </h3>
             <p className="text-[11px] text-[#8A8A8A]">
-              Scegli tra Compenso Lavoro / Diritti (Tipo A) o Spesa Accessoria Pass-Through (Tipo B).
+              {isEditing
+                ? 'Aggiorna dati, importi e stati: tutti i 4 pilastri e i saldi si ricalcolano in tempo reale.'
+                : 'Scegli tra Compenso Lavoro / Diritti (Tipo A) o Spesa Accessoria Pass-Through (Tipo B).'}
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-md hover:bg-[#F8F8F7]" aria-label="Chiudi">
@@ -180,30 +255,32 @@ export default function AddTransactionModal({
         </div>
 
         {/* Input Mode Switcher */}
-        <div className="px-6 py-2.5 border-b border-[#E5E5E5] bg-[#FAFAF9] flex gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setMode('manual')}
-            className={`flex-1 py-1.5 px-3 rounded-lg text-[12px] font-semibold border transition-colors ${
-              mode === 'manual'
-                ? 'bg-[#111111] text-white border-[#111111]'
-                : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:text-[#111111]'
-            }`}
-          >
-            Inserimento Manuale
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('ai')}
-            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-[12px] font-semibold border transition-colors ${
-              mode === 'ai'
-                ? 'bg-[#111111] text-white border-[#111111]'
-                : 'bg-white text-[#111111] border-[#E5E5E5] hover:border-[#111111]'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" /> AI Expense Parser
-          </button>
-        </div>
+        {!isEditing && (
+          <div className="px-6 py-2.5 border-b border-[#E5E5E5] bg-[#FAFAF9] flex gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMode('manual')}
+              className={`flex-1 py-1.5 px-3 rounded-lg text-[12px] font-semibold border transition-colors ${
+                mode === 'manual'
+                  ? 'bg-[#111111] text-white border-[#111111]'
+                  : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:text-[#111111]'
+              }`}
+            >
+              Inserimento Manuale
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('ai')}
+              className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-[12px] font-semibold border transition-colors ${
+                mode === 'ai'
+                  ? 'bg-[#111111] text-white border-[#111111]'
+                  : 'bg-white text-[#111111] border-[#E5E5E5] hover:border-[#111111]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" /> AI Expense Parser
+            </button>
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
           {mode === 'ai' && (
@@ -325,7 +402,7 @@ export default function AddTransactionModal({
               <div className="min-w-0">
                 <p className="text-[12.5px] font-semibold">Tipo A — Compenso / Diritti</p>
                 <p className={`text-[10.5px] mt-0.5 leading-snug ${txKind === 'work' ? 'text-white/75' : 'text-[#8A8A8A]'}`}>
-                  Work Day o Usage/Buyout. Calcola Agency Fee cliente e trattenuta modella.
+                  Work Day, Forfait Totale o Usage/Buyout. Calcola Agency Fee cliente e trattenuta modella.
                 </p>
               </div>
             </button>
@@ -364,12 +441,21 @@ export default function AddTransactionModal({
                 }}
                 className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5]"
               >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.client} — {p.title}
-                  </option>
-                ))}
+                {projects.map((p) => {
+                  const billing = getProjectBillingClient(p);
+                  const diff = billing.toLowerCase() !== p.client.trim().toLowerCase();
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {billing} — {p.title}{diff ? ` (Brand: ${p.client})` : ''}
+                    </option>
+                  );
+                })}
               </select>
+              {selectedProject && getProjectBillingClient(selectedProject).toLowerCase() !== selectedProject.client.trim().toLowerCase() && (
+                <p className="text-[10px] text-[#6B6B6B] mt-1">
+                  Intestatario fattura: <strong className="text-[#111111]">{getProjectBillingClient(selectedProject)}</strong> · Rif. Brand: {selectedProject.client}
+                </p>
+              )}
             </div>
             <div>
               <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
@@ -380,11 +466,34 @@ export default function AddTransactionModal({
                 onChange={(e) => setModelId(e.target.value)}
                 className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5]"
               >
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.division})
-                  </option>
-                ))}
+                {priorityModelIds && priorityModelIds.length > 0 ? (
+                  <>
+                    <optgroup label="Modelle nel Progetto">
+                      {models
+                        .filter((m) => priorityModelIds.includes(m.id))
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({formatBoardDepartmentBadge(m)})
+                          </option>
+                        ))}
+                    </optgroup>
+                    <optgroup label="Altre Modelle del Roster">
+                      {models
+                        .filter((m) => !priorityModelIds.includes(m.id))
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({formatBoardDepartmentBadge(m)})
+                          </option>
+                        ))}
+                    </optgroup>
+                  </>
+                ) : (
+                  models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({formatBoardDepartmentBadge(m)})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
             <div>
@@ -398,7 +507,9 @@ export default function AddTransactionModal({
               >
                 {availableCategories.map((c) => (
                   <option key={c} value={c}>
-                    {TRANSACTION_CATEGORY_LABELS[c]}
+                    {c === 'work_day_usages'
+                      ? 'Work Day + Usages (Forfait Totale)'
+                      : getTransactionCategoryLabel(c)}
                   </option>
                 ))}
               </select>
@@ -423,7 +534,9 @@ export default function AddTransactionModal({
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder={
                   txKind === 'work'
-                    ? 'Es. Work Day 1 Campagna SS27, Usage Digital 12 mesi…'
+                    ? category === 'work_day_usages'
+                      ? 'Es. Shooting Campagna SS27 + Diritti Web/Social'
+                      : 'Es. Work Day 1 Campagna SS27, Usage Digital 12 mesi…'
                     : 'Es. Treno Frecciarossa Milano–Roma, Taxi stazione…'
                 }
                 className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5]"
@@ -432,9 +545,24 @@ export default function AddTransactionModal({
 
             {txKind === 'work' ? (
               <>
+                {category === 'work_day_usages' && (
+                  <div className="sm:col-span-2">
+                    <label className="text-[10.5px] font-semibold uppercase tracking-wider text-indigo-800 block mb-1">
+                      Utilizzi inclusi nel forfait (opzionale)
+                    </label>
+                    <input
+                      value={usageDetails}
+                      onChange={(e) => setUsageDetails(e.target.value)}
+                      placeholder="Es. 1 gg shooting + 12 mesi Web/Social Italia"
+                      className="w-full px-3 py-2 text-[12.5px] bg-indigo-50/50 border border-indigo-200 rounded-lg outline-none focus:bg-white focus:border-indigo-400"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
-                    Compenso Lordo Modella (€)
+                    {category === 'work_day_usages'
+                      ? 'Importo Totale Concordato (€)'
+                      : 'Compenso Lordo Modella (€)'}
                   </label>
                   <input
                     type="number"
@@ -445,6 +573,11 @@ export default function AddTransactionModal({
                     placeholder="0.00"
                     className="w-full px-3 py-2 text-[13px] font-semibold bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5]"
                   />
+                  {category === 'work_day_usages' && (
+                    <p className="text-[10px] text-[#8A8A8A] mt-1">
+                      Compenso base totale comprensivo di shooting/work day e diritti d&apos;uso pattuiti.
+                    </p>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
@@ -455,10 +588,12 @@ export default function AddTransactionModal({
                       type="number"
                       min={0}
                       max={100}
+                      step={0.5}
                       value={clientAgencyFeePct}
-                      onChange={(e) =>
-                        setClientAgencyFeePct(Math.max(0, Math.min(100, Number(e.target.value) || 0)))
-                      }
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        setClientAgencyFeePct(Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 0);
+                      }}
                       className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5]"
                     />
                   </div>
@@ -470,10 +605,12 @@ export default function AddTransactionModal({
                       type="number"
                       min={0}
                       max={100}
+                      step={0.5}
                       value={commissionPct}
-                      onChange={(e) =>
-                        setCommissionPct(Math.max(0, Math.min(100, Number(e.target.value) || 0)))
-                      }
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        setCommissionPct(Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 0);
+                      }}
                       className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5]"
                     />
                   </div>
@@ -528,20 +665,44 @@ export default function AddTransactionModal({
           </div>
 
           {/* Billable Toggle */}
-          <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] cursor-pointer">
-            <span className="flex items-center gap-2 text-[12px] font-medium text-[#111111]">
-              <input
-                type="checkbox"
-                checked={billable}
-                onChange={(e) => setBillable(e.target.checked)}
-                className="rounded border-[#D4D4D4] accent-[#111111]"
-              />
-              Fatturabile al cliente (Billable)
-            </span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${billable ? 'bg-sky-50 text-sky-800 border border-sky-200' : 'bg-neutral-100 text-neutral-600 border border-neutral-200'}`}>
-              {billable ? 'Sì — va in fattura' : 'No — Hold interno'}
-            </span>
-          </label>
+          <div className="grid sm:grid-cols-2 gap-2.5">
+            <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] cursor-pointer">
+              <span className="flex items-center gap-2 text-[12px] font-medium text-[#111111]">
+                <input
+                  type="checkbox"
+                  checked={billable}
+                  onChange={(e) => setBillable(e.target.checked)}
+                  className="rounded border-[#D4D4D4] accent-[#111111]"
+                />
+                Fatturabile al cliente (Billable)
+              </span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${billable ? 'bg-sky-50 text-sky-800 border border-sky-200' : 'bg-neutral-100 text-neutral-600 border border-neutral-200'}`}>
+                {billable ? 'Sì' : 'Hold'}
+              </span>
+            </label>
+            {isEditing && (
+              <div className="flex items-center gap-3 px-4 py-3 rounded-xl border border-[#E5E5E5] bg-[#FAFAF9]">
+                <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] cursor-pointer flex-1">
+                  <input
+                    type="checkbox"
+                    checked={clientPaid}
+                    onChange={(e) => setClientPaid(e.target.checked)}
+                    className="rounded border-[#D4D4D4] accent-emerald-600"
+                  />
+                  Incassato cliente
+                </label>
+                <label className="flex items-center gap-2 text-[12px] font-medium text-[#111111] cursor-pointer flex-1">
+                  <input
+                    type="checkbox"
+                    checked={modelPaid}
+                    onChange={(e) => setModelPaid(e.target.checked)}
+                    className="rounded border-[#D4D4D4] accent-emerald-600"
+                  />
+                  Pagato modella
+                </label>
+              </div>
+            )}
+          </div>
 
           {/* Live 4-Pillar Breakdown Preview */}
           {txKind === 'work' ? (
@@ -615,7 +776,7 @@ export default function AddTransactionModal({
             disabled={numericAmount <= 0 || !description.trim() || !selectedProject || !modelId}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40"
           >
-            <Check className="w-3.5 h-3.5" /> Salva Transazione
+            <Check className="w-3.5 h-3.5" /> {isEditing ? 'Salva Modifiche' : 'Salva Transazione'}
           </button>
         </div>
       </div>

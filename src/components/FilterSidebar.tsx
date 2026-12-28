@@ -3,11 +3,18 @@ import {
   SlidersHorizontal, Bookmark, RotateCcw, Save, Plus, Zap, UserCheck, CalendarClock, X, Search, Trash2,
 } from 'lucide-react';
 import {
-  DEFAULT_FILTERS, DIVISIONS, STATUSES, ALL_TAGS, EYE_COLORS, HAIR_COLORS, HAIR_LENGTHS, ETHNICITIES,
-  TRAIT_LABELS, STATUS_LABELS, CUPS, CURRENT_USER,
-  type FilterState, type Division, type Status, type TraitKey, type TraitFilter,
+  DEFAULT_FILTERS, BOARDS, ROSTER_DEPARTMENTS, STATUSES, ALL_TAGS, EYE_COLORS, HAIR_COLORS, HAIRSTYLES, ETHNICITIES,
+  TRAIT_LABELS, STATUS_LABELS, CUPS, CURRENT_USER, normalizeHairstyle, normalizeRosterDepartments,
+  type FilterState, type Board, type RosterDepartment, type Status, type TraitKey, type TraitFilter,
   type SavedSearch, type ModelSet,
 } from '../lib/types';
+import {
+  buildDefaultFilters,
+  clampFiltersToBounds,
+  countActiveFilters,
+  FALLBACK_MEASUREMENT_BOUNDS,
+  type MeasurementBounds,
+} from '../lib/modelFilter';
 
 export type SmartListId = 'today' | 'intown' | 'mine';
 
@@ -52,6 +59,7 @@ interface Props {
   onClose: () => void;
   open: boolean;
   smartListCounts: Record<SmartListId, number>;
+  bounds?: MeasurementBounds;
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -88,9 +96,13 @@ function RangeSlider({
   onMin: (v: number) => void;
   onMax: (v: number) => void;
 }) {
-  const lo = ((min - absMin) / (absMax - absMin)) * 100;
-  const hi = ((max - absMin) / (absMax - absMin)) * 100;
-  const mid = (absMin + absMax) / 2;
+  const safeAbsMax = absMax > absMin ? absMax : absMin + 1;
+  const span = safeAbsMax - absMin;
+  const clampedMin = Math.max(absMin, Math.min(min, safeAbsMax));
+  const clampedMax = Math.max(clampedMin, Math.min(max, safeAbsMax));
+  const lo = ((clampedMin - absMin) / span) * 100;
+  const hi = ((clampedMax - absMin) / span) * 100;
+  const mid = (absMin + safeAbsMax) / 2;
 
   return (
     <div>
@@ -107,19 +119,19 @@ function RangeSlider({
         <input
           type="range"
           min={absMin}
-          max={absMax}
-          value={min}
-          onChange={(e) => onMin(Math.min(Number(e.target.value), max - 1))}
-          className={`absolute inset-0 w-full appearance-none bg-transparent pointer-events-none ${min >= mid ? 'z-20' : 'z-10'} [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#111111] [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#111111] [&::-moz-range-thumb]:cursor-pointer`}
+          max={safeAbsMax}
+          value={clampedMin}
+          onChange={(e) => onMin(Math.min(Number(e.target.value), clampedMax - 1))}
+          className={`absolute inset-0 w-full appearance-none bg-transparent pointer-events-none ${clampedMin >= mid ? 'z-20' : 'z-10'} [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#111111] [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#111111] [&::-moz-range-thumb]:cursor-pointer`}
           aria-label={`${label} minimo`}
         />
         <input
           type="range"
           min={absMin}
-          max={absMax}
-          value={max}
-          onChange={(e) => onMax(Math.max(Number(e.target.value), min + 1))}
-          className={`absolute inset-0 w-full appearance-none bg-transparent pointer-events-none ${min >= mid ? 'z-10' : 'z-20'} [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#111111] [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#111111] [&::-moz-range-thumb]:cursor-pointer`}
+          max={safeAbsMax}
+          value={clampedMax}
+          onChange={(e) => onMax(Math.max(Number(e.target.value), clampedMin + 1))}
+          className={`absolute inset-0 w-full appearance-none bg-transparent pointer-events-none ${clampedMin >= mid ? 'z-10' : 'z-20'} [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#111111] [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#111111] [&::-moz-range-thumb]:cursor-pointer`}
           aria-label={`${label} massimo`}
         />
       </div>
@@ -169,6 +181,7 @@ export default function FilterSidebar({
   onClose,
   open,
   smartListCounts,
+  bounds = FALLBACK_MEASUREMENT_BOUNDS,
 }: Props) {
   const [tab, setTab] = useState<'filters' | 'saved'>('filters');
   const [tagSearch, setTagSearch] = useState('');
@@ -204,25 +217,22 @@ export default function FilterSidebar({
     onChange({ ...filters, cupMin: idx, cupMax: idx });
   };
 
-  const activeCount =
-    filters.divisions.length +
-    filters.statuses.length +
-    filters.eyes.length +
-    filters.hair.length +
-    filters.hairLengths.length +
-    (filters.ethnicities?.length ?? 0) +
-    filters.tags.length +
-    (filters.mineOnly ? 1 : 0) +
-    (filters.inTownOnly ? 1 : 0) +
-    Object.values(filters.traits).filter((v) => v !== 'any').length +
-    (filters.heightMin !== DEFAULT_FILTERS.heightMin || filters.heightMax !== DEFAULT_FILTERS.heightMax ? 1 : 0) +
-    (filters.bustMin !== DEFAULT_FILTERS.bustMin || filters.bustMax !== DEFAULT_FILTERS.bustMax ? 1 : 0) +
-    (filters.waistMin !== DEFAULT_FILTERS.waistMin || filters.waistMax !== DEFAULT_FILTERS.waistMax ? 1 : 0) +
-    (filters.hipsMin !== DEFAULT_FILTERS.hipsMin || filters.hipsMax !== DEFAULT_FILTERS.hipsMax ? 1 : 0) +
-    (filters.weightMin !== DEFAULT_FILTERS.weightMin || filters.weightMax !== DEFAULT_FILTERS.weightMax ? 1 : 0) +
-    (filters.sizeMin !== DEFAULT_FILTERS.sizeMin || filters.sizeMax !== DEFAULT_FILTERS.sizeMax ? 1 : 0) +
-    (filters.cupMin !== DEFAULT_FILTERS.cupMin || filters.cupMax !== DEFAULT_FILTERS.cupMax ? 1 : 0) +
-    (filters.shoeMin !== DEFAULT_FILTERS.shoeMin || filters.shoeMax !== DEFAULT_FILTERS.shoeMax ? 1 : 0);
+  const activeCount = countActiveFilters(filters, bounds);
+
+  const clampedHeightMin = Math.max(bounds.height.min, Math.min(filters.heightMin, bounds.height.max));
+  const clampedHeightMax = Math.max(clampedHeightMin, Math.min(filters.heightMax, bounds.height.max));
+  const clampedBustMin = Math.max(bounds.bust.min, Math.min(filters.bustMin, bounds.bust.max));
+  const clampedBustMax = Math.max(clampedBustMin, Math.min(filters.bustMax, bounds.bust.max));
+  const clampedWaistMin = Math.max(bounds.waist.min, Math.min(filters.waistMin, bounds.waist.max));
+  const clampedWaistMax = Math.max(clampedWaistMin, Math.min(filters.waistMax, bounds.waist.max));
+  const clampedHipsMin = Math.max(bounds.hips.min, Math.min(filters.hipsMin, bounds.hips.max));
+  const clampedHipsMax = Math.max(clampedHipsMin, Math.min(filters.hipsMax, bounds.hips.max));
+  const clampedSizeMin = Math.max(bounds.size.min, Math.min(filters.sizeMin, bounds.size.max));
+  const clampedSizeMax = Math.max(clampedSizeMin, Math.min(filters.sizeMax, bounds.size.max));
+  const clampedShoeMin = Math.max(bounds.shoe.min, Math.min(filters.shoeMin, bounds.shoe.max));
+  const clampedShoeMax = Math.max(clampedShoeMin, Math.min(filters.shoeMax, bounds.shoe.max));
+  const clampedWeightMin = Math.max(bounds.weight.min, Math.min(filters.weightMin, bounds.weight.max));
+  const clampedWeightMax = Math.max(clampedWeightMin, Math.min(filters.weightMax, bounds.weight.max));
 
   return (
     <aside
@@ -287,11 +297,44 @@ export default function FilterSidebar({
                 ))}
               </div>
 
-              <Section title="Divisione">
-                <div className="flex flex-wrap gap-1">
-                  {DIVISIONS.map((d) => (
-                    <Chip key={d} active={filters.divisions.includes(d)} onClick={() => onChange({ ...filters, divisions: toggle<Division>(filters.divisions, d) })}>{d}</Chip>
-                  ))}
+              <Section title="Board & Departments">
+                <div className="space-y-2.5">
+                  <div>
+                    <p className="text-[10px] font-medium uppercase tracking-wider text-[#B0B0B0] mb-1.5">Board</p>
+                    <div className="flex flex-wrap gap-1">
+                      {BOARDS.map((b) => (
+                        <Chip
+                          key={b}
+                          active={filters.divisions.includes(b)}
+                          onClick={() => onChange({ ...filters, divisions: toggle<Board>(filters.divisions, b) })}
+                        >
+                          {b}
+                        </Chip>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-medium uppercase tracking-wider text-[#B0B0B0] mb-1.5">Department</p>
+                    <div className="flex flex-wrap gap-1">
+                      {ROSTER_DEPARTMENTS.map((dept) => {
+                        const selectedDepts = filters.departments ?? [];
+                        return (
+                          <Chip
+                            key={dept}
+                            active={selectedDepts.includes(dept)}
+                            onClick={() =>
+                              onChange({
+                                ...filters,
+                                departments: toggle<RosterDepartment>(selectedDepts, dept),
+                              })
+                            }
+                          >
+                            {dept}
+                          </Chip>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               </Section>
 
@@ -326,51 +369,51 @@ export default function FilterSidebar({
                 <div className="space-y-3">
                   <RangeSlider
                     label="Altezza"
-                    displayValue={`${filters.heightMin}–${filters.heightMax} cm (${cmToFeetInches(filters.heightMin)}–${cmToFeetInches(filters.heightMax)})`}
-                    absMin={165}
-                    absMax={195}
-                    min={filters.heightMin}
-                    max={filters.heightMax}
+                    displayValue={`${clampedHeightMin}–${clampedHeightMax} cm (${cmToFeetInches(clampedHeightMin)}–${cmToFeetInches(clampedHeightMax)})`}
+                    absMin={bounds.height.min}
+                    absMax={bounds.height.max}
+                    min={clampedHeightMin}
+                    max={clampedHeightMax}
                     onMin={(v) => onChange({ ...filters, heightMin: v })}
                     onMax={(v) => onChange({ ...filters, heightMax: v })}
                   />
                   <RangeSlider
                     label="Busto"
-                    displayValue={`${filters.bustMin}–${filters.bustMax} cm`}
-                    absMin={70}
-                    absMax={105}
-                    min={filters.bustMin}
-                    max={filters.bustMax}
+                    displayValue={`${clampedBustMin}–${clampedBustMax} cm`}
+                    absMin={bounds.bust.min}
+                    absMax={bounds.bust.max}
+                    min={clampedBustMin}
+                    max={clampedBustMax}
                     onMin={(v) => onChange({ ...filters, bustMin: v })}
                     onMax={(v) => onChange({ ...filters, bustMax: v })}
                   />
                   <RangeSlider
                     label="Vita"
-                    displayValue={`${filters.waistMin}–${filters.waistMax} cm`}
-                    absMin={50}
-                    absMax={85}
-                    min={filters.waistMin}
-                    max={filters.waistMax}
+                    displayValue={`${clampedWaistMin}–${clampedWaistMax} cm`}
+                    absMin={bounds.waist.min}
+                    absMax={bounds.waist.max}
+                    min={clampedWaistMin}
+                    max={clampedWaistMax}
                     onMin={(v) => onChange({ ...filters, waistMin: v })}
                     onMax={(v) => onChange({ ...filters, waistMax: v })}
                   />
                   <RangeSlider
                     label="Fianchi"
-                    displayValue={`${filters.hipsMin}–${filters.hipsMax} cm`}
-                    absMin={80}
-                    absMax={105}
-                    min={filters.hipsMin}
-                    max={filters.hipsMax}
+                    displayValue={`${clampedHipsMin}–${clampedHipsMax} cm`}
+                    absMin={bounds.hips.min}
+                    absMax={bounds.hips.max}
+                    min={clampedHipsMin}
+                    max={clampedHipsMax}
                     onMin={(v) => onChange({ ...filters, hipsMin: v })}
                     onMax={(v) => onChange({ ...filters, hipsMax: v })}
                   />
                   <RangeSlider
                     label="Taglia"
-                    displayValue={`EU ${filters.sizeMin}–${filters.sizeMax} (US ${euToUsSize(filters.sizeMin)}–${euToUsSize(filters.sizeMax)})`}
-                    absMin={34}
-                    absMax={52}
-                    min={filters.sizeMin}
-                    max={filters.sizeMax}
+                    displayValue={`EU ${clampedSizeMin}–${clampedSizeMax} (US ${euToUsSize(clampedSizeMin)}–${euToUsSize(clampedSizeMax)})`}
+                    absMin={bounds.size.min}
+                    absMax={bounds.size.max}
+                    min={clampedSizeMin}
+                    max={clampedSizeMax}
                     onMin={(v) => onChange({ ...filters, sizeMin: v })}
                     onMax={(v) => onChange({ ...filters, sizeMax: v })}
                   />
@@ -397,41 +440,44 @@ export default function FilterSidebar({
                   </div>
                   <RangeSlider
                     label="Scarpe"
-                    displayValue={`${filters.shoeMin}–${filters.shoeMax} EU`}
-                    absMin={36}
-                    absMax={46}
-                    min={filters.shoeMin}
-                    max={filters.shoeMax}
+                    displayValue={`${clampedShoeMin}–${clampedShoeMax} EU`}
+                    absMin={bounds.shoe.min}
+                    absMax={bounds.shoe.max}
+                    min={clampedShoeMin}
+                    max={clampedShoeMax}
                     onMin={(v) => onChange({ ...filters, shoeMin: v })}
                     onMax={(v) => onChange({ ...filters, shoeMax: v })}
                   />
                   <RangeSlider
                     label="Peso"
-                    displayValue={`${filters.weightMin}–${filters.weightMax} kg`}
-                    absMin={45}
-                    absMax={90}
-                    min={filters.weightMin}
-                    max={filters.weightMax}
+                    displayValue={`${clampedWeightMin}–${clampedWeightMax} kg`}
+                    absMin={bounds.weight.min}
+                    absMax={bounds.weight.max}
+                    min={clampedWeightMin}
+                    max={clampedWeightMax}
                     onMin={(v) => onChange({ ...filters, weightMin: v })}
                     onMax={(v) => onChange({ ...filters, weightMax: v })}
                   />
                 </div>
               </Section>
 
-              <Section title="Capelli">
-                <div className="flex flex-wrap gap-1 mb-2">
+              <Section title="Colore Capelli">
+                <div className="flex flex-wrap gap-1">
                   {HAIR_COLORS.map((c) => (
                     <Chip key={c} active={filters.hair.includes(c)} onClick={() => onChange({ ...filters, hair: toggle(filters.hair, c) })}>{c}</Chip>
                   ))}
                 </div>
+              </Section>
+
+              <Section title="Hairstyle">
                 <div className="flex flex-wrap gap-1">
-                  {HAIR_LENGTHS.map((l) => (
-                    <Chip key={l} active={filters.hairLengths.includes(l)} onClick={() => onChange({ ...filters, hairLengths: toggle(filters.hairLengths, l) })}>{l}</Chip>
+                  {HAIRSTYLES.map((h) => (
+                    <Chip key={h} active={(filters.hairstyles ?? []).includes(h)} onClick={() => onChange({ ...filters, hairstyles: toggle(filters.hairstyles ?? [], h) })}>{h}</Chip>
                   ))}
                 </div>
               </Section>
 
-              <Section title="Occhi">
+              <Section title="Colore Occhi">
                 <div className="flex flex-wrap gap-1">
                   {EYE_COLORS.map((c) => (
                     <Chip key={c} active={filters.eyes.includes(c)} onClick={() => onChange({ ...filters, eyes: toggle(filters.eyes, c) })}>{c}</Chip>
@@ -506,19 +552,47 @@ export default function FilterSidebar({
                     {savedSearches.map((s) => (
                       <div key={s.id} className="group flex items-center gap-1 rounded-lg hover:bg-[#F8F8F7] transition-colors pr-1.5">
                         <button
-                          onClick={() =>
-                            onChange({
-                              ...DEFAULT_FILTERS,
-                              ...s.filters,
-                              ethnicities: Array.isArray(s.filters.ethnicities) ? s.filters.ethnicities : [],
-                              query: s.filters.query ?? '',
-                            })
-                          }
-                          className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left"
-                        >
-                          <Bookmark className="w-3.5 h-3.5 text-[#8A8A8A] shrink-0" />
-                          <span className="text-[12px] text-[#111111] truncate">{s.name}</span>
-                        </button>
+                          onClick={() => {
+                            const legacy = s.filters as Partial<FilterState> & { hairLengths?: string[] };
+                            const nextHairstyles = Array.isArray(legacy.hairstyles)
+                              ? legacy.hairstyles
+                              : Array.isArray(legacy.hairLengths)
+                                ? legacy.hairLengths.map(normalizeHairstyle)
+                                : [];
+                              onChange(
+                                clampFiltersToBounds(
+                                  {
+                                    ...buildDefaultFilters(bounds),
+                                    ...s.filters,
+                                    divisions: (s.filters.divisions ?? []).filter(
+                                      (d): d is Board => d === 'Women' || d === 'Men',
+                                    ),
+                                    departments: normalizeRosterDepartments(
+                                      (s.filters as Partial<FilterState>).departments,
+                                    ),
+                                    hairstyles: nextHairstyles,
+                                    ethnicities: Array.isArray(s.filters.ethnicities) ? s.filters.ethnicities : [],
+                                    query: s.filters.query ?? '',
+                                  },
+                                  bounds,
+                                ),
+                              );
+                            }}
+                            className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left"
+                          >
+                            <Bookmark className="w-3.5 h-3.5 text-[#8A8A8A] shrink-0" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-[12px] text-[#111111] truncate">{s.name}</span>
+                              {((s.filters.divisions?.length ?? 0) > 0 || ((s.filters as Partial<FilterState>).departments?.length ?? 0) > 0) && (
+                                <span className="block text-[9.5px] uppercase tracking-wider text-[#8A8A8A] truncate">
+                                  {[
+                                    ...(s.filters.divisions ?? []).filter((d) => d === 'Women' || d === 'Men'),
+                                    ...normalizeRosterDepartments((s.filters as Partial<FilterState>).departments),
+                                  ].join(' · ')}
+                                </span>
+                              )}
+                            </span>
+                          </button>
                         <button
                           onClick={() => onDeleteSavedSearch(s.id)}
                           aria-label={`Elimina ricerca ${s.name}`}

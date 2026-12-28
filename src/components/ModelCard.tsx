@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Eye, Scissors, Ruler, Footprints, Bookmark, Sparkles, Plus } from 'lucide-react';
-import { STATUS_LABELS, type Model, type ModelSet } from '../lib/types';
+import { formatBoardDepartmentBadge, STATUS_LABELS, type Model, type ModelSet } from '../lib/types';
+import AdaptiveCoverImg from './AdaptiveCoverImg';
 
 const STATUS_STYLE: Record<Model['status'], string> = {
   'in-town': 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -65,11 +66,11 @@ export default function ModelCard({
       onClick={() => (showCheckbox ? onToggle() : onOpen())}
     >
       <div className="relative aspect-[3/4] bg-[#F8F8F7] overflow-hidden">
-        <img
+        <AdaptiveCoverImg
           src={model.cover}
           alt={model.name}
           loading="lazy"
-          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          className="w-full h-full transition-transform duration-300 group-hover:scale-[1.03]"
         />
         {showCheckbox && (
           <button
@@ -165,15 +166,22 @@ export default function ModelCard({
           <div className="flex items-center gap-2 text-white/80 text-[11px] mt-0.5">
             <Eye className="w-3.5 h-3.5" /> {model.eyes}
             <span className="text-white/40">·</span>
-            <Scissors className="w-3.5 h-3.5" /> {model.hair}
+            <Scissors className="w-3.5 h-3.5" /> {model.hair} · {model.hairstyle}
           </div>
         </div>
       </div>
 
       <div className="px-3 py-2.5">
-        <p className="text-[13px] font-semibold text-[#111111] tracking-tight truncate">{model.name}</p>
-        <p className="text-[11px] text-[#8A8A8A] truncate">
-          {model.division} · {model.heightCm} cm · {model.city}
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[13px] font-semibold text-[#111111] tracking-tight truncate">{model.name}</p>
+        </div>
+        <div className="flex items-center gap-1.5 mt-1 min-w-0">
+          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#F5F5F4] border border-[#E5E5E5] text-[9.5px] font-bold uppercase tracking-wider text-[#111111] shrink-0 max-w-full truncate">
+            {formatBoardDepartmentBadge(model)}
+          </span>
+        </div>
+        <p className="text-[11px] text-[#8A8A8A] truncate mt-1">
+          {model.heightCm > 0 ? `${model.heightCm} cm` : '—'}{model.city ? ` · ${model.city}` : ''}
         </p>
         {lookalike && (
           <div className="mt-2 pt-2 border-t border-[#F0F0EF] space-y-2">

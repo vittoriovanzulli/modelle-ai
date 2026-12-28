@@ -23,21 +23,27 @@ import {
   Landmark,
   ExternalLink,
 } from 'lucide-react';
+import SocialLinksBar from './SocialLinksBar';
 import {
   ALL_TAGS,
+  BOARDS,
   CUPS,
-  DIVISIONS,
   ETHNICITIES,
   EYE_COLORS,
+  formatBoardDepartmentBadge,
   HAIR_COLORS,
-  HAIR_LENGTHS,
+  HAIRSTYLES,
+  ROSTER_DEPARTMENTS,
+  rosterDepartmentNameToId,
   STATUSES,
   STATUS_LABELS,
-  type Division,
+  type Board,
+  type Hairstyle,
   type Model,
   type ModelDocumentRecord,
   type ModelDocumentStatus,
   type ModelDocumentType,
+  type RosterDepartment,
   type ModelRepresentation,
   type PreferredCurrency,
   type RepresentationStatus,
@@ -46,24 +52,282 @@ import {
 import type { MotherAgency } from '../lib/contactsTypes';
 import type { Department } from '../lib/managementTypes';
 import { compressImageFileToDataUrl, slugifyName } from '../lib/imageUtils';
+import { daysUntilDate } from '../lib/managementAi';
+import { getLandscapeAspectClass, useImageOrientation } from '../lib/imageOrientation';
+import AdaptiveCoverImg from './AdaptiveCoverImg';
+import {
+  DEFAULT_POLAS_CATEGORY,
+  getPolaroidCategory,
+  isDefaultPolasCategory,
+  usePolasCategories,
+} from '../lib/polasCategories';
+
+function MediaManagerTile({
+  url,
+  section,
+  title,
+  otherLabel,
+  idx,
+  total,
+  isCover,
+  isDragTarget,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+  onSetCover,
+  onMoveSection,
+  onMoveUp,
+  onMoveDown,
+  onRemove,
+  polasCategory,
+  polasCategories,
+  onChangePolasCategory,
+}: {
+  url: string;
+  section: 'photos' | 'polaroids';
+  title: string;
+  otherLabel: string;
+  idx: number;
+  total: number;
+  isCover: boolean;
+  isDragTarget: boolean;
+  onDragStart: () => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDrop: () => void;
+  onDragEnd: () => void;
+  onSetCover: () => void;
+  onMoveSection: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onRemove: () => void;
+  polasCategory?: string;
+  polasCategories?: string[];
+  onChangePolasCategory?: (nextCategory: string) => void;
+}) {
+  const { dims, isLandscape, onLoad } = useImageOrientation(url);
+  const aspectClass = getLandscapeAspectClass(dims);
+
+  return (
+    <div
+      key={`${section}-${idx}-${url.slice(0, 24)}`}
+      draggable
+      onDragStart={onDragStart}
+      onDragOver={isDragTarget ? onDragOver : undefined}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+      className={`group relative rounded-xl overflow-hidden border bg-[#F8F8F7] transition-all ${
+        isLandscape ? 'col-span-2' : 'col-span-1'
+      } ${isCover ? 'border-[#111111] ring-2 ring-[#111111]/15' : 'border-[#E5E5E5]'}`}
+    >
+      <div className={`${aspectClass} relative overflow-hidden bg-neutral-100`}>
+        <img
+          src={url}
+          alt={`${title} ${idx + 1}`}
+          referrerPolicy="no-referrer"
+          onLoad={onLoad}
+          className={`w-full h-full ${isLandscape ? 'object-contain bg-neutral-100' : 'object-cover'}`}
+        />
+        <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
+          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/65 text-white text-[9.5px] font-semibold cursor-grab">
+            <GripVertical className="w-2.5 h-2.5" /> #{idx + 1}
+          </span>
+          {isCover && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold">
+              <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" /> Cover
+            </span>
+          )}
+        </div>
+      </div>
+      {section === 'polaroids' && polasCategories && onChangePolasCategory && (
+        <div className="px-1.5 pt-1.5 pb-1 bg-[#FAFAF9] border-t border-[#F0F0EF]">
+          <select
+            value={polasCategory || DEFAULT_POLAS_CATEGORY}
+            onChange={(e) => onChangePolasCategory(e.target.value)}
+            aria-label="Sottocategoria Polas"
+            className="w-full px-2 py-1 rounded-md border border-[#E5E5E5] bg-white text-[10.5px] font-medium text-[#111111] outline-none focus:border-[#111111]"
+          >
+            {polasCategories.map((cat) => (
+              <option key={cat} value={cat}>{cat}</option>
+            ))}
+          </select>
+        </div>
+      )}
+      <div className="p-1.5 bg-white border-t border-[#F0F0EF] flex flex-wrap items-center justify-between gap-1">
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onSetCover}
+            title="Imposta come Immagine di Copertina"
+            className={`p-1.5 rounded-md transition-colors ${
+              isCover
+                ? 'bg-amber-50 text-amber-600'
+                : 'text-[#8A8A8A] hover:bg-[#F8F8F7] hover:text-[#111111]'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${isCover ? 'fill-amber-400' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={onMoveSection}
+            title={`Sposta in ${otherLabel}`}
+            className="flex items-center gap-0.5 px-1.5 py-1 rounded-md text-[9.5px] font-semibold text-[#525252] hover:bg-[#F8F8F7] hover:text-[#111111]"
+          >
+            <ArrowLeftRight className="w-3 h-3" /> {otherLabel}
+          </button>
+        </div>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            disabled={idx === 0}
+            onClick={onMoveUp}
+            title="Sposta prima"
+            className="p-1 rounded text-[#8A8A8A] hover:bg-[#F8F8F7] hover:text-[#111111] disabled:opacity-25"
+          >
+            <ArrowUp className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            disabled={idx === total - 1}
+            onClick={onMoveDown}
+            title="Sposta dopo"
+            className="p-1 rounded text-[#8A8A8A] hover:bg-[#F8F8F7] hover:text-[#111111] disabled:opacity-25"
+          >
+            <ArrowDown className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={onRemove}
+            title="Elimina foto"
+            className="p-1 rounded text-[#8A8A8A] hover:bg-red-50 hover:text-red-600"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export type FullEditorTab = 'anagrafica' | 'misure' | 'media' | 'rappresentanze' | 'documenti';
 
 interface Props {
-  model: Model;
+  mode?: 'edit' | 'create';
+  model?: Model | null;
   initialTab?: FullEditorTab;
   departments: Department[];
   motherAgencies: MotherAgency[];
   bookerNames: string[];
-  initialCommissionPct: number;
+  bookers?: Array<{ id: string; name: string }>;
+  initialCommissionPct?: number | null;
   initialDepartmentId?: string;
+  initialDocExpiries?: { contract?: string | null; medical?: string | null };
+  initialChecklist?: Record<string, boolean>;
   onSave: (payload: {
     model: Model;
     departmentId?: string;
     commissionPct: number;
+    isCreate: boolean;
   }) => void;
   onClose: () => void;
   onToast: (msg: string) => void;
+}
+
+const NEUTRAL_PLACEHOLDER_COVER = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800"><rect width="600" height="800" fill="#EFEFED"/><circle cx="300" cy="290" r="88" fill="#D6D6D2"/><path d="M135 660c0-108 74-184 165-184s165 76 165 184" fill="#D6D6D2"/></svg>`,
+)}`;
+
+export function createEmptyModel(): Model {
+  return {
+    id: '__new_model__',
+    slug: '',
+    name: '',
+    firstName: '',
+    lastName: '',
+    stageName: '',
+    birthPlace: '',
+    division: 'Women',
+    departments: [],
+    status: 'available',
+    statusNote: '',
+    city: '',
+    address: '',
+    motherAgency: '',
+    motherAgencyDetails: {
+      name: '',
+      contactName: '',
+      email: '',
+      commissionPct: undefined,
+    },
+    representations: [],
+    heightCm: 0,
+    bust: 0,
+    waist: 0,
+    hips: 0,
+    shoe: '',
+    eyes: '',
+    hair: '',
+    ethnicity: '',
+    skinTone: '',
+    tattoosDesc: '',
+    teethDesc: '',
+    sportDesc: '',
+    languages: [],
+    skills: [],
+    tags: [],
+    description: '',
+    cover: '',
+    photos: [],
+    polaroids: [],
+    videoUrl: '',
+    videos: [],
+    instagram: '',
+    instagramFollowers: '',
+    tiktok: '',
+    tiktokFollowers: '',
+    youtubeUrl: '',
+    websiteUrl: '',
+    modelsComUrl: '',
+    socialNotes: '',
+    whatsapp: '',
+    passportExpiry: null,
+    visaExpiry: null,
+    documentsList: [],
+    taxBank: {
+      taxId: '',
+      vatNumber: '',
+      taxRegime: '',
+      withholdingPct: undefined,
+      accountHolder: '',
+      bankName: '',
+      iban: '',
+      bicSwift: '',
+      preferredCurrency: 'EUR',
+    },
+    sizes: { it: '', us: '', uk: '' },
+    castings: [],
+    options: [],
+    booker: '',
+    bookerId: '',
+    bookerName: '',
+    lastUpdated: new Date().toISOString().slice(0, 10),
+    weightKg: 0,
+    cup: '',
+    hairstyle: '' as Hairstyle,
+    traits: {
+      tattoos: false,
+      piercings: false,
+      scars: false,
+      freckles: false,
+      teeth: false,
+      sport: false,
+    },
+    email: '',
+    phone: '',
+    nationality: '',
+    birthDate: '',
+    notes: '',
+  };
 }
 
 const DOC_TYPE_META: Record<ModelDocumentType, { label: string; short: string }> = {
@@ -94,7 +358,11 @@ function splitFullName(fullName: string): { firstName: string; lastName: string 
   return { firstName: parts[0], lastName: parts.slice(1).join(' ') };
 }
 
-function buildInitialDocuments(model: Model): ModelDocumentRecord[] {
+function buildInitialDocuments(
+  model: Model,
+  initialDocExpiries?: { contract?: string | null; medical?: string | null },
+  initialChecklist?: Record<string, boolean>,
+): ModelDocumentRecord[] {
   const existing = Array.isArray(model.documentsList) ? model.documentsList : [];
   const byType = new Map<ModelDocumentType, ModelDocumentRecord>();
   for (const doc of existing) {
@@ -104,8 +372,32 @@ function buildInitialDocuments(model: Model): ModelDocumentRecord[] {
     const found = byType.get(type);
     if (found) return { ...found };
     const legacyExpiry =
-      type === 'passport' ? model.passportExpiry ?? '' : type === 'visa' ? model.visaExpiry ?? '' : '';
-    const isExpired = legacyExpiry ? new Date(legacyExpiry).getTime() < Date.now() : false;
+      type === 'passport'
+        ? model.passportExpiry ?? ''
+        : type === 'visa'
+          ? model.visaExpiry ?? ''
+          : type === 'contract'
+            ? initialDocExpiries?.contract ?? ''
+            : type === 'medical'
+              ? initialDocExpiries?.medical ?? ''
+              : '';
+    const days = legacyExpiry ? daysUntilDate(legacyExpiry) : null;
+    const chkId =
+      type === 'contract'
+        ? 'chk-contract'
+        : type === 'passport'
+          ? 'chk-passport'
+          : type === 'medical'
+            ? 'chk-medical'
+            : null;
+    const isCheckedInGov = chkId ? Boolean(initialChecklist?.[chkId]) : false;
+    const status: ModelDocumentStatus = legacyExpiry
+      ? days !== null && days < 0
+        ? 'Scaduto'
+        : 'Valido'
+      : isCheckedInGov
+        ? 'Valido'
+        : 'Mancante';
     return {
       id: `doc-${model.id}-${type}`,
       type,
@@ -113,7 +405,7 @@ function buildInitialDocuments(model: Model): ModelDocumentRecord[] {
       issuingCountry: '',
       issueDate: '',
       expiryDate: legacyExpiry,
-      status: legacyExpiry ? (isExpired ? 'Scaduto' : 'Valido') : 'Mancante',
+      status,
       attachmentUrl: '',
       attachmentName: '',
       notes: '',
@@ -121,7 +413,19 @@ function buildInitialDocuments(model: Model): ModelDocumentRecord[] {
   });
 }
 
-function createDraftFromModel(model: Model): Model {
+function createDraftFromModel(
+  model: Model,
+  mode: 'edit' | 'create',
+  initialDocExpiries?: { contract?: string | null; medical?: string | null },
+  initialChecklist?: Record<string, boolean>,
+): Model {
+  if (mode === 'create') {
+    const empty = createEmptyModel();
+    return {
+      ...empty,
+      documentsList: buildInitialDocuments(empty),
+    };
+  }
   const parsed = splitFullName(model.name);
   const videos =
     Array.isArray(model.videos) && model.videos.length > 0
@@ -131,6 +435,9 @@ function createDraftFromModel(model: Model): Model {
         : [];
   return {
     ...model,
+    booker: model.booker ?? model.bookerName ?? '',
+    bookerId: model.bookerId ?? '',
+    bookerName: model.bookerName ?? model.booker ?? '',
     firstName: model.firstName ?? parsed.firstName,
     lastName: model.lastName ?? parsed.lastName,
     stageName: model.stageName ?? '',
@@ -141,7 +448,13 @@ function createDraftFromModel(model: Model): Model {
     phone: model.phone ?? '',
     whatsapp: model.whatsapp ?? '',
     instagram: model.instagram ?? '',
+    instagramFollowers: model.instagramFollowers ?? '',
     tiktok: model.tiktok ?? '',
+    tiktokFollowers: model.tiktokFollowers ?? '',
+    youtubeUrl: model.youtubeUrl ?? '',
+    websiteUrl: model.websiteUrl ?? '',
+    modelsComUrl: model.modelsComUrl ?? '',
+    socialNotes: model.socialNotes ?? '',
     address: model.address ?? '',
     city: model.city ?? '',
     notes: model.notes ?? '',
@@ -156,6 +469,7 @@ function createDraftFromModel(model: Model): Model {
     tags: Array.isArray(model.tags) ? [...model.tags] : [],
     photos: Array.isArray(model.photos) ? [...model.photos] : [],
     polaroids: Array.isArray(model.polaroids) ? [...model.polaroids] : [],
+    polaroidCategories: model.polaroidCategories ? { ...model.polaroidCategories } : {},
     videos,
     sizes: {
       it: model.sizes?.it ?? '40',
@@ -174,7 +488,7 @@ function createDraftFromModel(model: Model): Model {
       taxId: model.taxBank?.taxId ?? '',
       vatNumber: model.taxBank?.vatNumber ?? '',
       taxRegime: model.taxBank?.taxRegime ?? '',
-      withholdingPct: model.taxBank?.withholdingPct ?? 20,
+      withholdingPct: model.taxBank?.withholdingPct,
       accountHolder: model.taxBank?.accountHolder ?? model.name,
       bankName: model.taxBank?.bankName ?? '',
       iban: model.taxBank?.iban ?? '',
@@ -185,42 +499,71 @@ function createDraftFromModel(model: Model): Model {
       name: model.motherAgencyDetails?.name ?? model.motherAgency ?? '',
       contactName: model.motherAgencyDetails?.contactName ?? '',
       email: model.motherAgencyDetails?.email ?? '',
-      commissionPct: model.motherAgencyDetails?.commissionPct ?? 10,
+      commissionPct: model.motherAgencyDetails?.commissionPct,
     },
     representations: Array.isArray(model.representations)
       ? model.representations.map((r) => ({ ...r }))
       : [],
-    documentsList: buildInitialDocuments(model),
+    documentsList: buildInitialDocuments(model, initialDocExpiries, initialChecklist),
   };
 }
 
-function serializeSnapshot(draft: Model, commissionPct: number, departmentId?: string): string {
-  return JSON.stringify({ draft, commissionPct, departmentId: departmentId ?? '' });
+function serializeSnapshot(draft: Model, commissionPct: number | null, departmentId?: string): string {
+  return JSON.stringify({ draft, commissionPct: commissionPct ?? '', departmentId: departmentId ?? '' });
 }
 
 const inputCls =
   'w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111] transition-colors text-[#111111] placeholder:text-[#B0B0B0]';
 const labelCls = 'block text-[10.5px] font-semibold uppercase tracking-wider text-[#6B6B6B] mb-1';
 
-export default function ModelFullEditorModal({
+export function ModelProfileEditor({
+  mode = 'edit',
   model,
   initialTab = 'anagrafica',
   departments,
   motherAgencies,
   bookerNames,
+  bookers,
   initialCommissionPct,
   initialDepartmentId,
+  initialDocExpiries,
+  initialChecklist,
   onSave,
   onClose,
   onToast,
 }: Props) {
+  const isCreate = mode === 'create' || !model;
+  const baseModelRef = useRef<Model>(model ?? createEmptyModel());
+  const effectiveModel = isCreate ? baseModelRef.current : model;
+  const resolvedInitialComm = isCreate
+    ? null
+    : (initialCommissionPct ?? 20);
+  const resolvedInitialDept = isCreate ? '' : (initialDepartmentId ?? departments[0]?.id ?? '');
+
   const [tab, setTab] = useState<FullEditorTab>(initialTab);
-  const [draft, setDraft] = useState<Model>(() => createDraftFromModel(model));
-  const [commissionPct, setCommissionPct] = useState<number>(initialCommissionPct);
-  const [departmentId, setDepartmentId] = useState<string>(initialDepartmentId ?? departments[0]?.id ?? '');
+  const [draft, setDraft] = useState<Model>(() =>
+    createDraftFromModel(effectiveModel, isCreate ? 'create' : 'edit', initialDocExpiries, initialChecklist),
+  );
+  const [commissionPct, setCommissionPct] = useState<number | null>(resolvedInitialComm);
+  const [departmentId, setDepartmentId] = useState<string>(resolvedInitialDept);
+  const [nameError, setNameError] = useState<string | null>(null);
 
   // Track baseline snapshot so isDirty resets cleanly if saved
-  const baselineRef = useRef<string>(serializeSnapshot(createDraftFromModel(model), initialCommissionPct, initialDepartmentId ?? departments[0]?.id ?? ''));
+  const baselineRef = useRef<string>(
+    serializeSnapshot(
+      createDraftFromModel(effectiveModel, isCreate ? 'create' : 'edit', initialDocExpiries, initialChecklist),
+      resolvedInitialComm,
+      resolvedInitialDept,
+    ),
+  );
+  const existingDocTypesRef = useRef<Set<ModelDocumentType>>(
+    new Set(
+      !isCreate && Array.isArray(effectiveModel.documentsList)
+        ? effectiveModel.documentsList.map((d) => d.type)
+        : [],
+    ),
+  );
+  const touchedDocTypesRef = useRef<Set<ModelDocumentType>>(new Set());
   const currentSnapshot = useMemo(
     () => serializeSnapshot(draft, commissionPct, departmentId),
     [draft, commissionPct, departmentId],
@@ -238,7 +581,22 @@ export default function ModelFullEditorModal({
   const [dragState, setDragState] = useState<{ section: 'photos' | 'polaroids'; index: number } | null>(null);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
-  const patchDraft = (patch: Partial<Model>) => setDraft((prev) => ({ ...prev, ...patch }));
+  const {
+    categories: polasCategories,
+    addCategory: addPolasCategory,
+    removeCategory: removePolasCategory,
+  } = usePolasCategories();
+  const [polasFilter, setPolasFilter] = useState<string>('ALL');
+  const [uploadPolasCategory, setUploadPolasCategory] = useState<string>(DEFAULT_POLAS_CATEGORY);
+  const [addingPolasCat, setAddingPolasCat] = useState(false);
+  const [newPolasCatName, setNewPolasCatName] = useState('');
+
+  const patchDraft = (patch: Partial<Model>) => {
+    if (patch.firstName !== undefined || patch.lastName !== undefined) {
+      setNameError(null);
+    }
+    setDraft((prev) => ({ ...prev, ...patch }));
+  };
   const patchTaxBank = (patch: Partial<NonNullable<Model['taxBank']>>) =>
     setDraft((prev) => ({ ...prev, taxBank: { ...prev.taxBank, ...patch } }));
   const patchMotherAgency = (patch: Partial<NonNullable<Model['motherAgencyDetails']>>) =>
@@ -252,11 +610,15 @@ export default function ModelFullEditorModal({
     });
 
   const handleRevert = () => {
-    setDraft(createDraftFromModel(model));
-    setCommissionPct(initialCommissionPct);
-    setDepartmentId(initialDepartmentId ?? departments[0]?.id ?? '');
+    touchedDocTypesRef.current.clear();
+    setNameError(null);
+    setDraft(
+      createDraftFromModel(effectiveModel, isCreate ? 'create' : 'edit', initialDocExpiries, initialChecklist),
+    );
+    setCommissionPct(resolvedInitialComm);
+    setDepartmentId(resolvedInitialDept);
     setConfirmDiscardOpen(false);
-    onToast('Modifiche annullate');
+    onToast(isCreate ? 'Campi azzerati' : 'Modifiche annullate');
   };
 
   const handleAttemptClose = () => {
@@ -268,38 +630,93 @@ export default function ModelFullEditorModal({
   };
 
   const handleSave = () => {
-    const composedName =
-      `${draft.firstName ?? ''} ${draft.lastName ?? ''}`.trim() || draft.name.trim() || 'Modella';
-    const docs = draft.documentsList ?? [];
-    const passportDoc = docs.find((d) => d.type === 'passport');
-    const visaDoc = docs.find((d) => d.type === 'visa');
+    const cleanFirst = (draft.firstName ?? '').trim();
+    const cleanLast = (draft.lastName ?? '').trim();
+    const composedName = `${cleanFirst} ${cleanLast}`.trim() || (isCreate ? '' : draft.name.trim());
+
+    if (!composedName) {
+      setTab('anagrafica');
+      setNameError('Inserisci almeno il Nome o il Cognome della modella.');
+      onToast('Inserisci almeno Nome o Cognome per salvare.');
+      return false;
+    }
+
+    const finalId = isCreate
+      ? `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      : effectiveModel.id;
+
+    const rawDocs = draft.documentsList ?? [];
+    const docsToPersist = rawDocs
+      .filter(
+        (d) =>
+          existingDocTypesRef.current.has(d.type) ||
+          touchedDocTypesRef.current.has(d.type) ||
+          Boolean(
+            d.expiryDate ||
+              d.number ||
+              d.issueDate ||
+              d.issuingCountry ||
+              d.attachmentUrl ||
+              d.notes,
+          ),
+      )
+      .map((d) => (isCreate ? { ...d, id: `doc-${finalId}-${d.type}` } : d));
+
+    const rawPassportDoc = rawDocs.find((d) => d.type === 'passport');
+    const rawVisaDoc = rawDocs.find((d) => d.type === 'visa');
     const videos = (draft.videos ?? []).map((v) => v.trim()).filter(Boolean);
     const cover =
       draft.cover ||
       draft.photos[0] ||
       draft.polaroids[0] ||
-      model.cover;
+      (isCreate ? NEUTRAL_PLACEHOLDER_COVER : effectiveModel.cover);
+
+    const cleanBookerName = (draft.booker ?? draft.bookerName ?? '').trim();
+    const matchedBooker = bookers?.find(
+      (u) =>
+        (draft.bookerId && u.id === draft.bookerId) ||
+        (cleanBookerName && u.name.trim().toLowerCase() === cleanBookerName.toLowerCase()),
+    );
 
     const nextModel: Model = {
       ...draft,
+      id: finalId,
       name: composedName,
       slug: slugifyName(composedName),
       motherAgency: draft.motherAgencyDetails?.name?.trim() || draft.motherAgency.trim(),
+      booker: cleanBookerName,
+      bookerName: cleanBookerName,
+      bookerId: cleanBookerName ? (matchedBooker?.id ?? draft.bookerId ?? '') : '',
       cover,
       videos,
       videoUrl: videos[0] ?? '',
-      passportExpiry: passportDoc?.expiryDate ? passportDoc.expiryDate : null,
-      visaExpiry: visaDoc?.expiryDate ? visaDoc.expiryDate : null,
+      documentsList: docsToPersist,
+      passportExpiry: rawPassportDoc ? (rawPassportDoc.expiryDate || null) : null,
+      visaExpiry: rawVisaDoc ? (rawVisaDoc.expiryDate || null) : null,
       lastUpdated: new Date().toISOString().slice(0, 10),
     };
+
+    for (const d of docsToPersist) {
+      existingDocTypesRef.current.add(d.type);
+    }
+    touchedDocTypesRef.current.clear();
+
+    const safeCommissionPct =
+      commissionPct !== null && Number.isFinite(commissionPct)
+        ? Math.max(0, Math.min(100, commissionPct))
+        : 0;
 
     onSave({
       model: nextModel,
       departmentId: departmentId || undefined,
-      commissionPct: Number.isFinite(commissionPct) ? commissionPct : 20,
+      commissionPct: safeCommissionPct,
+      isCreate,
     });
-    baselineRef.current = serializeSnapshot(nextModel, commissionPct, departmentId);
-    onToast('Profilo aggiornato con successo');
+    if (!isCreate) {
+      baselineRef.current = serializeSnapshot(draft, commissionPct, departmentId);
+      onToast('Profilo aggiornato con successo');
+    }
+    return true;
   };
 
   // Media helpers
@@ -315,9 +732,25 @@ export default function ModelFullEditorModal({
       setDraft((prev) => {
         const nextList = [...prev[section], ...urls];
         const nextCover = prev.cover || urls[0] || '';
-        return { ...prev, [section]: nextList, cover: nextCover };
+        const nextPolaroidCats =
+          section === 'polaroids'
+            ? {
+                ...(prev.polaroidCategories ?? {}),
+                ...Object.fromEntries(urls.map((u) => [u, uploadPolasCategory || DEFAULT_POLAS_CATEGORY])),
+              }
+            : prev.polaroidCategories;
+        return {
+          ...prev,
+          [section]: nextList,
+          cover: nextCover,
+          polaroidCategories: nextPolaroidCats,
+        };
       });
-      onToast(`${urls.length} immagin${urls.length === 1 ? 'e caricata' : 'i caricate'}`);
+      onToast(
+        section === 'polaroids'
+          ? `${urls.length} polaroid caricat${urls.length === 1 ? 'a' : 'e'} in "${uploadPolasCategory}"`
+          : `${urls.length} immagin${urls.length === 1 ? 'e caricata' : 'i caricate'}`,
+      );
     } catch {
       onToast('Errore durante la compressione dell’immagine');
     } finally {
@@ -332,6 +765,10 @@ export default function ModelFullEditorModal({
       ...prev,
       [section]: [...prev[section], clean],
       cover: prev.cover || clean,
+      polaroidCategories:
+        section === 'polaroids'
+          ? { ...(prev.polaroidCategories ?? {}), [clean]: uploadPolasCategory || DEFAULT_POLAS_CATEGORY }
+          : prev.polaroidCategories,
     }));
     if (section === 'photos') setPhotoUrlInput('');
     else setDigitalUrlInput('');
@@ -346,7 +783,13 @@ export default function ModelFullEditorModal({
         const other = section === 'photos' ? prev.polaroids : prev.photos;
         nextCover = nextList[0] ?? other[0] ?? '';
       }
-      return { ...prev, [section]: nextList, cover: nextCover };
+      let nextPolaroidCats = prev.polaroidCategories;
+      if (section === 'polaroids' && removed && prev.polaroidCategories) {
+        const copy = { ...prev.polaroidCategories };
+        delete copy[removed];
+        nextPolaroidCats = copy;
+      }
+      return { ...prev, [section]: nextList, cover: nextCover, polaroidCategories: nextPolaroidCats };
     });
   };
 
@@ -355,12 +798,63 @@ export default function ModelFullEditorModal({
     setDraft((prev) => {
       const item = prev[from][idx];
       if (!item) return prev;
+      const nextPolaroidCats = { ...(prev.polaroidCategories ?? {}) };
+      if (to === 'polaroids') {
+        nextPolaroidCats[item] = uploadPolasCategory || DEFAULT_POLAS_CATEGORY;
+      } else {
+        delete nextPolaroidCats[item];
+      }
       return {
         ...prev,
         [from]: prev[from].filter((_, i) => i !== idx),
         [to]: [...prev[to], item],
+        polaroidCategories: nextPolaroidCats,
       };
     });
+  };
+
+  const updatePolaroidCategory = (url: string, category: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      polaroidCategories: {
+        ...(prev.polaroidCategories ?? {}),
+        [url]: category || DEFAULT_POLAS_CATEGORY,
+      },
+    }));
+  };
+
+  const handleCreatePolasCategory = () => {
+    const res = addPolasCategory(newPolasCatName);
+    if (!res.name) return;
+    setPolasFilter(res.name);
+    setUploadPolasCategory(res.name);
+    setNewPolasCatName('');
+    setAddingPolasCat(false);
+    onToast(
+      res.added
+        ? `Sottocategoria "${res.name}" creata`
+        : `Sottocategoria "${res.name}" già presente`,
+    );
+  };
+
+  const handleDeleteCustomPolasCategory = (cat: string) => {
+    removePolasCategory(cat);
+    setDraft((prev) => {
+      const nextCats = { ...(prev.polaroidCategories ?? {}) };
+      let changed = false;
+      for (const [k, v] of Object.entries(nextCats)) {
+        if (v.toLowerCase() === cat.toLowerCase()) {
+          nextCats[k] = DEFAULT_POLAS_CATEGORY;
+          changed = true;
+        }
+      }
+      return changed ? { ...prev, polaroidCategories: nextCats } : prev;
+    });
+    if (polasFilter.toLowerCase() === cat.toLowerCase()) setPolasFilter('ALL');
+    if (uploadPolasCategory.toLowerCase() === cat.toLowerCase()) {
+      setUploadPolasCategory(DEFAULT_POLAS_CATEGORY);
+    }
+    onToast(`Sottocategoria "${cat}" rimossa`);
   };
 
   const reorderMedia = (section: 'photos' | 'polaroids', fromIdx: number, toIdx: number) => {
@@ -376,6 +870,7 @@ export default function ModelFullEditorModal({
 
   // Document helpers
   const updateDocument = (type: ModelDocumentType, patch: Partial<ModelDocumentRecord>) => {
+    touchedDocTypesRef.current.add(type);
     setDraft((prev) => ({
       ...prev,
       documentsList: (prev.documentsList ?? []).map((doc) =>
@@ -455,7 +950,22 @@ export default function ModelFullEditorModal({
   ];
 
   const renderMediaGrid = (section: 'photos' | 'polaroids', title: string, subtitle: string) => {
-    const items = draft[section];
+    const allItems = draft[section];
+    const isPolas = section === 'polaroids';
+    const polasCounts = isPolas
+      ? allItems.reduce<Record<string, number>>((acc, url) => {
+          const cat = getPolaroidCategory(draft, url);
+          acc[cat] = (acc[cat] ?? 0) + 1;
+          return acc;
+        }, {})
+      : {};
+    const indexedItems = allItems
+      .map((url, originalIndex) => ({ url, originalIndex }))
+      .filter(({ url }) =>
+        !isPolas || polasFilter === 'ALL'
+          ? true
+          : getPolaroidCategory(draft, url).toLowerCase() === polasFilter.toLowerCase(),
+      );
     const urlVal = section === 'photos' ? photoUrlInput : digitalUrlInput;
     const setUrlVal = section === 'photos' ? setPhotoUrlInput : setDigitalUrlInput;
     const otherLabel = section === 'photos' ? 'Digitals' : 'Portfolio';
@@ -465,25 +975,142 @@ export default function ModelFullEditorModal({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h4 className="text-[13px] font-semibold text-[#111111]">
-              {title} <span className="text-[#8A8A8A] font-normal">({items.length})</span>
+              {title} <span className="text-[#8A8A8A] font-normal">({allItems.length})</span>
             </h4>
             <p className="text-[11px] text-[#8A8A8A]">{subtitle}</p>
           </div>
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold cursor-pointer hover:bg-[#2A2A2A] transition-colors">
-            <Upload className="w-3.5 h-3.5" />
-            {uploadingSection === section ? 'Compressione…' : '+ Upload Foto / Polaroid'}
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                handleUploadImages(section, e.target.files);
-                e.currentTarget.value = '';
-              }}
-            />
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            {isPolas && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10.5px] font-medium text-[#6B6B6B]">Assegna a:</span>
+                <select
+                  value={uploadPolasCategory}
+                  onChange={(e) => setUploadPolasCategory(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-[#F8F8F7] text-[11.5px] font-medium text-[#111111] outline-none focus:border-[#111111]"
+                >
+                  {polasCategories.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold cursor-pointer hover:bg-[#2A2A2A] transition-colors">
+              <Upload className="w-3.5 h-3.5" />
+              {uploadingSection === section ? 'Compressione…' : isPolas ? '+ Upload Polaroid' : '+ Upload Foto'}
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  handleUploadImages(section, e.target.files);
+                  e.currentTarget.value = '';
+                }}
+              />
+            </label>
+          </div>
         </div>
+
+        {isPolas && (
+          <div className="space-y-2 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPolasFilter('ALL')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                  polasFilter === 'ALL'
+                    ? 'bg-[#111111] text-white border-[#111111]'
+                    : 'bg-[#F8F8F7] text-[#525252] border-[#E5E5E5] hover:border-[#111111]'
+                }`}
+              >
+                Tutte ({allItems.length})
+              </button>
+              {polasCategories.map((cat) => {
+                const active = polasFilter.toLowerCase() === cat.toLowerCase();
+                const count = polasCounts[cat] ?? 0;
+                const isCustom = !isDefaultPolasCategory(cat);
+                return (
+                  <span key={cat} className="inline-flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPolasFilter(cat);
+                        setUploadPolasCategory(cat);
+                      }}
+                      className={`px-2.5 py-1 ${isCustom ? 'rounded-l-md pr-1.5' : 'rounded-md'} text-[11px] font-medium border transition-colors ${
+                        active
+                          ? 'bg-[#111111] text-white border-[#111111]'
+                          : 'bg-white text-[#525252] border-[#E5E5E5] hover:border-[#111111]'
+                      }`}
+                    >
+                      {cat} <span className={active ? 'text-white/70' : 'text-[#9A9A9A]'}>({count})</span>
+                    </button>
+                    {isCustom && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomPolasCategory(cat)}
+                        title={`Rimuovi sottocategoria ${cat}`}
+                        className={`px-1.5 py-1 rounded-r-md border border-l-0 text-[11px] transition-colors ${
+                          active
+                            ? 'bg-[#111111] text-white/80 border-[#111111] hover:text-white'
+                            : 'bg-white text-[#9A9A9A] border-[#E5E5E5] hover:text-red-600 hover:bg-red-50'
+                        }`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+              {addingPolasCat ? (
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    value={newPolasCatName}
+                    onChange={(e) => setNewPolasCatName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCreatePolasCategory();
+                      } else if (e.key === 'Escape') {
+                        setAddingPolasCat(false);
+                        setNewPolasCatName('');
+                      }
+                    }}
+                    placeholder="Es. Polas Capelli"
+                    autoFocus
+                    className="px-2.5 py-1 rounded-md border border-[#111111] bg-white text-[11px] outline-none w-36"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCreatePolasCategory}
+                    className="px-2 py-1 rounded-md bg-[#111111] text-white text-[11px] font-semibold"
+                  >
+                    Salva
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingPolasCat(false);
+                      setNewPolasCatName('');
+                    }}
+                    className="p-1 rounded-md text-[#8A8A8A] hover:text-[#111111]"
+                    aria-label="Annulla"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAddingPolasCat(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-dashed border-[#C7C7C3] text-[11px] font-medium text-[#525252] hover:border-[#111111] hover:text-[#111111] transition-colors"
+                >
+                  <Plus className="w-3 h-3" /> Nuova Sottocategoria Polas
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="flex gap-2">
           <div className="relative flex-1">
@@ -497,7 +1124,11 @@ export default function ModelFullEditorModal({
                   addMediaUrl(section, urlVal);
                 }
               }}
-              placeholder="Incolla URL immagine (https://...) e premi Invio"
+              placeholder={
+                isPolas
+                  ? `Incolla URL polaroid (assegnata a ${uploadPolasCategory}) e premi Invio`
+                  : 'Incolla URL immagine (https://...) e premi Invio'
+              }
               className={`${inputCls} pl-8`}
             />
           </div>
@@ -511,101 +1142,46 @@ export default function ModelFullEditorModal({
           </button>
         </div>
 
-        {items.length === 0 ? (
+        {indexedItems.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[#D4D4D4] bg-[#FAFAF9] py-8 text-center text-[12px] text-[#8A8A8A]">
-            Nessuna immagine presente in {title}. Carica file o incolla un URL sopra.
+            {isPolas && polasFilter !== 'ALL'
+              ? `Nessuna foto in "${polasFilter}". Carica una foto sopra o sposta uno scatto esistente in questa sottocategoria.`
+              : `Nessuna immagine presente in ${title}. Carica file o incolla un URL sopra.`}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-            {items.map((url, idx) => {
-              const isCover = draft.cover === url;
-              return (
-                <div
-                  key={`${section}-${idx}-${url.slice(0, 24)}`}
-                  draggable
-                  onDragStart={() => setDragState({ section, index: idx })}
-                  onDragOver={(e) => {
-                    if (dragState?.section === section) e.preventDefault();
-                  }}
-                  onDrop={() => {
-                    if (dragState && dragState.section === section) {
-                      reorderMedia(section, dragState.index, idx);
-                    }
-                    setDragState(null);
-                  }}
-                  onDragEnd={() => setDragState(null)}
-                  className={`group relative rounded-xl overflow-hidden border bg-[#F8F8F7] transition-all ${
-                    isCover ? 'border-[#111111] ring-2 ring-[#111111]/15' : 'border-[#E5E5E5]'
-                  }`}
-                >
-                  <div className="aspect-[3/4] relative overflow-hidden">
-                    <img src={url} alt={`${title} ${idx + 1}`} className="w-full h-full object-cover" />
-                    <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
-                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/65 text-white text-[9.5px] font-semibold cursor-grab">
-                        <GripVertical className="w-2.5 h-2.5" /> #{idx + 1}
-                      </span>
-                      {isCover && (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold">
-                          <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" /> Cover
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="p-1.5 bg-white border-t border-[#F0F0EF] flex flex-wrap items-center justify-between gap-1">
-                    <div className="flex items-center gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() => patchDraft({ cover: url })}
-                        title="Imposta come Immagine di Copertina"
-                        className={`p-1.5 rounded-md transition-colors ${
-                          isCover
-                            ? 'bg-amber-50 text-amber-600'
-                            : 'text-[#8A8A8A] hover:bg-[#F8F8F7] hover:text-[#111111]'
-                        }`}
-                      >
-                        <Star className={`w-3.5 h-3.5 ${isCover ? 'fill-amber-400' : ''}`} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => moveMediaBetweenSections(section, idx)}
-                        title={`Sposta in ${otherLabel}`}
-                        className="flex items-center gap-0.5 px-1.5 py-1 rounded-md text-[9.5px] font-semibold text-[#525252] hover:bg-[#F8F8F7] hover:text-[#111111]"
-                      >
-                        <ArrowLeftRight className="w-3 h-3" /> {otherLabel}
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-0.5">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => reorderMedia(section, idx, idx - 1)}
-                        title="Sposta prima"
-                        className="p-1 rounded text-[#8A8A8A] hover:bg-[#F8F8F7] hover:text-[#111111] disabled:opacity-25"
-                      >
-                        <ArrowUp className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === items.length - 1}
-                        onClick={() => reorderMedia(section, idx, idx + 1)}
-                        title="Sposta dopo"
-                        className="p-1 rounded text-[#8A8A8A] hover:bg-[#F8F8F7] hover:text-[#111111] disabled:opacity-25"
-                      >
-                        <ArrowDown className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeMedia(section, idx)}
-                        title="Elimina foto"
-                        className="p-1 rounded text-[#8A8A8A] hover:bg-red-50 hover:text-red-600"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 grid-flow-dense items-start gap-3">
+            {indexedItems.map(({ url, originalIndex }) => (
+              <MediaManagerTile
+                key={`${section}-${originalIndex}-${url.slice(0, 24)}`}
+                url={url}
+                section={section}
+                title={title}
+                otherLabel={otherLabel}
+                idx={originalIndex}
+                total={allItems.length}
+                isCover={draft.cover === url}
+                isDragTarget={dragState?.section === section}
+                onDragStart={() => setDragState({ section, index: originalIndex })}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => {
+                  if (dragState && dragState.section === section) {
+                    reorderMedia(section, dragState.index, originalIndex);
+                  }
+                  setDragState(null);
+                }}
+                onDragEnd={() => setDragState(null)}
+                onSetCover={() => patchDraft({ cover: url })}
+                onMoveSection={() => moveMediaBetweenSections(section, originalIndex)}
+                onMoveUp={() => reorderMedia(section, originalIndex, originalIndex - 1)}
+                onMoveDown={() => reorderMedia(section, originalIndex, originalIndex + 1)}
+                onRemove={() => removeMedia(section, originalIndex)}
+                polasCategory={isPolas ? getPolaroidCategory(draft, url) : undefined}
+                polasCategories={isPolas ? polasCategories : undefined}
+                onChangePolasCategory={
+                  isPolas ? (nextCat) => updatePolaroidCategory(url, nextCat) : undefined
+                }
+              />
+            ))}
           </div>
         )}
       </div>
@@ -620,15 +1196,23 @@ export default function ModelFullEditorModal({
         <div className="bg-white border-b border-[#E5E5E5] px-4 sm:px-6 pt-3.5 pb-0 shrink-0">
           <div className="flex items-center justify-between gap-3 pb-3">
             <div className="flex items-center gap-3 min-w-0">
-              <img
-                src={draft.cover || model.cover}
-                alt={draft.name}
-                className="w-10 h-12 rounded-lg object-cover border border-[#E5E5E5] shrink-0"
-              />
+              {draft.cover || (!isCreate && effectiveModel.cover) ? (
+                <AdaptiveCoverImg
+                  src={draft.cover || effectiveModel.cover}
+                  alt={draft.name || 'Modella'}
+                  className="w-10 h-12 rounded-lg border border-[#E5E5E5] shrink-0"
+                />
+              ) : (
+                <div className="w-10 h-12 rounded-lg bg-[#F0F0EF] border border-[#E5E5E5] flex items-center justify-center shrink-0">
+                  <User className="w-5 h-5 text-[#A3A3A3]" />
+                </div>
+              )}
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-[16px] sm:text-[18px] font-semibold text-[#111111] tracking-tight truncate">
-                    Edit Full Profile — {`${draft.firstName ?? ''} ${draft.lastName ?? ''}`.trim() || draft.name}
+                    {isCreate
+                      ? `${`Nuova Modella`}${`${draft.firstName ?? ''} ${draft.lastName ?? ''}`.trim() ? ` — ${`${draft.firstName ?? ''} ${draft.lastName ?? ''}`.trim()}` : ''}`
+                      : `Edit Full Profile — ${`${draft.firstName ?? ''} ${draft.lastName ?? ''}`.trim() || draft.name}`}
                   </h2>
                   {isDirty && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
@@ -637,7 +1221,11 @@ export default function ModelFullEditorModal({
                   )}
                 </div>
                 <p className="text-[11.5px] text-[#8A8A8A] truncate">
-                  {draft.division} · {draft.city || 'Città non indicata'} · Booker: {draft.booker} · Comm. {commissionPct}%
+                  {formatBoardDepartmentBadge(draft)}
+                  {' · '}
+                  {draft.city || 'Città non indicata'}
+                  {draft.booker ? ` · Booker: ${draft.booker}` : ''}
+                  {commissionPct !== null ? ` · Comm. ${commissionPct}%` : ''}
                 </p>
               </div>
             </div>
@@ -645,10 +1233,10 @@ export default function ModelFullEditorModal({
               <button
                 type="button"
                 onClick={handleSave}
-                disabled={!isDirty}
+                disabled={!isCreate && !isDirty}
                 className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-35 transition-colors"
               >
-                <Check className="w-3.5 h-3.5" /> Salva Modifiche
+                <Check className="w-3.5 h-3.5" /> {isCreate ? 'Crea & Salva Modella' : 'Salva Modifiche'}
               </button>
               <button
                 type="button"
@@ -704,12 +1292,12 @@ export default function ModelFullEditorModal({
               <button
                 type="button"
                 onClick={() => {
-                  handleSave();
-                  onClose();
+                  const ok = handleSave();
+                  if (ok && !isCreate) onClose();
                 }}
                 className="px-3 py-1 rounded-lg bg-[#111111] text-white font-semibold"
               >
-                Salva ed esci
+                {isCreate ? 'Crea & Salva Modella' : 'Salva ed esci'}
               </button>
               <button
                 type="button"
@@ -755,13 +1343,21 @@ export default function ModelFullEditorModal({
                     </button>
                   </div>
 
+                  {nameError && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-medium text-red-700 flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{nameError}</span>
+                    </div>
+                  )}
+
                   <div className="grid sm:grid-cols-3 gap-3">
                     <div>
                       <label className={labelCls}>Nome *</label>
                       <input
                         value={draft.firstName ?? ''}
                         onChange={(e) => patchDraft({ firstName: e.target.value })}
-                        className={inputCls}
+                        placeholder="Es. Sofia"
+                        className={`${inputCls} ${nameError ? 'border-red-400 focus:border-red-600' : ''}`}
                       />
                     </div>
                     <div>
@@ -769,7 +1365,8 @@ export default function ModelFullEditorModal({
                       <input
                         value={draft.lastName ?? ''}
                         onChange={(e) => patchDraft({ lastName: e.target.value })}
-                        className={inputCls}
+                        placeholder="Es. Conti"
+                        className={`${inputCls} ${nameError ? 'border-red-400 focus:border-red-600' : ''}`}
                       />
                     </div>
                     <div>
@@ -813,54 +1410,105 @@ export default function ModelFullEditorModal({
                     </div>
                   </div>
 
-                  <div className="grid sm:grid-cols-4 gap-3 pt-1">
-                    <div>
-                      <label className={labelCls}>Division / Board</label>
-                      <select
-                        value={draft.division}
-                        onChange={(e) => patchDraft({ division: e.target.value as Division })}
-                        className={inputCls}
-                      >
-                        {DIVISIONS.map((d) => (
-                          <option key={d} value={d}>{d}</option>
-                        ))}
-                      </select>
+                  <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-3.5 space-y-3 mt-1">
+                    <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+                      Agency &amp; Placement
+                    </p>
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className={labelCls}>1. Board *</label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {BOARDS.map((b: Board) => {
+                            const active = draft.division === b;
+                            return (
+                              <button
+                                key={b}
+                                type="button"
+                                onClick={() => patchDraft({ division: b })}
+                                className={`px-3 py-2 rounded-lg text-[12.5px] font-semibold border transition-colors ${
+                                  active
+                                    ? 'bg-[#111111] text-white border-[#111111]'
+                                    : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111] hover:text-[#111111]'
+                                }`}
+                              >
+                                {b}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div>
+                        <label className={labelCls}>2. Department (selezione singola o multipla)</label>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {ROSTER_DEPARTMENTS.map((dept: RosterDepartment) => {
+                            const currentDepts = draft.departments ?? [];
+                            const active = currentDepts.includes(dept);
+                            return (
+                              <button
+                                key={dept}
+                                type="button"
+                                onClick={() => {
+                                  const next = active
+                                    ? currentDepts.filter((x) => x !== dept)
+                                    : ROSTER_DEPARTMENTS.filter((x) => x === dept || currentDepts.includes(x));
+                                  patchDraft({ departments: next });
+                                  setDepartmentId(next[0] ? rosterDepartmentNameToId(next[0]) : '');
+                                }}
+                                className={`px-2 py-2 rounded-lg text-[12px] font-semibold border transition-colors whitespace-nowrap ${
+                                  active
+                                    ? 'bg-[#111111] text-white border-[#111111]'
+                                    : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111] hover:text-[#111111]'
+                                }`}
+                              >
+                                {dept}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <label className={labelCls}>Stato Roster</label>
-                      <select
-                        value={draft.status}
-                        onChange={(e) => patchDraft({ status: e.target.value as Status })}
-                        className={inputCls}
-                      >
-                        {STATUSES.map((s) => (
-                          <option key={s} value={s}>{STATUS_LABELS[s]}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className={labelCls}>Dipartimento Governance</label>
-                      <select
-                        value={departmentId}
-                        onChange={(e) => setDepartmentId(e.target.value)}
-                        className={inputCls}
-                      >
-                        {departments.map((d) => (
-                          <option key={d.id} value={d.id}>{d.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className={labelCls}>Booker Assegnato</label>
-                      <select
-                        value={draft.booker}
-                        onChange={(e) => patchDraft({ booker: e.target.value })}
-                        className={inputCls}
-                      >
-                        {Array.from(new Set([...bookerNames, draft.booker])).map((b) => (
-                          <option key={b} value={b}>{b}</option>
-                        ))}
-                      </select>
+                    <div className="grid sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className={labelCls}>Stato Roster</label>
+                        <select
+                          value={draft.status}
+                          onChange={(e) => patchDraft({ status: e.target.value as Status })}
+                          className={inputCls}
+                        >
+                          {STATUSES.map((s) => (
+                            <option key={s} value={s}>{STATUS_LABELS[s]}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className={labelCls}>Booker Assegnato</label>
+                        <select
+                          value={draft.booker}
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            const matched = bookers?.find(
+                              (u) => u.name.trim().toLowerCase() === nextName.trim().toLowerCase(),
+                            );
+                            patchDraft({
+                              booker: nextName,
+                              bookerName: nextName,
+                              bookerId: nextName ? (matched?.id ?? '') : '',
+                            });
+                          }}
+                          className={inputCls}
+                        >
+                          <option value="">Nessuno assegnato</option>
+                          {Array.from(
+                            new Set([
+                              ...(bookers ? bookers.map((u) => u.name) : []),
+                              ...bookerNames,
+                              ...(draft.booker ? [draft.booker] : []),
+                            ]),
+                          ).map((b) => (
+                            <option key={b} value={b}>{b}</option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   </div>
 
@@ -870,6 +1518,7 @@ export default function ModelFullEditorModal({
                       <input
                         value={draft.statusNote ?? ''}
                         onChange={(e) => patchDraft({ statusNote: e.target.value })}
+                        placeholder="Opzionale…"
                         className={inputCls}
                       />
                     </div>
@@ -878,9 +1527,14 @@ export default function ModelFullEditorModal({
                       <input
                         type="number"
                         min={0}
-                        max={60}
-                        value={commissionPct}
-                        onChange={(e) => setCommissionPct(Number(e.target.value))}
+                        max={100}
+                        step={0.5}
+                        value={commissionPct ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setCommissionPct(raw === '' ? null : Number(raw));
+                        }}
+                        placeholder="Nessuna fee preimpostata"
                         className={inputCls}
                       />
                     </div>
@@ -931,26 +1585,8 @@ export default function ModelFullEditorModal({
                       />
                     </div>
                   </div>
-                  <div className="grid sm:grid-cols-4 gap-3">
+                  <div className="grid sm:grid-cols-2 gap-3">
                     <div>
-                      <label className={labelCls}>Instagram Handle</label>
-                      <input
-                        value={draft.instagram ?? ''}
-                        onChange={(e) => patchDraft({ instagram: e.target.value.replace(/^@/, '') })}
-                        placeholder="username"
-                        className={inputCls}
-                      />
-                    </div>
-                    <div>
-                      <label className={labelCls}>TikTok Handle</label>
-                      <input
-                        value={draft.tiktok ?? ''}
-                        onChange={(e) => patchDraft({ tiktok: e.target.value.replace(/^@/, '') })}
-                        placeholder="username"
-                        className={inputCls}
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
                       <label className={labelCls}>Città Attuale</label>
                       <input
                         value={draft.city ?? ''}
@@ -959,15 +1595,15 @@ export default function ModelFullEditorModal({
                         className={inputCls}
                       />
                     </div>
-                  </div>
-                  <div>
-                    <label className={labelCls}>Indirizzo di Residenza Completo</label>
-                    <input
-                      value={draft.address ?? ''}
-                      onChange={(e) => patchDraft({ address: e.target.value })}
-                      placeholder="Via ..., CAP, Città, Paese"
-                      className={inputCls}
-                    />
+                    <div>
+                      <label className={labelCls}>Indirizzo di Residenza Completo</label>
+                      <input
+                        value={draft.address ?? ''}
+                        onChange={(e) => patchDraft({ address: e.target.value })}
+                        placeholder="Via ..., CAP, Città, Paese"
+                        className={inputCls}
+                      />
+                    </div>
                   </div>
                   <div>
                     <label className={labelCls}>Note Interne Booker</label>
@@ -976,6 +1612,96 @@ export default function ModelFullEditorModal({
                       onChange={(e) => patchDraft({ notes: e.target.value })}
                       rows={2}
                       placeholder="Preferenze casting, disponibilità, logistica..."
+                      className={`${inputCls} resize-none`}
+                    />
+                  </div>
+                </section>
+
+                <section className="rounded-xl border border-[#E5E5E5] bg-white p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F0F0EF] pb-2.5">
+                    <h3 className="text-[12.5px] font-semibold uppercase tracking-wider text-[#111111] flex items-center gap-1.5">
+                      <Globe2 className="w-3.5 h-3.5" /> Social Media &amp; Digital Presence
+                    </h3>
+                    <SocialLinksBar model={draft} variant="icons" />
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-[1fr_104px] gap-2">
+                      <div>
+                        <label className={labelCls}>Instagram Handle (@)</label>
+                        <input
+                          value={draft.instagram ?? ''}
+                          onChange={(e) => patchDraft({ instagram: e.target.value.replace(/^@/, '') })}
+                          placeholder="username"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Follower IG</label>
+                        <input
+                          value={draft.instagramFollowers ?? ''}
+                          onChange={(e) => patchDraft({ instagramFollowers: e.target.value })}
+                          placeholder="45K"
+                          className={inputCls}
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-[1fr_104px] gap-2">
+                      <div>
+                        <label className={labelCls}>TikTok Handle (@)</label>
+                        <input
+                          value={draft.tiktok ?? ''}
+                          onChange={(e) => patchDraft({ tiktok: e.target.value.replace(/^@/, '') })}
+                          placeholder="username"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Follower TT</label>
+                        <input
+                          value={draft.tiktokFollowers ?? ''}
+                          onChange={(e) => patchDraft({ tiktokFollowers: e.target.value })}
+                          placeholder="18K"
+                          className={inputCls}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className={labelCls}>YouTube URL (opzionale)</label>
+                      <input
+                        value={draft.youtubeUrl ?? ''}
+                        onChange={(e) => patchDraft({ youtubeUrl: e.target.value })}
+                        placeholder="https://youtube.com/@..."
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Portfolio Website (opzionale)</label>
+                      <input
+                        value={draft.websiteUrl ?? ''}
+                        onChange={(e) => patchDraft({ websiteUrl: e.target.value })}
+                        placeholder="https://..."
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Models.com URL (opzionale)</label>
+                      <input
+                        value={draft.modelsComUrl ?? ''}
+                        onChange={(e) => patchDraft({ modelsComUrl: e.target.value })}
+                        placeholder="https://models.com/models/..."
+                        className={inputCls}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Engagement / Note Social</label>
+                    <textarea
+                      value={draft.socialNotes ?? ''}
+                      onChange={(e) => patchDraft({ socialNotes: e.target.value })}
+                      rows={2}
+                      placeholder="Es. ER 4.2%, collaborazioni beauty & fashion, mercato Italia/Francia…"
                       className={`${inputCls} resize-none`}
                     />
                   </div>
@@ -1019,8 +1745,12 @@ export default function ModelFullEditorModal({
                         type="number"
                         min={0}
                         max={50}
-                        value={draft.taxBank?.withholdingPct ?? 0}
-                        onChange={(e) => patchTaxBank({ withholdingPct: Number(e.target.value) })}
+                        value={draft.taxBank?.withholdingPct ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          patchTaxBank({ withholdingPct: raw === '' ? undefined : Number(raw) });
+                        }}
+                        placeholder="Es. 20"
                         className={inputCls}
                       />
                     </div>
@@ -1094,8 +1824,9 @@ export default function ModelFullEditorModal({
                       <label className={labelCls}>Altezza (cm)</label>
                       <input
                         type="number"
-                        value={draft.heightCm}
-                        onChange={(e) => patchDraft({ heightCm: Number(e.target.value) })}
+                        value={draft.heightCm || ''}
+                        onChange={(e) => patchDraft({ heightCm: e.target.value === '' ? 0 : Number(e.target.value) })}
+                        placeholder="Es. 178"
                         className={inputCls}
                       />
                     </div>
@@ -1103,8 +1834,9 @@ export default function ModelFullEditorModal({
                       <label className={labelCls}>Busto (cm)</label>
                       <input
                         type="number"
-                        value={draft.bust}
-                        onChange={(e) => patchDraft({ bust: Number(e.target.value) })}
+                        value={draft.bust || ''}
+                        onChange={(e) => patchDraft({ bust: e.target.value === '' ? 0 : Number(e.target.value) })}
+                        placeholder="Es. 82"
                         className={inputCls}
                       />
                     </div>
@@ -1112,8 +1844,9 @@ export default function ModelFullEditorModal({
                       <label className={labelCls}>Vita (cm)</label>
                       <input
                         type="number"
-                        value={draft.waist}
-                        onChange={(e) => patchDraft({ waist: Number(e.target.value) })}
+                        value={draft.waist || ''}
+                        onChange={(e) => patchDraft({ waist: e.target.value === '' ? 0 : Number(e.target.value) })}
+                        placeholder="Es. 60"
                         className={inputCls}
                       />
                     </div>
@@ -1121,8 +1854,9 @@ export default function ModelFullEditorModal({
                       <label className={labelCls}>Fianchi (cm)</label>
                       <input
                         type="number"
-                        value={draft.hips}
-                        onChange={(e) => patchDraft({ hips: Number(e.target.value) })}
+                        value={draft.hips || ''}
+                        onChange={(e) => patchDraft({ hips: e.target.value === '' ? 0 : Number(e.target.value) })}
+                        placeholder="Es. 90"
                         className={inputCls}
                       />
                     </div>
@@ -1131,6 +1865,7 @@ export default function ModelFullEditorModal({
                       <input
                         value={draft.sizes.it}
                         onChange={(e) => patchDraft({ sizes: { ...draft.sizes, it: e.target.value } })}
+                        placeholder="Es. 40"
                         className={inputCls}
                       />
                     </div>
@@ -1139,6 +1874,7 @@ export default function ModelFullEditorModal({
                       <input
                         value={draft.sizes.us}
                         onChange={(e) => patchDraft({ sizes: { ...draft.sizes, us: e.target.value } })}
+                        placeholder="Es. 4"
                         className={inputCls}
                       />
                     </div>
@@ -1147,6 +1883,7 @@ export default function ModelFullEditorModal({
                       <input
                         value={draft.sizes.uk}
                         onChange={(e) => patchDraft({ sizes: { ...draft.sizes, uk: e.target.value } })}
+                        placeholder="Es. 8"
                         className={inputCls}
                       />
                     </div>
@@ -1157,7 +1894,8 @@ export default function ModelFullEditorModal({
                         onChange={(e) => patchDraft({ cup: e.target.value })}
                         className={inputCls}
                       >
-                        {Array.from(new Set([...CUPS, draft.cup])).map((c) => (
+                        <option value="">Non specificata</option>
+                        {Array.from(new Set([...CUPS, ...(draft.cup ? [draft.cup] : [])])).map((c) => (
                           <option key={c} value={c}>{c}</option>
                         ))}
                       </select>
@@ -1167,6 +1905,7 @@ export default function ModelFullEditorModal({
                       <input
                         value={draft.shoe}
                         onChange={(e) => patchDraft({ shoe: e.target.value })}
+                        placeholder="Es. 39"
                         className={inputCls}
                       />
                     </div>
@@ -1174,8 +1913,9 @@ export default function ModelFullEditorModal({
                       <label className={labelCls}>Peso (kg)</label>
                       <input
                         type="number"
-                        value={draft.weightKg}
-                        onChange={(e) => patchDraft({ weightKg: Number(e.target.value) })}
+                        value={draft.weightKg || ''}
+                        onChange={(e) => patchDraft({ weightKg: e.target.value === '' ? 0 : Number(e.target.value) })}
+                        placeholder="Es. 55"
                         className={inputCls}
                       />
                     </div>
@@ -1194,19 +1934,21 @@ export default function ModelFullEditorModal({
                         onChange={(e) => patchDraft({ hair: e.target.value })}
                         className={inputCls}
                       >
-                        {Array.from(new Set([...HAIR_COLORS, draft.hair])).map((c) => (
+                        <option value="">Non specificato</option>
+                        {HAIR_COLORS.map((c) => (
                           <option key={c} value={c}>{c}</option>
                         ))}
                       </select>
                     </div>
                     <div>
-                      <label className={labelCls}>Lunghezza Capelli</label>
+                      <label className={labelCls}>Hairstyle</label>
                       <select
-                        value={draft.hairLength}
-                        onChange={(e) => patchDraft({ hairLength: e.target.value as Model['hairLength'] })}
+                        value={draft.hairstyle}
+                        onChange={(e) => patchDraft({ hairstyle: e.target.value as Hairstyle })}
                         className={inputCls}
                       >
-                        {HAIR_LENGTHS.map((l) => (
+                        <option value="">Non specificato</option>
+                        {HAIRSTYLES.map((l) => (
                           <option key={l} value={l}>{l}</option>
                         ))}
                       </select>
@@ -1218,7 +1960,8 @@ export default function ModelFullEditorModal({
                         onChange={(e) => patchDraft({ eyes: e.target.value })}
                         className={inputCls}
                       >
-                        {Array.from(new Set([...EYE_COLORS, draft.eyes])).map((c) => (
+                        <option value="">Non specificato</option>
+                        {EYE_COLORS.map((c) => (
                           <option key={c} value={c}>{c}</option>
                         ))}
                       </select>
@@ -1656,9 +2399,14 @@ export default function ModelFullEditorModal({
                       <input
                         type="number"
                         min={0}
-                        max={50}
-                        value={draft.motherAgencyDetails?.commissionPct ?? 10}
-                        onChange={(e) => patchMotherAgency({ commissionPct: Number(e.target.value) })}
+                        max={100}
+                        step={0.5}
+                        value={draft.motherAgencyDetails?.commissionPct ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          patchMotherAgency({ commissionPct: raw === '' ? undefined : Number(raw) });
+                        }}
+                        placeholder="Es. 10"
                         className={inputCls}
                       />
                     </div>
@@ -1760,7 +2508,8 @@ export default function ModelFullEditorModal({
                               <input
                                 type="number"
                                 min={0}
-                                max={50}
+                                max={100}
+                                step={0.5}
                                 value={rep.commissionSplitPct}
                                 onChange={(e) =>
                                   updateRepresentation(rep.id, { commissionSplitPct: Number(e.target.value) })
@@ -1790,7 +2539,7 @@ export default function ModelFullEditorModal({
                 <div className="rounded-xl border border-[#E5E5E5] bg-white px-4 py-3 text-[12px] text-[#525252] flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-[#111111] shrink-0" />
                   <span>
-                    Le scadenze di <strong>Passaporto</strong> e <strong>Permesso di Soggiorno / Visto</strong> si sincronizzano automaticamente con gli alert di compliance del roster.
+                    Stato e scadenza di tutti i documenti (<strong>Passaporto</strong>, <strong>Carta d’Identità</strong>, <strong>Visto</strong>, <strong>Certificato Medico</strong> e <strong>Contratto Agenzia</strong>) si sincronizzano in tempo reale con Dashboard, Scheda Modella e AI Compliance Sentinel.
                   </span>
                 </div>
 
@@ -1863,8 +2612,9 @@ export default function ModelFullEditorModal({
                             value={doc.expiryDate}
                             onChange={(e) => {
                               const expiry = e.target.value;
+                              const days = expiry ? daysUntilDate(expiry) : null;
                               const autoStatus: ModelDocumentStatus = expiry
-                                ? new Date(expiry).getTime() < Date.now()
+                                ? days !== null && days < 0
                                   ? 'Scaduto'
                                   : 'Valido'
                                 : 'Mancante';
@@ -1950,18 +2700,18 @@ export default function ModelFullEditorModal({
           </div>
         </div>
 
-        {/* Floating Persistent Unsaved-Changes Save Bar */}
-        {isDirty && (
+        {/* Floating Persistent Save Bar */}
+        {(isDirty || isCreate) && (
           <div className="absolute bottom-3 left-3 right-3 sm:left-6 sm:right-6 z-20 flex justify-center pointer-events-none pb-[env(safe-area-inset-bottom)]">
             <div className="pointer-events-auto w-full max-w-2xl rounded-2xl bg-[#111111] text-white px-4 py-3 shadow-2xl border border-white/10 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-[12.5px] font-medium">
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
-                <span>Hai modifiche non salvate</span>
+                <span className={`w-2 h-2 rounded-full shrink-0 ${isDirty ? 'bg-amber-400 animate-pulse' : 'bg-white/40'}`} />
+                <span>{isCreate ? 'Compila le sezioni desiderate (Nome/Cognome obbligatorio)' : 'Hai modifiche non salvate'}</span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleRevert}
+                  onClick={isCreate ? onClose : handleRevert}
                   className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[12px] font-semibold transition-colors"
                 >
                   Annulla
@@ -1971,7 +2721,7 @@ export default function ModelFullEditorModal({
                   onClick={handleSave}
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-white text-[#111111] hover:bg-[#F0F0EF] text-[12px] font-semibold transition-colors"
                 >
-                  <Check className="w-3.5 h-3.5" /> Salva Modifiche
+                  <Check className="w-3.5 h-3.5" /> {isCreate ? 'Crea & Salva Modella' : 'Salva Modifiche'}
                 </button>
               </div>
             </div>
@@ -1981,3 +2731,5 @@ export default function ModelFullEditorModal({
     </div>
   );
 }
+
+export default ModelProfileEditor;

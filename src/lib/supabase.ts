@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { SEED_AGENCY_SETTINGS, SEED_MODELS } from './seedData';
+import { isSeedDisabled } from './seedControl';
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
@@ -24,6 +25,9 @@ function readTable(table: string): Row[] {
     }
   } catch {
     // Fallback to default seed data if storage is unavailable
+  }
+  if (isSeedDisabled() && table !== 'agency_settings') {
+    return [];
   }
   return (DEFAULT_TABLES[table] ?? []).map((r) => ({ ...r }));
 }

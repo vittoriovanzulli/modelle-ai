@@ -1,3 +1,5 @@
+import type { Board, RosterDepartment } from './types';
+
 export type ManagementTab = 'roster' | 'website' | 'config' | 'rbac';
 export type ConfigSection = 'tags' | 'categories' | 'charts' | 'features';
 
@@ -69,6 +71,7 @@ export interface AgencyUser {
 export interface ModelGovernanceRecord {
   modelId: string;
   departmentId: string;
+  departmentIds?: string[];
   commissionPct: number;
   bookerIds: string[];
   scouterName: string;
@@ -84,6 +87,8 @@ export interface WebsiteDivision {
   id: string;
   name: string;
   slug: string;
+  board?: Board;
+  department?: RosterDepartment;
   published: boolean;
   modelIds: string[];
   coverBook: 'portfolio' | 'digitals';
@@ -94,6 +99,7 @@ export interface ChecklistItemDef {
   id: string;
   label: string;
   required: boolean;
+  urgent?: boolean;
 }
 
 export type FeatureSetField =
@@ -104,6 +110,7 @@ export type FeatureSetField =
   | 'shoe'
   | 'eyes'
   | 'hair'
+  | 'hairstyle'
   | 'ethnicity'
   | 'weightKg'
   | 'cup'
@@ -119,6 +126,7 @@ export const FEATURE_SET_LABELS: Record<FeatureSetField, string> = {
   shoe: 'Scarpe',
   eyes: 'Occhi',
   hair: 'Capelli',
+  hairstyle: 'Hairstyle',
   ethnicity: 'Ethnicity / Etnia',
   weightKg: 'Peso (kg)',
   cup: 'Coppa',
@@ -135,6 +143,7 @@ export const ALL_FEATURE_FIELDS: FeatureSetField[] = [
   'shoe',
   'eyes',
   'hair',
+  'hairstyle',
   'ethnicity',
   'weightKg',
   'cup',
@@ -143,11 +152,77 @@ export const ALL_FEATURE_FIELDS: FeatureSetField[] = [
   'tiktok',
 ];
 
+export const DEFAULT_PROJECT_CATEGORIES: string[] = [
+  'Campaign',
+  'Editorial',
+  'E-commerce',
+  'Lookbook',
+  'Runway/Show',
+  'Showroom',
+  'Commercial/TV',
+  'Social',
+];
+
+export const DEFAULT_EXPENSE_CATEGORIES: string[] = [
+  'Travel',
+  'Taxi',
+  'Manicure',
+  'Lunch',
+  'Hotel',
+  'Others',
+];
+
+export const DEFAULT_USAGE_TYPES: string[] = [
+  'Social & Organic',
+  'Paid Digital Ads',
+  'E-commerce',
+  'Print / Magazine',
+  'Billboard / OOH',
+  'TV / Cinema',
+  'All Media / Buyout',
+];
+
+export const DEFAULT_PAYMENT_TERMS: string[] = [
+  'Rimessa Diretta / Immediate',
+  'NET 15',
+  'NET 30',
+  'NET 60',
+  '50% Anticipo + 50% Consegna',
+];
+
+export const DEFAULT_EXCLUSIVITY_SECTORS: string[] = [
+  'Cosmetica / Skincare',
+  'Eyewear',
+  'Luxury Fashion',
+  'Gioielleria',
+  'Automotive',
+  'Beverage',
+];
+
+export const DEFAULT_CLIENT_TYPES: string[] = [
+  'Brand',
+  'Casa di produzione',
+  'Casting Director',
+  'Fotografo',
+];
+
+export type ManagedConfigListKey =
+  | 'projectCategories'
+  | 'expenseCategories'
+  | 'usageTypes'
+  | 'paymentTerms'
+  | 'exclusivitySectors'
+  | 'clientTypes';
+
 export interface AgencyConfig {
   tags: string[];
   checklistItems: ChecklistItemDef[];
   projectCategories: string[];
+  expenseCategories: string[];
   usageTypes: string[];
+  paymentTerms: string[];
+  exclusivitySectors: string[];
+  clientTypes: string[];
   callsheetRoles: string[];
   featureSets: {
     models: FeatureSetField[];
@@ -164,10 +239,7 @@ export interface ManagementState {
   config: AgencyConfig;
 }
 
-export const QUICK_EXTRA_DEPARTMENTS: Omit<Department, 'id'>[] = [
-  { name: 'Talent', color: '#7C3AED', description: 'Attori, content creator e profili crossover' },
-  { name: 'Curve', color: '#BE123C', description: 'Casting inclusive, lingerie e swimwear' },
-];
+export const QUICK_EXTRA_DEPARTMENTS: Omit<Department, 'id'>[] = [];
 
 export function computeChecklistProgress(
   record: ModelGovernanceRecord | undefined,

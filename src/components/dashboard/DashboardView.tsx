@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,18 +13,23 @@ import {
   Inbox,
   MapPin,
   Package,
+  Pencil,
   Receipt,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Trash2,
   TrendingUp,
   Trophy,
   Users,
+  X,
 } from 'lucide-react';
 import type { DashboardMetrics, TodayOnSetItem } from '../../lib/dashboardAnalytics';
 import { formatMoney, type Invoice } from '../../lib/accountingTypes';
 import type { UsageRightsContract } from '../../lib/usageRightsTypes';
 import type { Model } from '../../lib/types';
+import type { TodoTask } from '../../lib/modelDetail';
+import PersistentTodoCard from '../PersistentTodoCard';
 
 export interface ExpiringRightsAlertItem {
   contract: UsageRightsContract;
@@ -39,6 +44,7 @@ interface Props {
   expiringRights?: ExpiringRightsAlertItem[];
   onProposeRenewal?: (contract: UsageRightsContract) => void;
   onDismissRightsAlert?: (contractId: string) => void;
+  onEditRightsContract?: (contract: UsageRightsContract) => void;
   onDeleteRightsContract?: (contractId: string) => void;
   onOpenCommandBar: () => void;
   onOpenClientRequests: () => void;
@@ -52,15 +58,42 @@ interface Props {
   onOpenPackages: () => void;
   onOpenAccounting: () => void;
   onOpenAiPackageBuilder: () => void;
+  agencyTodos?: TodoTask[];
+  onToggleAgencyTodo?: (todoId: string) => void;
+  onAddAgencyTodo?: (task: Omit<TodoTask, 'id'>) => void;
+  onDeleteAgencyTodo?: (todoId: string) => void;
+  onUpdateAgencyTodo?: (todoId: string, patch: Partial<Omit<TodoTask, 'id'>>) => void;
+}
+
+const DISMISSED_URGENT_KEY = 'dismissedUrgentActions';
+
+function loadDismissedUrgentActions(): string[] {
+  try {
+    const raw = localStorage.getItem(DISMISSED_URGENT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDismissedUrgentActions(ids: string[]): void {
+  try {
+    localStorage.setItem(DISMISSED_URGENT_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore quota/private mode errors
+  }
 }
 
 export default function DashboardView({
   metrics,
   userName,
   agencyName,
-  expiringRights = [],
+  expiringRights,
   onProposeRenewal,
   onDismissRightsAlert,
+  onEditRightsContract,
   onDeleteRightsContract,
   onOpenCommandBar,
   onOpenClientRequests,
@@ -74,16 +107,110 @@ export default function DashboardView({
   onOpenPackages,
   onOpenAccounting,
   onOpenAiPackageBuilder,
+  agencyTodos = [],
+  onToggleAgencyTodo,
+  onAddAgencyTodo,
+  onDeleteAgencyTodo,
+  onUpdateAgencyTodo,
 }: Props) {
   const [leaderboardTab, setLeaderboardTab] = useState<'models' | 'bookers'>('models');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [dismissedIds, setDismissedIds] = useState<string[]>(() => loadDismissedUrgentActions());
+  const [showDismissed, setShowDismissed] = useState(false);
+  const [undoToast, setUndoToast] = useState<{ id: string; label: string } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  const dismissedSet = new Set(dismissedIds);
+
+  const dismissUrgentAction = (id: string, label: string) => {
+    setDismissedIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      saveDismissedUrgentActions(next);
+      return next;
+    });
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    setUndoToast({ id, label });
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoToast(null);
+      undoTimerRef.current = null;
+    }, 5000);
+  };
+
+  const restoreUrgentAction = (id: string) => {
+    setDismissedIds((prev) => {
+      const next = prev.filter((x) => x !== id);
+      saveDismissedUrgentActions(next);
+      return next;
+    });
+    if (undoToast?.id === id) {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+      setUndoToast(null);
+    }
+  };
+
+  const restoreAllVisibleDismissed = () => {
+    const activeFeedIds = new Set(allUrgentIds);
+    setDismissedIds((prev) => {
+      const next = prev.filter((id) => !activeFeedIds.has(id));
+      saveDismissedUrgentActions(next);
+      return next;
+    });
+    setShowDismissed(false);
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoToast(null);
+  };
+
+  const activeExpiringRights = expiringRights ?? metrics.urgent.expiringRights ?? [];
+
   const firstName = userName.split(' ')[0] || userName;
-  const totalUrgent =
-    metrics.urgent.pendingRequests.length +
-    metrics.urgent.conflicts.length +
-    metrics.urgent.optionsToConfirm.length +
-    metrics.urgent.complianceAlerts.length +
-    metrics.urgent.overdueInvoices.length;
+  const allUrgentIds = [
+    ...metrics.urgent.pendingRequests.map((req) => `req:${req.id}`),
+    ...metrics.urgent.conflicts.map((cf) => `conflict:${cf.id}`),
+    ...metrics.urgent.optionsToConfirm.map((item) => `option:${item.event.id}`),
+    ...metrics.urgent.overdueInvoices.map((inv) => `invoice:${inv.id}`),
+    ...metrics.urgent.complianceAlerts.map((al) => `compliance:${al.model.id}`),
+    ...activeExpiringRights.map((r) => `rights:${r.contract.id}`),
+  ];
+
+  const hiddenCount = allUrgentIds.filter((id) => dismissedSet.has(id)).length;
+  const totalUrgent = allUrgentIds.length - hiddenCount;
+  const displayedCount = showDismissed ? allUrgentIds.length : totalUrgent;
+
+  const visibleRequests = metrics.urgent.pendingRequests.filter(
+    (req) => showDismissed || !dismissedSet.has(`req:${req.id}`),
+  );
+  const visibleConflicts = metrics.urgent.conflicts.filter(
+    (cf) => showDismissed || !dismissedSet.has(`conflict:${cf.id}`),
+  );
+  const visibleOptions = metrics.urgent.optionsToConfirm.filter(
+    (item) => showDismissed || !dismissedSet.has(`option:${item.event.id}`),
+  );
+  const visibleInvoices = metrics.urgent.overdueInvoices.filter(
+    (inv) => showDismissed || !dismissedSet.has(`invoice:${inv.id}`),
+  );
+  const visibleCompliance = metrics.urgent.complianceAlerts.filter(
+    (al) => showDismissed || !dismissedSet.has(`compliance:${al.model.id}`),
+  );
+  const visibleRights = activeExpiringRights.filter(
+    (r) => showDismissed || !dismissedSet.has(`rights:${r.contract.id}`),
+  );
 
   return (
     <main className="flex-1 overflow-y-auto px-3.5 sm:px-7 py-4 sm:py-6 pb-24 md:pb-6 bg-[#F8F8F7]">
@@ -153,9 +280,9 @@ export default function DashboardView({
         </section>
 
         {/* Usage & Exclusivity Radar */}
-        {expiringRights.length > 0 && (() => {
-          const sentCount = expiringRights.filter((item) => Boolean(item.contract.renewalProposal)).length;
-          const pendingCount = expiringRights.length - sentCount;
+        {activeExpiringRights.length > 0 && (() => {
+          const sentCount = activeExpiringRights.filter((item) => Boolean(item.contract.renewalProposal)).length;
+          const pendingCount = activeExpiringRights.length - sentCount;
           const allSent = pendingCount === 0;
           return (
             <section
@@ -203,7 +330,7 @@ export default function DashboardView({
               </div>
 
               <div className="space-y-2">
-                {expiringRights.map(({ contract, daysRemaining, modelName }) => {
+                {activeExpiringRights.map(({ contract, daysRemaining, modelName }) => {
                   const proposal = contract.renewalProposal;
                   const isConfirming = confirmDeleteId === contract.id;
                   return (
@@ -298,6 +425,16 @@ export default function DashboardView({
                                 <span className="hidden sm:inline">Nascondi</span>
                               </button>
                             )}
+                            {onEditRightsContract && (
+                              <button
+                                type="button"
+                                onClick={() => onEditRightsContract(contract)}
+                                title="Modifica contratto diritti"
+                                className="p-2 rounded-lg border border-[#E5E5E5] bg-white text-[#6B6B6B] hover:text-[#111111] hover:border-[#111111] transition-colors"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             {onDeleteRightsContract && (
                               <button
                                 type="button"
@@ -375,7 +512,7 @@ export default function DashboardView({
               onClick={onOpenAccounting}
               className="text-left text-[11.5px] text-[#6B6B6B] hover:text-[#111111] inline-flex items-center gap-1 font-medium"
             >
-              Commissioni maturate + stimate <ArrowUpRight className="w-3 h-3" />
+              Margine reale da movimenti <ArrowUpRight className="w-3 h-3" />
             </button>
           </div>
 
@@ -407,7 +544,7 @@ export default function DashboardView({
         <section className="grid gap-5 lg:grid-cols-12">
           {/* Urgent Action Feed */}
           <div className="lg:col-span-7 rounded-2xl bg-white border border-[#E5E5E5] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#EFEFED] flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-[#EFEFED] flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A]">
                   Coda Operativa Prioritaria
@@ -416,16 +553,38 @@ export default function DashboardView({
                   Urgent Action Feed ({totalUrgent})
                 </h2>
               </div>
-              <button
-                onClick={onOpenBooking}
-                className="text-[11.5px] font-semibold text-[#6B6B6B] hover:text-[#111111] inline-flex items-center gap-1"
-              >
-                Calendario <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                {hiddenCount > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowDismissed((prev) => !prev)}
+                      className="text-[11px] font-semibold text-[#6B6B6B] hover:text-[#111111] underline underline-offset-2 whitespace-nowrap"
+                    >
+                      {showDismissed
+                        ? `Nascondi archiviate (${hiddenCount})`
+                        : `Mostra nascoste (${hiddenCount})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={restoreAllVisibleDismissed}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#111111] hover:text-[#525252] whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" /> Ripristina avvisi
+                    </button>
+                  </>
+                )}
+                <button
+                  onClick={onOpenBooking}
+                  className="text-[11.5px] font-semibold text-[#6B6B6B] hover:text-[#111111] inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  Calendario <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             <div className="p-4 space-y-2.5 flex-1 overflow-y-auto max-h-[430px]">
-              {totalUrgent === 0 ? (
+              {displayedCount === 0 ? (
                 <div className="py-12 text-center space-y-2">
                   <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
                   <p className="text-[13.5px] font-semibold text-[#111111]">
@@ -434,169 +593,461 @@ export default function DashboardView({
                   <p className="text-[12px] text-[#8A8A8A]">
                     Nessuna richiesta, conflitto o fattura scaduta in sospeso.
                   </p>
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDismissed(true)}
+                      className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-[#FAFAF9] text-[11.5px] font-semibold text-[#111111] hover:border-[#111111]"
+                    >
+                      Mostra nascoste ({hiddenCount})
+                    </button>
+                  )}
                 </div>
               ) : (
                 <>
                   {/* Pending Client Requests */}
-                  {metrics.urgent.pendingRequests.map((req) => (
-                    <div
-                      key={req.id}
-                      className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <span className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-                          <Inbox className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
-                            Client Request · {req.client}
-                          </p>
-                          <p className="text-[13px] font-semibold text-[#111111] truncate">
-                            {`${req.optionType === 'Direct Booking' ? 'Confirmed Job' : req.optionType === 'Casting Request' ? 'Casting' : req.optionType} — ${req.dates.join(', ')}`}
-                          </p>
-                          <p className="text-[11px] text-[#6B6B6B] truncate">
-                            Da {req.recipientName} · {req.modelIds.length}{' '}
-                            {req.modelIds.length === 1 ? 'modella' : 'modelle'}
-                            {req.offeredFeeEur ? ` · Budget €${req.offeredFeeEur.toLocaleString('it-IT')}` : ''}
-                          </p>
+                  {visibleRequests.map((req) => {
+                    const actionId = `req:${req.id}`;
+                    const isDismissed = dismissedSet.has(actionId);
+                    return (
+                      <div
+                        key={req.id}
+                        className={`rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          isDismissed ? 'opacity-65' : ''
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <span className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                            <Inbox className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                                Client Request · {req.client}
+                              </p>
+                              {isDismissed && (
+                                <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
+                                  Nascosta
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                              {`${req.optionType === 'Direct Booking' ? 'Confirmed Job' : req.optionType === 'Casting Request' ? 'Casting' : req.optionType} — ${req.dates.join(', ')}`}
+                            </p>
+                            <p className="text-[11px] text-[#6B6B6B] truncate">
+                              Da {req.recipientName} · {req.modelIds.length}{' '}
+                              {req.modelIds.length === 1 ? 'modella' : 'modelle'}
+                              {req.offeredFeeEur ? ` · Budget €${req.offeredFeeEur.toLocaleString('it-IT')}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={onOpenClientRequests}
+                            className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
+                          >
+                            Apri Inbox
+                          </button>
+                          {isDismissed ? (
+                            <button
+                              type="button"
+                              onClick={() => restoreUrgentAction(actionId)}
+                              title="Ripristina avviso"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Ripristina
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => dismissUrgentAction(actionId, `Client Request ${req.client}`)}
+                              title="Ignora / Elimina dall'elenco"
+                              aria-label={`Ignora richiesta cliente ${req.client}`}
+                              className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <button
-                        onClick={onOpenClientRequests}
-                        className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
-                      >
-                        Apri Inbox
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {/* Booking Conflicts */}
-                  {metrics.urgent.conflicts.slice(0, 2).map((cf) => (
-                    <div
-                      key={cf.id}
-                      className="rounded-xl border border-red-200 bg-red-50/30 p-3.5 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <span className="w-8 h-8 rounded-lg bg-red-100 text-red-700 flex items-center justify-center shrink-0">
-                          <AlertTriangle className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">
-                            Conflitto Calendario · {cf.date}
-                          </p>
-                          <p className="text-[13px] font-semibold text-[#111111] truncate">
-                            {cf.modelName} — {cf.primaryEvent.title} / {cf.secondaryEvent.title}
-                          </p>
-                          <p className="text-[11px] text-[#6B6B6B] line-clamp-1">{cf.recommendation}</p>
+                  {visibleConflicts.map((cf) => {
+                    const actionId = `conflict:${cf.id}`;
+                    const isDismissed = dismissedSet.has(actionId);
+                    return (
+                      <div
+                        key={cf.id}
+                        className={`rounded-xl border border-red-200 bg-red-50/30 p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          isDismissed ? 'opacity-65' : ''
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <span className="w-8 h-8 rounded-lg bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+                            <AlertTriangle className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">
+                                Conflitto Calendario · {cf.date}
+                              </p>
+                              {isDismissed && (
+                                <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
+                                  Nascosta
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                              {cf.modelName} — {cf.primaryEvent.title} / {cf.secondaryEvent.title}
+                            </p>
+                            <p className="text-[11px] text-[#6B6B6B] line-clamp-1">{cf.recommendation}</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={onOpenConflictResolver}
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 text-white text-[11.5px] font-semibold hover:bg-red-700 whitespace-nowrap"
+                          >
+                            <Sparkles className="w-3 h-3" /> Risolvi con AI
+                          </button>
+                          {isDismissed ? (
+                            <button
+                              type="button"
+                              onClick={() => restoreUrgentAction(actionId)}
+                              title="Ripristina avviso"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Ripristina
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => dismissUrgentAction(actionId, `Conflitto ${cf.modelName}`)}
+                              title="Ignora / Elimina dall'elenco"
+                              aria-label={`Ignora conflitto ${cf.modelName}`}
+                              className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <button
-                        onClick={onOpenConflictResolver}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 text-white text-[11.5px] font-semibold hover:bg-red-700 whitespace-nowrap"
-                      >
-                        <Sparkles className="w-3 h-3" /> Risolvi con AI
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {/* Options to confirm */}
-                  {metrics.urgent.optionsToConfirm.slice(0, 3).map((item) => (
-                    <div
-                      key={item.event.id}
-                      className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-3.5 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <span className="w-8 h-8 rounded-lg bg-white border border-[#E5E5E5] text-[#111111] flex items-center justify-center shrink-0">
-                          <Clock className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-                            Opzione da confermare ·{' '}
-                            {item.daysUntil <= 0
-                              ? 'Oggi'
-                              : item.daysUntil === 1
-                                ? 'Domani'
-                                : `Tra ${item.daysUntil} gg`}
-                          </p>
-                          <p className="text-[13px] font-semibold text-[#111111] truncate">
-                            {item.project.client} — {item.event.title}
-                          </p>
-                          <p className="text-[11px] text-[#6B6B6B] truncate">
-                            {item.models.map((m) => m.name).join(', ') || 'Nessuna modella'} ·{' '}
-                            {item.event.startDate}
-                          </p>
+                  {visibleOptions.map((item) => {
+                    const actionId = `option:${item.event.id}`;
+                    const isDismissed = dismissedSet.has(actionId);
+                    return (
+                      <div
+                        key={item.event.id}
+                        className={`rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          isDismissed ? 'opacity-65' : ''
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <span className="w-8 h-8 rounded-lg bg-white border border-[#E5E5E5] text-[#111111] flex items-center justify-center shrink-0">
+                            <Clock className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+                                Opzione da confermare ·{' '}
+                                {item.daysUntil <= 0
+                                  ? 'Oggi'
+                                  : item.daysUntil === 1
+                                    ? 'Domani'
+                                    : `Tra ${item.daysUntil} gg`}
+                              </p>
+                              {isDismissed && (
+                                <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
+                                  Nascosta
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                              {item.project.client} — {item.event.title}
+                            </p>
+                            <p className="text-[11px] text-[#6B6B6B] truncate">
+                              {item.models.map((m) => m.name).join(', ') || 'Nessuna modella'} ·{' '}
+                              {item.event.startDate}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => onConfirmOptionEvent(item.event.id)}
+                            className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
+                          >
+                            Confirm Job
+                          </button>
+                          {isDismissed ? (
+                            <button
+                              type="button"
+                              onClick={() => restoreUrgentAction(actionId)}
+                              title="Ripristina avviso"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Ripristina
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => dismissUrgentAction(actionId, `Opzione ${item.event.title}`)}
+                              title="Ignora / Elimina dall'elenco"
+                              aria-label={`Ignora opzione ${item.event.title}`}
+                              className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <button
-                        onClick={() => onConfirmOptionEvent(item.event.id)}
-                        className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
-                      >
-                        Confirm Job
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {/* Overdue Invoices */}
-                  {metrics.urgent.overdueInvoices.map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="rounded-xl border border-red-200 bg-white p-3.5 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <span className="w-8 h-8 rounded-lg bg-red-50 text-red-700 flex items-center justify-center shrink-0">
-                          <Receipt className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">
-                            Fattura Scaduta · {inv.invoiceNumber}
-                          </p>
-                          <p className="text-[13px] font-semibold text-[#111111] truncate">
-                            {inv.client} — {formatMoney(inv.total, inv.currency)}
-                          </p>
-                          <p className="text-[11px] text-[#6B6B6B]">Scaduta il {inv.dueDate}</p>
+                  {visibleInvoices.map((inv) => {
+                    const actionId = `invoice:${inv.id}`;
+                    const isDismissed = dismissedSet.has(actionId);
+                    return (
+                      <div
+                        key={inv.id}
+                        className={`rounded-xl border border-red-200 bg-white p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          isDismissed ? 'opacity-65' : ''
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <span className="w-8 h-8 rounded-lg bg-red-50 text-red-700 flex items-center justify-center shrink-0">
+                            <Receipt className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">
+                                Fattura Scaduta · {inv.invoiceNumber}
+                              </p>
+                              {isDismissed && (
+                                <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
+                                  Nascosta
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                              {inv.client} — {formatMoney(inv.total, inv.currency)}
+                            </p>
+                            <p className="text-[11px] text-[#6B6B6B]">Scaduta il {inv.dueDate}</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => onSendInvoiceReminder(inv)}
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-800 text-[11.5px] font-semibold hover:bg-red-100 whitespace-nowrap"
+                          >
+                            <Sparkles className="w-3 h-3" /> Invia Sollecito AI
+                          </button>
+                          {isDismissed ? (
+                            <button
+                              type="button"
+                              onClick={() => restoreUrgentAction(actionId)}
+                              title="Ripristina avviso"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Ripristina
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => dismissUrgentAction(actionId, `Fattura ${inv.invoiceNumber}`)}
+                              title="Ignora / Elimina dall'elenco"
+                              aria-label={`Ignora fattura ${inv.invoiceNumber}`}
+                              className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <button
-                        onClick={() => onSendInvoiceReminder(inv)}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-800 text-[11.5px] font-semibold hover:bg-red-100 whitespace-nowrap"
-                      >
-                        <Sparkles className="w-3 h-3" /> Invia Sollecito AI
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {/* Compliance Alerts */}
-                  {metrics.urgent.complianceAlerts.slice(0, 2).map((al) => (
-                    <div
-                      key={al.model.id}
-                      className="rounded-xl border border-[#E5E5E5] bg-white p-3.5 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <span className="w-8 h-8 rounded-lg bg-stone-100 text-stone-700 flex items-center justify-center shrink-0">
-                          <ShieldAlert className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-                            Compliance · {al.severity === 'critical' ? 'Critico' : 'Attenzione'}
-                          </p>
-                          <p className="text-[13px] font-semibold text-[#111111] truncate">
-                            {al.model.name} — {al.missingItems.join(', ')}
-                          </p>
-                          <p className="text-[11px] text-[#6B6B6B] line-clamp-1">
-                            {al.upcomingConfirmedEventTitle
-                              ? `Evento confermato: ${al.upcomingConfirmedEventTitle}${al.upcomingDate ? ` (${al.upcomingDate})` : ''}`
-                              : 'Verifica documentazione nel modulo Management'}
-                          </p>
+                  {visibleCompliance.map((al) => {
+                    const actionId = `compliance:${al.model.id}`;
+                    const isDismissed = dismissedSet.has(actionId);
+                    const isCritical = al.severity === 'critical';
+                    return (
+                      <div
+                        key={al.model.id}
+                        className={`rounded-xl border bg-white p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          isCritical ? 'border-red-200' : 'border-amber-200'
+                        } ${isDismissed ? 'opacity-65' : ''}`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <span
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                              isCritical ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            <ShieldAlert className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p
+                                className={`text-[10px] font-bold uppercase tracking-wider ${
+                                  isCritical ? 'text-red-700' : 'text-amber-700'
+                                }`}
+                              >
+                                Compliance · {isCritical ? 'Critico' : 'Attenzione'}
+                              </p>
+                              {isDismissed && (
+                                <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
+                                  Nascosta
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                              {al.model.name} — {al.missingItems.join(', ')}
+                            </p>
+                            <p className="text-[11px] text-[#6B6B6B] line-clamp-1">
+                              {al.upcomingConfirmedEventTitle
+                                ? `Evento confermato: ${al.upcomingConfirmedEventTitle}${al.upcomingDate ? ` (${al.upcomingDate})` : ''}`
+                                : 'Verifica documentazione nella scheda modella o in Management'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenModel(al.model)}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap"
+                          >
+                            Apri Scheda
+                          </button>
+                          <button
+                            onClick={onOpenCompliance}
+                            className={`px-3 py-1.5 rounded-lg border text-[11.5px] font-semibold whitespace-nowrap ${
+                              isCritical
+                                ? 'border-red-200 bg-red-50 text-red-800 hover:bg-red-100'
+                                : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                            }`}
+                          >
+                            Verifica
+                          </button>
+                          {isDismissed ? (
+                            <button
+                              type="button"
+                              onClick={() => restoreUrgentAction(actionId)}
+                              title="Ripristina avviso"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Ripristina
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => dismissUrgentAction(actionId, `Compliance ${al.model.name}`)}
+                              title="Ignora / Elimina dall'elenco"
+                              aria-label={`Ignora alert compliance ${al.model.name}`}
+                              className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <button
-                        onClick={onOpenCompliance}
-                        className="px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[#111111] text-[11.5px] font-semibold hover:border-[#111111] whitespace-nowrap"
+                    );
+                  })}
+
+                  {/* Expiring Rights Renewals */}
+                  {visibleRights.map(({ contract, daysRemaining, modelName }) => {
+                    const actionId = `rights:${contract.id}`;
+                    const isDismissed = dismissedSet.has(actionId);
+                    const proposal = contract.renewalProposal;
+                    return (
+                      <div
+                        key={actionId}
+                        className={`rounded-xl border bg-white p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          proposal ? 'border-emerald-200' : 'border-amber-200'
+                        } ${isDismissed ? 'opacity-65' : ''}`}
                       >
-                        Verifica
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <span
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                              proposal ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            <FileText className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p
+                                className={`text-[10px] font-bold uppercase tracking-wider ${
+                                  proposal ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {proposal ? 'Rinnovo Proposto' : `Rinnovo Diritti · ${daysRemaining} gg`}
+                              </p>
+                              {isDismissed && (
+                                <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
+                                  Nascosta
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                              {contract.campaignTitle} — {modelName}
+                            </p>
+                            <p className="text-[11px] text-[#6B6B6B] truncate">
+                              {contract.client} · {contract.territory}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onProposeRenewal && (
+                            <button
+                              onClick={() => onProposeRenewal(contract)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
+                            >
+                              <Sparkles className="w-3 h-3" /> {proposal ? 'Rinvia' : 'Rinnova'}
+                            </button>
+                          )}
+                          {onEditRightsContract && (
+                            <button
+                              type="button"
+                              onClick={() => onEditRightsContract(contract)}
+                              title="Modifica contratto diritti"
+                              aria-label={`Modifica diritti ${contract.campaignTitle}`}
+                              className="p-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[#6B6B6B] hover:text-[#111111] hover:border-[#111111] transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {isDismissed ? (
+                            <button
+                              type="button"
+                              onClick={() => restoreUrgentAction(actionId)}
+                              title="Ripristina avviso"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Ripristina
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => dismissUrgentAction(actionId, `Rinnovo ${contract.campaignTitle}`)}
+                              title="Ignora / Elimina dall'elenco"
+                              aria-label={`Ignora rinnovo diritti ${contract.campaignTitle}`}
+                              className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </>
               )}
             </div>
@@ -852,7 +1303,57 @@ export default function DashboardView({
             )}
           </div>
         </section>
+
+        {onToggleAgencyTodo && onAddAgencyTodo && onDeleteAgencyTodo && (
+          <section>
+            <PersistentTodoCard
+              title="To-Do List Agenzia"
+              subtitle="Attività operative condivise e personali, salvate automaticamente."
+              todos={agencyTodos}
+              onToggle={onToggleAgencyTodo}
+              onAdd={onAddAgencyTodo}
+              onDelete={onDeleteAgencyTodo}
+              onUpdate={onUpdateAgencyTodo}
+              placeholder="Aggiungi un task operativo per il team…"
+            />
+          </section>
+        )}
       </div>
+
+      {undoToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 right-4 md:right-6 left-4 md:left-auto z-[75] px-4 py-3 bg-[#111111] text-white text-[13px] font-medium rounded-xl shadow-2xl flex items-center justify-between gap-4"
+        >
+          <span className="truncate">
+            Azione nascosta: <strong className="font-semibold">{undoToast.label}</strong>
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => restoreUrgentAction(undoToast.id)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-[#111111] text-[12px] font-semibold hover:bg-white/90 transition-colors"
+            >
+              <RotateCcw className="w-3 h-3" /> Annulla
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (undoTimerRef.current !== null) {
+                  window.clearTimeout(undoTimerRef.current);
+                  undoTimerRef.current = null;
+                }
+                setUndoToast(null);
+              }}
+              aria-label="Chiudi notifica"
+              className="p-1 rounded text-white/60 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

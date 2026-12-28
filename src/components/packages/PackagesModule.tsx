@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, BookOpen, Check, ChevronLeft, Copy, ExternalLink, Flame,
-  GripVertical, Heart, Link2, MessageSquare, Plus, Send, Sparkles, Star, Trash2, Users,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, BookOpen, Check, ChevronLeft, Copy, ExternalLink, Flame,
+  GripVertical, Heart, Link2, MessageSquare, Plus, Send, Sparkles, Star, Trash2,
 } from 'lucide-react';
 import { CURRENT_USER, type AgencySettings, type FilterState, type Model, type ModelSet, type SavedSearch } from '../../lib/types';
 import type { BookingProject } from '../../lib/bookingTypes';
@@ -9,7 +9,10 @@ import {
   DEFAULT_PACKAGE_ROLES,
   PACKAGE_STATUS_LABELS,
   PACKAGE_STATUS_STYLES,
+  buildArchiveTogglePatch,
+  getPackageBucket,
   type CuratedPackage,
+  type PackageBucket,
   type PackageModelBooks,
   type PackageModelItem,
   type PackageStatus,
@@ -20,7 +23,10 @@ import AddModelsToPackageModal from './AddModelsToPackageModal';
 import AddRecipientsDrawer from './AddRecipientsDrawer';
 import AiSmartPackageModal from './AiSmartPackageModal';
 import NewPackageModal from './NewPackageModal';
+import PackageListCard, { PackageStatusTabs } from './PackageListCard';
 import type { UsageRightsContract } from '../../lib/usageRightsTypes';
+import AdaptiveCoverImg from '../AdaptiveCoverImg';
+import { getPolaroidCategory, usePolasCategories } from '../../lib/polasCategories';
 
 interface Props {
   packages: CuratedPackage[];
@@ -79,7 +85,12 @@ export default function PackagesModule({
   const [extraRoles, setExtraRoles] = useState<string[]>([]);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [dragModelId, setDragModelId] = useState<string | null>(null);
+  const [activeBucket, setActiveBucket] = useState<PackageBucket>(() =>
+    packages.some((p) => getPackageBucket(p) === 'sent') ? 'sent' : 'draft',
+  );
+  const [quickRecipientsPkgId, setQuickRecipientsPkgId] = useState<string | null>(null);
 
+  const { categories: polasCategories } = usePolasCategories();
   const modelMap = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
@@ -93,6 +104,26 @@ export default function PackagesModule({
         p.booker.toLowerCase().includes(q),
     );
   }, [packages, searchQuery]);
+
+  const bucketCounts = useMemo<Record<PackageBucket, number>>(() => {
+    const counts: Record<PackageBucket, number> = { draft: 0, sent: 0, archived: 0 };
+    for (const pkg of filteredPackages) {
+      counts[getPackageBucket(pkg)] += 1;
+    }
+    return counts;
+  }, [filteredPackages]);
+
+  const visibleBucketPackages = useMemo(
+    () =>
+      filteredPackages
+        .filter((pkg) => getPackageBucket(pkg) === activeBucket)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [filteredPackages, activeBucket],
+  );
+
+  const quickRecipientsPkg = quickRecipientsPkgId
+    ? packages.find((p) => p.id === quickRecipientsPkgId) ?? null
+    : null;
 
   const activePkg = activePackageId ? packages.find((p) => p.id === activePackageId) : undefined;
 
@@ -117,6 +148,7 @@ export default function PackagesModule({
     role: string;
     note: string;
     modelIds: string[];
+    selectedPolasCategories?: string[];
   }) => {
     const now = new Date().toISOString();
     const pkg: CuratedPackage = {
@@ -136,6 +168,9 @@ export default function PackagesModule({
           role: payload.role,
           books: { portfolio: true, digitals: true, video: true },
           selectedPhotos: m ? m.photos.slice(0, 3) : [],
+          selectedPolasCategories: payload.selectedPolasCategories?.length
+            ? [...payload.selectedPolasCategories]
+            : undefined,
           note: '',
         };
       }),
@@ -222,6 +257,25 @@ export default function PackagesModule({
     }));
   };
 
+  const toggleItemPolasCategory = (modelId: string, category: string | 'ALL') => {
+    if (!activePkg) return;
+    onUpdatePackage(activePkg.id, (p) => ({
+      ...p,
+      items: p.items.map((i) => {
+        if (i.modelId !== modelId) return i;
+        if (category === 'ALL') {
+          return { ...i, selectedPolasCategories: undefined };
+        }
+        const curr = i.selectedPolasCategories ?? [];
+        const next = curr.includes(category)
+          ? curr.filter((c) => c !== category)
+          : [...curr, category];
+        return { ...i, selectedPolasCategories: next.length > 0 ? next : undefined };
+      }),
+      updatedAt: new Date().toISOString(),
+    }));
+  };
+
   const removeItem = (modelId: string) => {
     if (!activePkg) return;
     onUpdatePackage(activePkg.id, (p) => ({
@@ -264,13 +318,32 @@ export default function PackagesModule({
       status: 'draft',
       recipients: [],
       feedbacks: [],
-      items: pkg.items.map((i) => ({ ...i, books: { ...i.books }, selectedPhotos: [...i.selectedPhotos] })),
+      items: pkg.items.map((i) => ({
+        ...i,
+        books: { ...i.books },
+        selectedPhotos: [...i.selectedPhotos],
+        selectedPolasCategories: i.selectedPolasCategories
+          ? [...i.selectedPolasCategories]
+          : undefined,
+      })),
       createdAt: now,
       updatedAt: now,
     };
     onCreatePackage(copy);
+    setActiveBucket('draft');
     onSelectPackage(copy.id);
     onToast(`Package "${pkg.title}" duplicato`);
+  };
+
+  const toggleArchivePackage = (pkg: CuratedPackage) => {
+    const wasArchived = getPackageBucket(pkg) === 'archived';
+    const patch = buildArchiveTogglePatch(pkg);
+    onUpdatePackage(pkg.id, (p) => ({ ...p, ...patch }));
+    onToast(
+      wasArchived
+        ? `Package "${pkg.title}" ripristinato in Bozze`
+        : `Package "${pkg.title}" spostato in Archiviati`,
+    );
   };
 
   // --- PACKAGES LIST VIEW ---
@@ -301,106 +374,102 @@ export default function PackagesModule({
             </div>
           </div>
 
-          {filteredPackages.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[#D4D4D4] bg-white py-20 text-center">
-              <p className="text-[14px] font-semibold text-[#111111]">Nessun package trovato</p>
-              <p className="text-[12.5px] text-[#8A8A8A] mt-1">
-                Crea un nuovo pacchetto o genera una selezione automatica dal brief di un cliente.
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <PackageStatusTabs
+              activeBucket={activeBucket}
+              counts={bucketCounts}
+              onChange={setActiveBucket}
+            />
+            <p className="text-[12px] text-[#8A8A8A] tabular-nums">
+              {visibleBucketPackages.length}{' '}
+              {visibleBucketPackages.length === 1 ? 'pacchetto' : 'pacchetti'}
+            </p>
+          </div>
+
+          {visibleBucketPackages.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#D4D4D4] bg-white py-16 px-4 text-center space-y-3">
+              <p className="text-[14px] font-semibold text-[#111111]">
+                {activeBucket === 'draft'
+                  ? 'Nessuna bozza presente'
+                  : activeBucket === 'sent'
+                    ? 'Nessun package inviato al momento'
+                    : 'Nessun package archiviato'}
               </p>
+              <p className="text-[12.5px] text-[#8A8A8A] max-w-md mx-auto">
+                {activeBucket === 'draft'
+                  ? 'Crea un nuovo pacchetto o genera una selezione automatica dal brief di un cliente.'
+                  : activeBucket === 'sent'
+                    ? 'Aggiungi almeno un destinatario da una bozza per avviare il tracking aperture e shortlist.'
+                    : 'I pacchetti scaduti o archiviati manualmente vengono raccolti qui e possono essere ripristinati in Bozza.'}
+              </p>
+              {activeBucket !== 'archived' && (
+                <button
+                  type="button"
+                  onClick={() => setNewPkgOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> New Package
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid gap-3">
-              {filteredPackages.map((pkg) => {
+              {visibleBucketPackages.map((pkg) => {
                 const proj = pkg.projectId ? projectMap.get(pkg.projectId) : undefined;
-                const visitedCount = pkg.recipients.filter((r) => r.status === 'visited').length;
-                const shortlistCount = pkg.feedbacks.filter((f) => f.state !== 'none').length;
-                const previews = pkg.items
-                  .map((i) => modelMap.get(i.modelId))
-                  .filter(Boolean)
-                  .slice(0, 4) as Model[];
-
                 return (
-                  <div
+                  <PackageListCard
                     key={pkg.id}
-                    onClick={() => {
+                    pkg={pkg}
+                    models={models}
+                    project={proj}
+                    onOpenEditor={() => {
                       onSelectPackage(pkg.id);
                       setTab('curate');
                     }}
-                    className="group rounded-2xl border border-[#E5E5E5] bg-white p-4 hover:shadow-md hover:border-[#D4D4D4] transition-all cursor-pointer flex flex-wrap items-center gap-4"
-                  >
-                    <div className="flex -space-x-3 shrink-0">
-                      {previews.length > 0 ? (
-                        previews.map((m) => (
-                          <img
-                            key={m.id}
-                            src={m.cover}
-                            alt={m.name}
-                            className="w-11 h-14 rounded-lg object-cover border-2 border-white shadow-sm"
-                          />
-                        ))
-                      ) : (
-                        <div className="w-11 h-14 rounded-lg bg-[#F8F8F7] border border-[#E5E5E5] flex items-center justify-center text-[#B0B0B0]">
-                          <Users className="w-4 h-4" />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h2 className="text-[14.5px] font-semibold text-[#111111] truncate">{pkg.title}</h2>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${PACKAGE_STATUS_STYLES[pkg.status]}`}>
-                          {PACKAGE_STATUS_LABELS[pkg.status]}
-                        </span>
-                        {proj && (
-                          <span className="px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-medium text-[#6B6B6B]">
-                            Progetto: {proj.client}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[12px] text-[#8A8A8A] mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                        <span>{pkg.items.length} talenti</span>
-                        <span>·</span>
-                        <span>Scade {pkg.expiresAt}</span>
-                        <span>·</span>
-                        <span>{visitedCount}/{pkg.recipients.length} destinatari aperti</span>
-                        {shortlistCount > 0 && (
-                          <>
-                            <span>·</span>
-                            <span className="text-[#111111] font-medium">{shortlistCount} preferenze cliente</span>
-                          </>
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        onClick={() => onOpenClientPortal(pkg.id)}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-medium text-[#111111] hover:bg-[#F8F8F7]"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" /> Preview Client View
-                      </button>
-                      <button
-                        onClick={() => duplicatePackage(pkg)}
-                        aria-label={`Duplica ${pkg.title}`}
-                        title="Duplica package"
-                        className="p-2 rounded-lg text-[#8A8A8A] hover:text-[#111111] hover:bg-[#F8F8F7] transition-colors"
-                      >
-                        <Copy className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => onDeletePackage(pkg.id)}
-                        aria-label={`Elimina ${pkg.title}`}
-                        className="p-2 rounded-lg text-[#B0B0B0] hover:text-red-600 hover:bg-red-50 transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+                    onOpenClientPortal={() => onOpenClientPortal(pkg.id)}
+                    onOpenRecipients={() => setQuickRecipientsPkgId(pkg.id)}
+                    onToggleArchive={() => toggleArchivePackage(pkg)}
+                    onDuplicate={() => duplicatePackage(pkg)}
+                    onDelete={() => onDeletePackage(pkg.id)}
+                    onToast={onToast}
+                  />
                 );
               })}
             </div>
           )}
         </div>
+
+        {quickRecipientsPkg && (
+          <AddRecipientsDrawer
+            pkg={quickRecipientsPkg}
+            models={models}
+            usageRights={usageRights}
+            onRemoveModel={(modelId) => {
+              onUpdatePackage(quickRecipientsPkg.id, (p) => ({
+                ...p,
+                items: p.items.filter((i) => i.modelId !== modelId),
+                updatedAt: new Date().toISOString(),
+              }));
+              onToast('Modella rimossa dal package per conflitto di esclusiva');
+            }}
+            onGeneratePitch={() => {
+              const res = generateCoverPitch(quickRecipientsPkg, models, settings);
+              return { emailSubject: res.emailSubject, emailBody: res.emailBody };
+            }}
+            onSaveAndSend={(patch) => {
+              onUpdatePackage(quickRecipientsPkg.id, (p) => ({
+                ...p,
+                ...patch,
+                updatedAt: new Date().toISOString(),
+              }));
+              if (patch.status === 'sent' || patch.status === 'active') {
+                setActiveBucket('sent');
+              }
+              onToast('Destinatari aggiornati e link univoci tracciati generati');
+            }}
+            onClose={() => setQuickRecipientsPkgId(null)}
+          />
+        )}
 
         {aiBuilderOpen && (
           <AiSmartPackageModal
@@ -524,6 +593,21 @@ export default function PackagesModule({
                 <Copy className="w-3.5 h-3.5" /> Duplicate
               </button>
               <button
+                onClick={() => toggleArchivePackage(activePkg)}
+                title={getPackageBucket(activePkg) === 'archived' ? 'Ripristina in Bozza' : 'Archivia package'}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap cursor-pointer"
+              >
+                {getPackageBucket(activePkg) === 'archived' ? (
+                  <>
+                    <ArchiveRestore className="w-3.5 h-3.5" /> Ripristina in Bozza
+                  </>
+                ) : (
+                  <>
+                    <Archive className="w-3.5 h-3.5" /> Archivia
+                  </>
+                )}
+              </button>
+              <button
                 onClick={() => onOpenClientPortal(activePkg.id)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
               >
@@ -576,6 +660,44 @@ export default function PackagesModule({
                     {r}
                   </span>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextVal =
+                      activePkg.showSocialLinks === undefined
+                        ? true
+                        : activePkg.showSocialLinks === true
+                          ? false
+                          : undefined;
+                    onUpdatePackage(activePkg.id, (p) => ({
+                      ...p,
+                      showSocialLinks: nextVal,
+                      updatedAt: new Date().toISOString(),
+                    }));
+                    onToast(
+                      nextVal === true
+                        ? 'Social visibili per tutti i talenti nel portale cliente'
+                        : nextVal === false
+                          ? 'Social nascosti nel portale cliente'
+                          : 'Social visibili automaticamente quando presenti',
+                    );
+                  }}
+                  className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
+                    activePkg.showSocialLinks === true
+                      ? 'bg-[#111111] text-white border-[#111111]'
+                      : activePkg.showSocialLinks === false
+                        ? 'bg-[#F8F8F7] text-[#8A8A8A] border-[#E5E5E5]'
+                        : 'bg-white text-[#111111] border-[#D4D4D4]'
+                  }`}
+                  title="Controlla la visibilità dei canali social nel Client Presentation Portal"
+                >
+                  Social:{' '}
+                  {activePkg.showSocialLinks === true
+                    ? 'Sempre'
+                    : activePkg.showSocialLinks === false
+                      ? 'Nascosti'
+                      : 'Auto (se presenti)'}
+                </button>
                 <div className="flex items-center gap-1 ml-auto">
                   <input
                     value={customRoleDraft}
@@ -653,7 +775,7 @@ export default function PackagesModule({
                           </button>
                         </div>
 
-                        <img src={cover} alt={m.name} className="w-16 h-22 rounded-lg object-cover shrink-0 border border-[#E5E5E5]" />
+                        <AdaptiveCoverImg src={cover} alt={m.name} className="w-16 h-22 rounded-lg shrink-0 border border-[#E5E5E5]" />
 
                         <div className="min-w-0 flex-1 space-y-2">
                           <div className="flex flex-wrap items-center gap-2">
@@ -749,6 +871,48 @@ export default function PackagesModule({
                               </button>
                             ))}
                           </div>
+                          {item.books.digitals && (
+                            <div className="flex flex-wrap justify-end items-center gap-1 max-w-[320px]">
+                              <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] mr-0.5">
+                                Polas:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => toggleItemPolasCategory(item.modelId, 'ALL')}
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium border transition-colors ${
+                                  !item.selectedPolasCategories || item.selectedPolasCategories.length === 0
+                                    ? 'bg-[#111111] text-white border-[#111111]'
+                                    : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111]'
+                                }`}
+                              >
+                                Tutte
+                              </button>
+                              {polasCategories.map((cat) => {
+                                const selected = Boolean(item.selectedPolasCategories?.includes(cat));
+                                const count = (m.polaroids ?? []).filter(
+                                  (u) => u && getPolaroidCategory(m, u).toLowerCase() === cat.toLowerCase(),
+                                ).length;
+                                return (
+                                  <button
+                                    key={cat}
+                                    type="button"
+                                    onClick={() => toggleItemPolasCategory(item.modelId, cat)}
+                                    title={count === 0 ? `Nessuna foto in ${cat}` : `${count} foto in ${cat}`}
+                                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium border transition-colors ${
+                                      selected
+                                        ? 'bg-[#111111] text-white border-[#111111]'
+                                        : count > 0
+                                          ? 'bg-[#F8F8F7] text-[#111111] border-[#D4D4D4] hover:border-[#111111]'
+                                          : 'bg-white text-[#B0B0B0] border-[#ECECE8] hover:border-[#111111]'
+                                    }`}
+                                  >
+                                    {cat.replace(/^Polas\s+/i, '')}
+                                    {count > 0 ? ` (${count})` : ''}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                           <div className="flex items-center gap-1.5">
                             <button
                               onClick={() => setEditingBookModelId(item.modelId)}

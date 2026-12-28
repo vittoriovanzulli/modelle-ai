@@ -3,6 +3,7 @@ import {
   X, Copy, Check, ExternalLink, Sparkles, ChevronLeft, ThumbsUp, HelpCircle, ThumbsDown,
 } from 'lucide-react';
 import type { AgencySettings, Model, Package as Pkg, PackageVote, Verdict } from '../lib/types';
+import AdaptiveCoverImg from './AdaptiveCoverImg';
 
 interface CreateModalProps {
   models: Model[];
@@ -207,11 +208,11 @@ export function CastingView({ pkg, models, settings, votes, onVote, onBack }: Ca
               <div key={m.id} className="rounded-xl bg-white border border-[#E5E5E5] overflow-hidden hover:shadow-md transition-shadow">
                 <button onClick={() => { setOpenModel(m); setNoteDraft(v?.note ?? ''); }} className="block w-full text-left">
                   <div className="aspect-[3/4] bg-[#F8F8F7] overflow-hidden">
-                    <img src={m.cover} alt={m.name} loading="lazy" className="w-full h-full object-cover" />
+                    <AdaptiveCoverImg src={m.cover} alt={m.name} loading="lazy" className="w-full h-full" />
                   </div>
                   <div className="p-3.5">
                     <p className="text-[13.5px] font-semibold text-[#111111]">{m.name}</p>
-                    <p className="text-[11.5px] text-[#8A8A8A]">{m.heightCm} cm · {m.bust}–{m.waist}–{m.hips} · {m.eyes}</p>
+                    <p className="text-[11.5px] text-[#8A8A8A]">{m.heightCm} cm · {m.bust}–{m.waist}–{m.hips} · {m.eyes} · {m.hair} ({m.hairstyle})</p>
                   </div>
                 </button>
                 <div className="px-3.5 pb-3.5 flex gap-1.5">
@@ -254,7 +255,7 @@ export function CastingView({ pkg, models, settings, votes, onVote, onBack }: Ca
           <div className="absolute inset-0 bg-black/40" onClick={() => setOpenModel(null)} />
           <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl overflow-hidden">
             <div className="grid grid-cols-[200px_1fr]">
-              <img src={openModel.cover} alt={openModel.name} className="w-full h-full object-cover bg-[#F8F8F7]" />
+              <AdaptiveCoverImg src={openModel.cover} alt={openModel.name} className="w-full h-full bg-[#F8F8F7]" />
               <div className="p-5">
                 <div className="flex items-start justify-between">
                   <div>
@@ -270,7 +271,7 @@ export function CastingView({ pkg, models, settings, votes, onVote, onBack }: Ca
                 </div>
                 <div className="grid grid-cols-2 gap-2 mt-4">
                   {openModel.polaroids.slice(0, 2).map((p, i) => (
-                    <img key={i} src={p} alt="" className="aspect-[3/4] rounded-lg object-cover bg-[#F8F8F7]" />
+                    <AdaptiveCoverImg key={i} src={p} alt="" className="w-full aspect-[3/4] rounded-lg bg-[#F8F8F7]" />
                   ))}
                 </div>
                 <label className="text-[11.5px] font-medium text-[#111111] block mt-4 mb-1.5">Nota per l’agenzia</label>

@@ -312,7 +312,7 @@ export default function LookalikeModal({
                   Carica o trascina una foto di riferimento
                 </p>
                 <p className="text-[11.5px] text-[#8A8A8A] mt-1 max-w-sm">
-                  Moodboard cliente, scatto editoriale o ritratto: Gemini Vision estrae incarnato, ethnicity, capelli, occhi, struttura viso ed estetica.
+                  Moodboard cliente, scatto editoriale o ritratto: Gemini Vision estrae incarnato, ethnicity, colore capelli, hairstyle, occhi, struttura viso ed estetica.
                 </p>
                 <input
                   ref={fileRef}
@@ -372,7 +372,7 @@ export default function LookalikeModal({
               </p>
               <p className="text-[11.5px] text-[#8A8A8A] mt-1 max-w-sm">
                 {phase === 'analyzing'
-                  ? 'Estrazione di incarnato, ethnicity, capelli, occhi, struttura viso e vibe editoriale con Gemini Vision.'
+                  ? 'Estrazione di incarnato, ethnicity, colore capelli, hairstyle, occhi, struttura viso e vibe editoriale con Gemini Vision.'
                   : 'Ranking per affinità visiva e metadati scheda rispetto ai tratti selezionati.'}
               </p>
             </div>

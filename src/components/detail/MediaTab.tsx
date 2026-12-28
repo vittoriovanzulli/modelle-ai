@@ -1,33 +1,351 @@
-import { useMemo, useState } from 'react';
-import { Star, Plus, Copy, Check, Lock, Globe, Play, Camera, X } from 'lucide-react';
-import { makeMedia, makeBooks, type MediaItem, type Book } from '../../lib/modelDetail';
+import { useEffect, useMemo, useState } from 'react';
+import { Star, Plus, Copy, Check, Lock, Globe, Play, Camera, X, ChevronLeft, ChevronRight, Maximize2 } from 'lucide-react';
+import { makeMedia, type MediaItem, type Book } from '../../lib/modelDetail';
 import type { Model } from '../../lib/types';
+import {
+  getLandscapeAspectClass,
+  recordImageDimensions,
+  useImageOrientation,
+} from '../../lib/imageOrientation';
+import {
+  DEFAULT_POLAS_CATEGORY,
+  getPolaroidCategory,
+  isDefaultPolasCategory,
+  usePolasCategories,
+} from '../../lib/polasCategories';
 
 interface Props {
   model: Model;
   onToast: (msg: string) => void;
+  onUpdateModel?: (next: Model) => void;
 }
 
-export default function MediaTab({ model, onToast }: Props) {
+function MediaGalleryTile({
+  item,
+  rating,
+  onSetRating,
+  onSetProfile,
+  onOpenLightbox,
+  polasCategory,
+  polasCategories,
+  onChangePolasCategory,
+}: {
+  item: MediaItem;
+  rating: number;
+  onSetRating: (r: number) => void;
+  onSetProfile: () => void;
+  onOpenLightbox: () => void;
+  polasCategory?: string;
+  polasCategories?: string[];
+  onChangePolasCategory?: (nextCat: string) => void;
+}) {
+  const { dims, isLandscape: imgLandscape, onLoad } = useImageOrientation(
+    item.kind === 'photo' ? item.url : null,
+  );
+  const [videoLandscape, setVideoLandscape] = useState(false);
+  const [videoAspect, setVideoAspect] = useState<string>('aspect-[3/4]');
+
+  const isLandscape = item.kind === 'video' ? videoLandscape : imgLandscape;
+  const aspectClass = item.kind === 'video' ? videoAspect : getLandscapeAspectClass(dims);
+
+  return (
+    <div
+      className={`group relative rounded-lg overflow-hidden border border-[#E5E5E5] bg-neutral-100 ${
+        isLandscape ? 'col-span-2' : 'col-span-1'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onOpenLightbox}
+        aria-label={item.kind === 'video' ? 'Apri video a schermo intero' : 'Ingrandisci foto'}
+        className={`relative block w-full ${aspectClass} overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]`}
+      >
+        {item.kind === 'video' ? (
+          <>
+            <video
+              src={item.url}
+              className={`w-full h-full ${isLandscape ? 'object-contain bg-black' : 'object-cover'}`}
+              muted
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                const d = recordImageDimensions(item.url, v.videoWidth, v.videoHeight);
+                if (d?.isLandscape) {
+                  setVideoLandscape(true);
+                  setVideoAspect(getLandscapeAspectClass(d));
+                }
+              }}
+            />
+            <span className="absolute inset-0 flex items-center justify-center bg-black/15">
+              <Play className="w-7 h-7 text-white drop-shadow" />
+            </span>
+          </>
+        ) : (
+          <img
+            src={item.url}
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onLoad={onLoad}
+            className={`w-full h-full ${isLandscape ? 'object-contain bg-neutral-100' : 'object-cover'} transition-transform duration-300 group-hover:scale-[1.02]`}
+          />
+        )}
+        <span className="absolute top-2 right-2 w-7 h-7 rounded-md bg-black/55 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity backdrop-blur-sm">
+          <Maximize2 className="w-3.5 h-3.5" />
+        </span>
+      </button>
+
+      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-2 pointer-events-none">
+        <div className="flex items-center gap-0.5 pointer-events-auto">
+          {[1, 2, 3, 4, 5].map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSetRating(r);
+              }}
+              aria-label={`${r} stelle`}
+            >
+              <Star className={`w-3 h-3 ${r <= rating ? 'fill-amber-400 text-amber-400' : 'text-white/60'}`} />
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1 mt-1 pointer-events-auto">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSetProfile();
+            }}
+            className="text-[9.5px] font-semibold text-white bg-white/20 rounded px-1.5 py-0.5 hover:bg-white/30 transition-colors"
+          >
+            Set profilo
+          </button>
+          {item.shotDate && (
+            <span className="text-[9px] text-white/75 ml-auto">
+              {new Date(item.shotDate).toLocaleDateString('it-IT')}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {item.section === 'digitals' && polasCategory && (
+        <div className="px-1.5 py-1 bg-white border-t border-[#ECECE8]">
+          {polasCategories && onChangePolasCategory ? (
+            <select
+              value={polasCategory}
+              onChange={(e) => onChangePolasCategory(e.target.value)}
+              onClick={(e) => e.stopPropagation()}
+              aria-label="Cambia sottocategoria Polas"
+              className="w-full px-1.5 py-0.5 rounded border border-[#E5E5E5] bg-[#FAFAF9] text-[10px] font-medium text-[#111111] outline-none focus:border-[#111111]"
+            >
+              {polasCategories.map((cat) => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
+          ) : (
+            <p className="text-[10px] font-medium text-[#525252] truncate px-1">{polasCategory}</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BookBuilderTile({
+  item,
+  orderNumber,
+  onToggle,
+}: {
+  item: MediaItem;
+  orderNumber: number | null;
+  onToggle: () => void;
+}) {
+  const { dims, isLandscape, onLoad } = useImageOrientation(item.url);
+  const inBook = orderNumber !== null;
+  const aspectClass = getLandscapeAspectClass(dims);
+
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      className={`relative rounded-lg overflow-hidden border-2 bg-neutral-100 transition-colors ${
+        isLandscape ? 'col-span-2' : 'col-span-1'
+      } ${inBook ? 'border-[#111111]' : 'border-transparent hover:border-[#D4D4D4]'}`}
+    >
+      <img
+        src={item.url}
+        alt=""
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onLoad={onLoad}
+        className={`w-full ${aspectClass} ${isLandscape ? 'object-contain bg-neutral-100' : 'object-cover'}`}
+      />
+      {inBook && (
+        <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#111111] text-white text-[9px] font-bold flex items-center justify-center">
+          {orderNumber}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function BookOrderThumb({
+  item,
+  canMoveLeft,
+  canMoveRight,
+  onMoveLeft,
+  onMoveRight,
+}: {
+  item: MediaItem;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  onMoveLeft: () => void;
+  onMoveRight: () => void;
+}) {
+  const { isLandscape, onLoad } = useImageOrientation(item.url);
+  return (
+    <div className="relative">
+      <img
+        src={item.url}
+        alt=""
+        referrerPolicy="no-referrer"
+        onLoad={onLoad}
+        className={`${
+          isLandscape ? 'w-24 h-[75px] object-contain bg-neutral-100' : 'w-14 h-[75px] object-cover'
+        } rounded-md border border-[#E5E5E5]`}
+      />
+      <div className="absolute -top-1.5 -right-1.5 flex gap-0.5">
+        <button
+          type="button"
+          onClick={onMoveLeft}
+          disabled={!canMoveLeft}
+          className="w-4 h-4 rounded-full bg-[#111111] text-white text-[8px] flex items-center justify-center disabled:opacity-30"
+          aria-label="Sposta avanti"
+        >←</button>
+        <button
+          type="button"
+          onClick={onMoveRight}
+          disabled={!canMoveRight}
+          className="w-4 h-4 rounded-full bg-[#111111] text-white text-[8px] flex items-center justify-center disabled:opacity-30"
+          aria-label="Sposta indietro"
+        >→</button>
+      </div>
+    </div>
+  );
+}
+
+export default function MediaTab({ model, onToast, onUpdateModel }: Props) {
   const media = useMemo(() => makeMedia(model), [model]);
   const [section, setSection] = useState<'portfolio' | 'digitals'>('portfolio');
   const [kind, setKind] = useState<'all' | 'photo' | 'video'>('all');
   const [author, setAuthor] = useState<'all' | string>('all');
+  const {
+    categories: polasCategories,
+    addCategory: addPolasCategory,
+    removeCategory: removePolasCategory,
+  } = usePolasCategories();
+  const [polasFilter, setPolasFilter] = useState<string>('ALL');
+  const [addingPolasCat, setAddingPolasCat] = useState(false);
+  const [newPolasCatName, setNewPolasCatName] = useState('');
   const [ratings, setRatings] = useState<Record<string, number>>(
     Object.fromEntries(media.map((m) => [m.id, m.rating])),
   );
-  const [books, setBooks] = useState<Book[]>(makeBooks);
+  const [books, setBooks] = useState<Book[]>([]);
   const [builderBook, setBuilderBook] = useState<Book | null>(null);
   const [copiedBook, setCopiedBook] = useState<string | null>(null);
   const [newBookOpen, setNewBookOpen] = useState(false);
   const [newBookName, setNewBookName] = useState('');
   const [newBookPublic, setNewBookPublic] = useState(true);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
 
-  const authors = Array.from(new Set(media.map((m) => m.uploadedBy)));
+  const digitalsItems = useMemo(() => media.filter((m) => m.section === 'digitals'), [media]);
+  const polasCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of digitalsItems) {
+      const cat = getPolaroidCategory(model, item.url);
+      counts[cat] = (counts[cat] ?? 0) + 1;
+    }
+    return counts;
+  }, [digitalsItems, model]);
+
+  const authors = Array.from(new Set(media.map((m) => m.uploadedBy).filter(Boolean)));
   const filtered = media
     .filter((m) => m.section === section)
     .filter((m) => (kind === 'all' ? true : m.kind === kind))
-    .filter((m) => (author === 'all' ? true : m.uploadedBy === author));
+    .filter((m) => (author === 'all' ? true : m.uploadedBy === author))
+    .filter((m) =>
+      section !== 'digitals' || polasFilter === 'ALL'
+        ? true
+        : getPolaroidCategory(model, m.url).toLowerCase() === polasFilter.toLowerCase(),
+    );
+
+  const handleChangePolasCategory = (url: string, nextCat: string) => {
+    if (!onUpdateModel) return;
+    onUpdateModel({
+      ...model,
+      polaroidCategories: {
+        ...(model.polaroidCategories ?? {}),
+        [url]: nextCat || DEFAULT_POLAS_CATEGORY,
+      },
+      lastUpdated: new Date().toISOString().slice(0, 10),
+    });
+    onToast(`Polaroid spostata in "${nextCat}"`);
+  };
+
+  const handleCreatePolasCat = () => {
+    const res = addPolasCategory(newPolasCatName);
+    if (!res.name) return;
+    setPolasFilter(res.name);
+    setNewPolasCatName('');
+    setAddingPolasCat(false);
+    onToast(
+      res.added
+        ? `Sottocategoria "${res.name}" creata`
+        : `Sottocategoria "${res.name}" già presente`,
+    );
+  };
+
+  const handleRemoveCustomPolasCat = (cat: string) => {
+    removePolasCategory(cat);
+    if (onUpdateModel && model.polaroidCategories) {
+      const nextCats = { ...model.polaroidCategories };
+      let changed = false;
+      for (const [k, v] of Object.entries(nextCats)) {
+        if (v.toLowerCase() === cat.toLowerCase()) {
+          nextCats[k] = DEFAULT_POLAS_CATEGORY;
+          changed = true;
+        }
+      }
+      if (changed) {
+        onUpdateModel({
+          ...model,
+          polaroidCategories: nextCats,
+          lastUpdated: new Date().toISOString().slice(0, 10),
+        });
+      }
+    }
+    if (polasFilter.toLowerCase() === cat.toLowerCase()) setPolasFilter('ALL');
+    onToast(`Sottocategoria "${cat}" rimossa`);
+  };
+
+  useEffect(() => {
+    if (lightboxIdx === null) return;
+    if (filtered.length === 0) {
+      setLightboxIdx(null);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxIdx(null);
+      else if (e.key === 'ArrowRight') {
+        setLightboxIdx((i) => (i === null ? null : (i + 1) % filtered.length));
+      } else if (e.key === 'ArrowLeft') {
+        setLightboxIdx((i) => (i === null ? null : (i - 1 + filtered.length) % filtered.length));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxIdx, filtered.length]);
 
   const setRating = (id: string, r: number) => {
     setRatings((prev) => ({ ...prev, [id]: r }));
@@ -74,6 +392,8 @@ export default function MediaTab({ model, onToast }: Props) {
     setTimeout(() => setCopiedBook(null), 2000);
   };
 
+  const activeLightboxItem = lightboxIdx !== null ? filtered[lightboxIdx] : null;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-2">
@@ -103,53 +423,144 @@ export default function MediaTab({ model, onToast }: Props) {
             </button>
           ))}
         </div>
-        <select
-          value={author}
-          onChange={(e) => setAuthor(e.target.value)}
-          className="px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none text-[#111111]"
-        >
-          <option value="all">Tutti gli autori</option>
-          {authors.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
+        {authors.length > 0 && (
+          <select
+            value={author}
+            onChange={(e) => setAuthor(e.target.value)}
+            className="px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none text-[#111111]"
+          >
+            <option value="all">Tutti gli autori</option>
+            {authors.map((a) => <option key={a} value={a}>{a}</option>)}
+          </select>
+        )}
       </div>
 
       {section === 'digitals' && (
-        <p className="text-[11.5px] text-[#6B6B6B] flex items-center gap-1.5">
-          <Camera className="w-3.5 h-3.5" /> Scattate il 19/12/2026 — Polaroids Verified Quality
-        </p>
-      )}
-
-      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-        {filtered.map((m) => (
-          <div key={m.id} className="group relative rounded-lg overflow-hidden border border-[#E5E5E5] bg-[#F8F8F7]">
-            {m.kind === 'video' ? (
-              <div className="relative aspect-[3/4]">
-                <video src={m.url} className="w-full h-full object-cover" muted />
-                <span className="absolute inset-0 flex items-center justify-center">
-                  <Play className="w-6 h-6 text-white drop-shadow" />
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B6B6B] mr-1">
+              <Camera className="w-3.5 h-3.5" /> Polas:
+            </span>
+            <button
+              type="button"
+              onClick={() => setPolasFilter('ALL')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                polasFilter === 'ALL'
+                  ? 'bg-[#111111] text-white border-[#111111]'
+                  : 'bg-[#F8F8F7] text-[#525252] border-[#E5E5E5] hover:border-[#111111]'
+              }`}
+            >
+              Tutte ({digitalsItems.length})
+            </button>
+            {polasCategories.map((cat) => {
+              const active = polasFilter.toLowerCase() === cat.toLowerCase();
+              const count = polasCounts[cat] ?? 0;
+              const isCustom = !isDefaultPolasCategory(cat);
+              return (
+                <span key={cat} className="inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => setPolasFilter(cat)}
+                    className={`px-2.5 py-1 ${isCustom ? 'rounded-l-md pr-1.5' : 'rounded-md'} text-[11px] font-medium border transition-colors ${
+                      active
+                        ? 'bg-[#111111] text-white border-[#111111]'
+                        : 'bg-white text-[#525252] border-[#E5E5E5] hover:border-[#111111]'
+                    }`}
+                  >
+                    {cat} <span className={active ? 'text-white/70' : 'text-[#9A9A9A]'}>({count})</span>
+                  </button>
+                  {isCustom && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCustomPolasCat(cat)}
+                      title={`Rimuovi ${cat}`}
+                      className={`px-1.5 py-1 rounded-r-md border border-l-0 transition-colors ${
+                        active
+                          ? 'bg-[#111111] text-white/80 border-[#111111] hover:text-white'
+                          : 'bg-white text-[#9A9A9A] border-[#E5E5E5] hover:text-red-600 hover:bg-red-50'
+                      }`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </span>
+              );
+            })}
+            {addingPolasCat ? (
+              <div className="inline-flex items-center gap-1">
+                <input
+                  value={newPolasCatName}
+                  onChange={(e) => setNewPolasCatName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCreatePolasCat();
+                    } else if (e.key === 'Escape') {
+                      setAddingPolasCat(false);
+                      setNewPolasCatName('');
+                    }
+                  }}
+                  placeholder="Es. Polas Capelli"
+                  autoFocus
+                  className="px-2.5 py-1 rounded-md border border-[#111111] bg-white text-[11px] outline-none w-36"
+                />
+                <button
+                  type="button"
+                  onClick={handleCreatePolasCat}
+                  className="px-2 py-1 rounded-md bg-[#111111] text-white text-[11px] font-semibold"
+                >
+                  Salva
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingPolasCat(false);
+                    setNewPolasCatName('');
+                  }}
+                  className="p-1 text-[#8A8A8A] hover:text-[#111111]"
+                  aria-label="Annulla"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             ) : (
-              <img src={m.url} alt="" loading="lazy" className="w-full aspect-[3/4] object-cover" />
+              <button
+                type="button"
+                onClick={() => setAddingPolasCat(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-dashed border-[#C7C7C3] text-[11px] font-medium text-[#525252] hover:border-[#111111] hover:text-[#111111] transition-colors"
+              >
+                <Plus className="w-3 h-3" /> Nuova Sottocategoria Polas
+              </button>
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-2">
-              <div className="flex items-center gap-0.5">
-                {[1, 2, 3, 4, 5].map((r) => (
-                  <button key={r} onClick={() => setRating(m.id, r)} aria-label={`${r} stelle`}>
-                    <Star className={`w-3 h-3 ${r <= (ratings[m.id] ?? 0) ? 'fill-amber-400 text-amber-400' : 'text-white/60'}`} />
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1 mt-1">
-                <button onClick={() => setProfilePhoto(m)} className="text-[9.5px] font-semibold text-white bg-white/20 rounded px-1.5 py-0.5 hover:bg-white/30 transition-colors">
-                  Set profilo
-                </button>
-                <span className="text-[9px] text-white/70 ml-auto">{new Date(m.shotDate).toLocaleDateString('it-IT')}</span>
-              </div>
-            </div>
           </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 grid-flow-dense items-start gap-2.5">
+        {filtered.map((m, idx) => (
+          <MediaGalleryTile
+            key={m.id}
+            item={m}
+            rating={ratings[m.id] ?? 0}
+            onSetRating={(r) => setRating(m.id, r)}
+            onSetProfile={() => setProfilePhoto(m)}
+            onOpenLightbox={() => setLightboxIdx(idx)}
+            polasCategory={m.section === 'digitals' ? getPolaroidCategory(model, m.url) : undefined}
+            polasCategories={m.section === 'digitals' && onUpdateModel ? polasCategories : undefined}
+            onChangePolasCategory={
+              m.section === 'digitals' && onUpdateModel
+                ? (nextCat) => handleChangePolasCategory(m.url, nextCat)
+                : undefined
+            }
+          />
         ))}
-        {filtered.length === 0 && <p className="col-span-full text-[12.5px] text-[#8A8A8A] py-6 text-center">Nessun media con questi filtri.</p>}
+        {filtered.length === 0 && (
+          <p className="col-span-full text-[12.5px] text-[#8A8A8A] py-6 text-center">
+            {section === 'digitals' && polasFilter !== 'ALL'
+              ? `Nessuna polaroid in "${polasFilter}".`
+              : 'Nessun media con questi filtri.'}
+          </p>
+        )}
       </div>
 
       <div className="rounded-xl border border-[#E5E5E5] bg-white p-4">
@@ -192,24 +603,16 @@ export default function MediaTab({ model, onToast }: Props) {
             <p className="text-[11.5px] text-[#8A8A8A] mb-2.5">
               Seleziona le foto dalla libreria per comporle nel book. Le selected appaiono nell’anteprima qui sotto.
             </p>
-            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 grid-flow-dense items-start gap-2">
               {media.filter((m) => m.kind === 'photo').map((m) => {
-                const inBook = builderBook.photoIds.includes(m.id);
+                const orderIdx = builderBook.photoIds.indexOf(m.id);
                 return (
-                  <button
+                  <BookBuilderTile
                     key={m.id}
-                    onClick={() => toggleInBook(builderBook, m.id)}
-                    className={`relative rounded-lg overflow-hidden border-2 transition-colors ${
-                      inBook ? 'border-[#111111]' : 'border-transparent hover:border-[#D4D4D4]'
-                    }`}
-                  >
-                    <img src={m.url} alt="" loading="lazy" className="w-full aspect-[3/4] object-cover" />
-                    {inBook && (
-                      <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#111111] text-white text-[9px] font-bold flex items-center justify-center">
-                        {builderBook.photoIds.indexOf(m.id) + 1}
-                      </span>
-                    )}
-                  </button>
+                    item={m}
+                    orderNumber={orderIdx >= 0 ? orderIdx + 1 : null}
+                    onToggle={() => toggleInBook(builderBook, m.id)}
+                  />
                 );
               })}
             </div>
@@ -220,23 +623,14 @@ export default function MediaTab({ model, onToast }: Props) {
                   const m = media.find((x) => x.id === pid);
                   if (!m) return null;
                   return (
-                    <div key={pid} className="relative">
-                      <img src={m.url} alt="" className="w-14 h-[75px] rounded-md object-cover border border-[#E5E5E5]" />
-                      <div className="absolute -top-1.5 -right-1.5 flex gap-0.5">
-                        <button
-                          onClick={() => moveInBook(builderBook, pid, -1)}
-                          disabled={i === 0}
-                          className="w-4 h-4 rounded-full bg-[#111111] text-white text-[8px] flex items-center justify-center disabled:opacity-30"
-                          aria-label="Sposta avanti"
-                        >←</button>
-                        <button
-                          onClick={() => moveInBook(builderBook, pid, 1)}
-                          disabled={i === builderBook.photoIds.length - 1}
-                          className="w-4 h-4 rounded-full bg-[#111111] text-white text-[8px] flex items-center justify-center disabled:opacity-30"
-                          aria-label="Sposta indietro"
-                        >→</button>
-                      </div>
-                    </div>
+                    <BookOrderThumb
+                      key={pid}
+                      item={m}
+                      canMoveLeft={i > 0}
+                      canMoveRight={i < builderBook.photoIds.length - 1}
+                      onMoveLeft={() => moveInBook(builderBook, pid, -1)}
+                      onMoveRight={() => moveInBook(builderBook, pid, 1)}
+                    />
                   );
                 })}
                 <button
@@ -249,9 +643,83 @@ export default function MediaTab({ model, onToast }: Props) {
             )}
           </div>
         ) : (
-          <p className="text-[12px] text-[#B0B0B0]">Seleziona un book per comporlo, oppure creane uno nuovo.</p>
+          <p className="text-[12px] text-[#8A8A8A]">
+            {books.length === 0
+              ? 'Nessun book creato. Crea un nuovo book per selezionare foto e video.'
+              : 'Seleziona un book per comporlo, oppure creane uno nuovo.'}
+          </p>
         )}
       </div>
+
+      {activeLightboxItem && lightboxIdx !== null && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/95 flex items-center justify-center p-4 sm:p-8"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Anteprima media ${model.name}`}
+          onClick={() => setLightboxIdx(null)}
+        >
+          <div className="absolute top-4 left-4 right-4 flex items-center justify-between text-white/85 pointer-events-none">
+            <span className="text-[12.5px] font-medium tabular-nums">
+              {model.name} · {lightboxIdx + 1} / {filtered.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => setLightboxIdx(null)}
+              aria-label="Chiudi anteprima"
+              className="pointer-events-auto w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {filtered.length > 1 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxIdx((i) => (i === null ? null : (i - 1 + filtered.length) % filtered.length));
+              }}
+              aria-label="Media precedente"
+              className="absolute left-3 sm:left-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+          )}
+
+          {activeLightboxItem.kind === 'video' ? (
+            <video
+              src={activeLightboxItem.url}
+              controls
+              autoPlay
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[85vh] max-w-[90vw] w-auto h-auto object-contain rounded-sm shadow-2xl bg-black"
+            />
+          ) : (
+            <img
+              src={activeLightboxItem.url}
+              alt={`${model.name} — ${lightboxIdx + 1}`}
+              referrerPolicy="no-referrer"
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[85vh] max-w-[90vw] w-auto h-auto object-contain rounded-sm shadow-2xl"
+            />
+          )}
+
+          {filtered.length > 1 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxIdx((i) => (i === null ? null : (i + 1) % filtered.length));
+              }}
+              aria-label="Media successivo"
+              className="absolute right-3 sm:right-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          )}
+        </div>
+      )}
 
       {newBookOpen && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">

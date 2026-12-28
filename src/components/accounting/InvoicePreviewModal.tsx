@@ -1,16 +1,22 @@
 import { useState } from 'react';
 import {
-  Check, CheckCircle2, Copy, Printer, Sparkles, X, AlertTriangle,
+  Check, CheckCircle2, Copy, Pencil, Plus, Printer, Save, Sparkles, Trash2, X, AlertTriangle,
 } from 'lucide-react';
 import type { AgencySettings } from '../../lib/types';
 import type { BookingProject } from '../../lib/bookingTypes';
 import {
+  computeDueDate,
+  DEFAULT_PAYMENT_TERMS_OPTIONS,
   formatMoney,
   getInvoiceDaysOverdue,
   getInvoiceLineSection,
   getInvoiceSectionTotals,
   type BankAccount,
   type Invoice,
+  type InvoiceLine,
+  type InvoiceLineSection,
+  type InvoiceStatus,
+  type PaymentTerms,
 } from '../../lib/accountingTypes';
 import { generatePaymentReminder } from '../../lib/accountingAi';
 import { ACCOUNTING_TODAY } from '../../lib/accountingSeed';
@@ -20,9 +26,13 @@ interface Props {
   bankAccount: BankAccount | undefined;
   settings: AgencySettings;
   projects: BookingProject[];
+  paymentTermsOptions?: string[];
   initialShowReminder?: boolean;
+  initialEditMode?: boolean;
   onConfirmInvoice: (invoiceId: string, invoiceNumber: string, issueDate: string) => void;
   onTogglePaid: (invoiceId: string, paid: boolean, paidDate?: string) => void;
+  onUpdateInvoice?: (invoice: Invoice) => void;
+  onDeleteInvoice?: (invoiceId: string) => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -32,9 +42,13 @@ export default function InvoicePreviewModal({
   bankAccount,
   settings,
   projects,
+  paymentTermsOptions = [],
   initialShowReminder = false,
+  initialEditMode = false,
   onConfirmInvoice,
   onTogglePaid,
+  onUpdateInvoice,
+  onDeleteInvoice,
   onClose,
   onToast,
 }: Props) {
@@ -46,11 +60,109 @@ export default function InvoicePreviewModal({
     initialShowReminder ? generatePaymentReminder(invoice, bankAccount, settings, projects) : null,
   );
   const [copiedField, setCopiedField] = useState<'subject' | 'body' | null>(null);
+  const [editMode, setEditMode] = useState(initialEditMode);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const [editNumber, setEditNumber] = useState(invoice.invoiceNumber);
+  const [editIssueDate, setEditIssueDate] = useState(invoice.issueDate);
+  const [editPaymentTerms, setEditPaymentTerms] = useState<PaymentTerms>(invoice.paymentTerms);
+  const [editStatus, setEditStatus] = useState<InvoiceStatus>(invoice.status);
+  const [editVatPct, setEditVatPct] = useState<number>(invoice.vatPct);
+  const [editNotes, setEditNotes] = useState(invoice.notes ?? '');
+  const [editLines, setEditLines] = useState<InvoiceLine[]>(() => invoice.lines.map((l) => ({ ...l })));
+
+  const startEditMode = () => {
+    setEditNumber(invoice.invoiceNumber);
+    setEditIssueDate(invoice.issueDate);
+    setEditPaymentTerms(invoice.paymentTerms);
+    setEditStatus(invoice.status);
+    setEditVatPct(invoice.vatPct);
+    setEditNotes(invoice.notes ?? '');
+    setEditLines(invoice.lines.map((l) => ({ ...l })));
+    setEditMode(true);
+  };
+
+  const editSubtotal = Math.round(editLines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0) * 100) / 100;
+  const editVatAmount = Math.round(editSubtotal * (Math.max(0, editVatPct) / 100) * 100) / 100;
+  const editTotal = Math.round((editSubtotal + editVatAmount) * 100) / 100;
+  const editDueDate = computeDueDate(editIssueDate, editPaymentTerms);
+
+  const updateEditLine = (lineId: string, patch: Partial<InvoiceLine>) => {
+    setEditLines((prev) =>
+      prev.map((l) => {
+        if (l.id !== lineId) return l;
+        const next = { ...l, ...patch };
+        if (patch.section) {
+          next.isAgencyFee = patch.section === 'agency_fee';
+        }
+        return next;
+      }),
+    );
+  };
+
+  const addEditLine = () => {
+    setEditLines((prev) => [
+      ...prev,
+      {
+        id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        description: 'Nuova voce fattura',
+        category: 'work_day',
+        amount: 0,
+        section: 'honorarium',
+        isAgencyFee: false,
+      },
+    ]);
+  };
+
+  const removeEditLine = (lineId: string) => {
+    setEditLines((prev) => prev.filter((l) => l.id !== lineId));
+  };
+
+  const saveEdit = () => {
+    if (!onUpdateInvoice) return;
+    const cleanLines = editLines.map((l) => ({
+      ...l,
+      description: l.description.trim() || 'Voce',
+      amount: Math.max(0, Math.round((Number(l.amount) || 0) * 100) / 100),
+    }));
+    const subtotal = Math.round(cleanLines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+    const safeVat = Math.max(0, Math.min(100, Number(editVatPct) || 0));
+    const vatAmount = Math.round(subtotal * (safeVat / 100) * 100) / 100;
+    const total = Math.round((subtotal + vatAmount) * 100) / 100;
+    const updated: Invoice = {
+      ...invoice,
+      invoiceNumber: editNumber.trim() || invoice.invoiceNumber,
+      issueDate: editIssueDate || invoice.issueDate,
+      paymentTerms: editPaymentTerms,
+      dueDate: computeDueDate(editIssueDate || invoice.issueDate, editPaymentTerms),
+      status: editStatus,
+      paidDate: editStatus === 'paid' ? (invoice.paidDate ?? ACCOUNTING_TODAY) : undefined,
+      vatPct: safeVat,
+      notes: editNotes.trim() || undefined,
+      lines: cleanLines,
+      subtotal,
+      vatAmount,
+      total,
+    };
+    onUpdateInvoice(updated);
+    setConfirmNum(updated.invoiceNumber);
+    setConfirmDate(updated.issueDate);
+    setEditMode(false);
+  };
 
   const overdueDays = getInvoiceDaysOverdue(invoice, ACCOUNTING_TODAY);
   const feeLines = invoice.lines.filter((l) => getInvoiceLineSection(l) !== 'expense');
   const expenseLines = invoice.lines.filter((l) => getInvoiceLineSection(l) === 'expense');
   const sectionTotals = getInvoiceSectionTotals(invoice);
+  const linkedProjects = invoice.projectIds
+    .map((pid) => projects.find((p) => p.id === pid))
+    .filter((p): p is BookingProject => Boolean(p));
+  const linkedProjectTitles = linkedProjects.map((p) => p.title);
+  const projectRefLabel = linkedProjectTitles.join(', ');
+  const brandRefLabel = invoice.brandClient?.trim() ||
+    Array.from(new Set(linkedProjects.map((p) => p.client.trim()).filter(Boolean))).join(', ');
+  const hasDistinctBrand =
+    Boolean(brandRefLabel) && brandRefLabel.toLowerCase() !== invoice.client.trim().toLowerCase();
 
   const openReminder = () => {
     setReminderCopy(generatePaymentReminder(invoice, bankAccount, settings, projects));
@@ -91,7 +203,48 @@ export default function InvoicePreviewModal({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {invoice.status === 'issued' && (
+            {onUpdateInvoice && !editMode && (
+              <button
+                onClick={startEditMode}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-semibold text-[#111111] hover:border-[#111111]"
+              >
+                <Pencil className="w-3.5 h-3.5" /> Modifica
+              </button>
+            )}
+            {onDeleteInvoice && (
+              confirmDelete ? (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-50 border border-red-200 text-[11.5px]">
+                  <span className="font-semibold text-red-800">Eliminare?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteInvoice(invoice.id);
+                      onClose();
+                    }}
+                    className="px-2 py-0.5 rounded bg-red-600 text-white font-semibold hover:bg-red-700"
+                  >
+                    Sì
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="px-2 py-0.5 rounded bg-white border border-red-200 text-red-800"
+                  >
+                    No
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-medium text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200"
+                  title="Elimina fattura e scollega le transazioni"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Elimina
+                </button>
+              )
+            )}
+            {invoice.status === 'issued' && !editMode && (
               <button
                 onClick={openReminder}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#111111] text-[11.5px] font-semibold text-[#111111] bg-white hover:bg-[#F8F8F7]"
@@ -99,12 +252,14 @@ export default function InvoicePreviewModal({
                 <Sparkles className="w-3.5 h-3.5" /> Genera Sollecito Cortese
               </button>
             )}
-            <button
-              onClick={() => window.print()}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-medium text-[#111111] hover:bg-[#F8F8F7]"
-            >
-              <Printer className="w-3.5 h-3.5" /> Stampa / PDF
-            </button>
+            {!editMode && (
+              <button
+                onClick={() => window.print()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-medium text-[#111111] hover:bg-[#F8F8F7]"
+              >
+                <Printer className="w-3.5 h-3.5" /> Stampa / PDF
+              </button>
+            )}
             <button onClick={onClose} className="p-1.5 rounded-md hover:bg-[#E5E5E5]/60" aria-label="Chiudi">
               <X className="w-4 h-4 text-[#6B6B6B]" />
             </button>
@@ -112,8 +267,174 @@ export default function InvoicePreviewModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5 bg-[#F8F8F7] print:bg-white print:p-0">
+          {editMode && onUpdateInvoice && (
+            <div className="rounded-xl border border-[#111111]/25 bg-white p-5 space-y-4 print:hidden">
+              <div className="flex items-center justify-between border-b border-[#EFEFED] pb-3">
+                <div>
+                  <h3 className="text-[14px] font-semibold text-[#111111]">Modifica Fattura</h3>
+                  <p className="text-[11.5px] text-[#8A8A8A]">
+                    Aggiorna righe, importi, termini di pagamento, IVA e stato con ricalcolo immediato dei totali.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditMode(false)}
+                  className="text-[11.5px] font-medium text-[#6B6B6B] hover:text-[#111111]"
+                >
+                  Chiudi editor
+                </button>
+              </div>
+
+              <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div>
+                  <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">Numero</label>
+                  <input
+                    value={editNumber}
+                    onChange={(e) => setEditNumber(e.target.value)}
+                    className="w-full px-3 py-1.5 text-[12.5px] font-semibold bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">Data Emissione</label>
+                  <input
+                    type="date"
+                    value={editIssueDate}
+                    onChange={(e) => setEditIssueDate(e.target.value)}
+                    className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">Termini (Scad. {editDueDate})</label>
+                  <select
+                    value={editPaymentTerms}
+                    onChange={(e) => setEditPaymentTerms(e.target.value as PaymentTerms)}
+                    className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111]"
+                  >
+                    {Array.from(
+                      new Set([
+                        ...(paymentTermsOptions.length > 0 ? paymentTermsOptions : DEFAULT_PAYMENT_TERMS_OPTIONS),
+                        ...(editPaymentTerms ? [editPaymentTerms] : []),
+                      ]),
+                    ).map((term) => (
+                      <option key={term} value={term}>
+                        {term}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">Stato</label>
+                  <select
+                    value={editStatus}
+                    onChange={(e) => setEditStatus(e.target.value as InvoiceStatus)}
+                    className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111]"
+                  >
+                    <option value="draft">Draft</option>
+                    <option value="issued">Not Paid (Emessa)</option>
+                    <option value="paid">Paid (Incassata)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">IVA (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={editVatPct}
+                    onChange={(e) => setEditVatPct(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111] tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A]">Righe Fattura ({editLines.length})</label>
+                  <button
+                    type="button"
+                    onClick={addEditLine}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E5E5E5] text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                  >
+                    <Plus className="w-3 h-3" /> Aggiungi riga
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {editLines.map((line) => (
+                    <div key={line.id} className="grid grid-cols-[1fr_140px_115px_32px] gap-2 items-center">
+                      <input
+                        value={line.description}
+                        onChange={(e) => updateEditLine(line.id, { description: e.target.value })}
+                        placeholder="Descrizione voce…"
+                        className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111]"
+                      />
+                      <select
+                        value={getInvoiceLineSection(line)}
+                        onChange={(e) => updateEditLine(line.id, { section: e.target.value as InvoiceLineSection })}
+                        className="px-2 py-1.5 text-[11.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none"
+                      >
+                        <option value="honorarium">Onorario</option>
+                        <option value="agency_fee">Agency Fee</option>
+                        <option value="expense">Rimborso Spesa</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={line.amount}
+                        onChange={(e) => updateEditLine(line.id, { amount: Number(e.target.value) || 0 })}
+                        className="px-2.5 py-1.5 text-[12px] text-right font-semibold tabular-nums bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeEditLine(line.id)}
+                        className="p-1.5 text-[#B0B0B0] hover:text-red-600 rounded hover:bg-red-50"
+                        aria-label="Elimina riga"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">Note Fattura</label>
+                <textarea
+                  rows={2}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  className="w-full px-3 py-2 text-[12px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111] resize-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EFEFED]">
+                <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#6B6B6B]">
+                  <span>Imponibile: <strong className="text-[#111111] tabular-nums">{formatMoney(editSubtotal, invoice.currency)}</strong></span>
+                  <span>IVA ({editVatPct}%): <strong className="text-[#111111] tabular-nums">{formatMoney(editVatAmount, invoice.currency)}</strong></span>
+                  <span className="text-[13.5px]">Totale: <strong className="text-[#111111] tabular-nums">{formatMoney(editTotal, invoice.currency)}</strong></span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditMode(false)}
+                    className="px-3.5 py-2 rounded-lg border border-[#E5E5E5] text-[12px] font-semibold text-[#6B6B6B] hover:text-[#111111]"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveEdit}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A]"
+                  >
+                    <Save className="w-3.5 h-3.5" /> Salva Modifiche
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Confirm Draft or Toggle Paid Controls */}
-          {invoice.status === 'draft' && (
+          {!editMode && invoice.status === 'draft' && (
             <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 flex flex-wrap items-end gap-3 print:hidden">
               <div>
                 <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
@@ -145,7 +466,7 @@ export default function InvoicePreviewModal({
             </div>
           )}
 
-          {invoice.status !== 'draft' && (
+          {!editMode && invoice.status !== 'draft' && (
             <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
               <div className="text-[12px]">
                 <p className="font-semibold text-[#111111]">Gestione Incasso</p>
@@ -265,6 +586,18 @@ export default function InvoicePreviewModal({
                 <p className="text-[15px] font-semibold text-[#111111]">{invoice.client}</p>
                 <p className="text-[#6B6B6B] mt-0.5">{invoice.clientAddress}</p>
                 <p className="text-[#6B6B6B] mt-0.5">P.IVA / VAT: {invoice.clientVat}</p>
+                {hasDistinctBrand && (
+                  <p className="text-[#111111] font-medium mt-2">
+                    Rif. Brand / Referente:{' '}
+                    <span className="font-semibold">{brandRefLabel}</span>
+                  </p>
+                )}
+                {projectRefLabel && (
+                  <p className={`text-[#111111] font-medium ${hasDistinctBrand ? 'mt-0.5' : 'mt-2'}`}>
+                    {linkedProjectTitles.length === 1 ? 'Rif. Progetto:' : 'Rif. Progetti:'}{' '}
+                    <span className="font-semibold">{projectRefLabel}</span>
+                  </p>
+                )}
               </div>
               <div className="sm:text-right">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-1">Coordinate Bancarie</p>
@@ -273,6 +606,24 @@ export default function InvoicePreviewModal({
                 <p className="text-[#6B6B6B] text-[11.5px]">BIC/SWIFT: {bankAccount?.bic ?? 'BCITITMM'}</p>
               </div>
             </div>
+
+            {(projectRefLabel || hasDistinctBrand) && (
+              <div className="rounded-lg bg-[#F8F8F7] border border-[#E5E5E5] px-4 py-2.5 text-[12px] text-[#525252] print:bg-neutral-50">
+                <strong className="text-[#111111]">Causale:</strong> Prestazioni professionali, onorari ed eventuali rimborsi spese relativi{' '}
+                {projectRefLabel ? (
+                  <>
+                    {linkedProjectTitles.length === 1 ? 'al progetto' : 'ai progetti'}{' '}
+                    <strong className="text-[#111111]">{projectRefLabel}</strong>
+                  </>
+                ) : null}
+                {hasDistinctBrand ? (
+                  <>
+                    {projectRefLabel ? ' — ' : ''}Brand: <strong className="text-[#111111]">{brandRefLabel}</strong>
+                  </>
+                ) : null}
+                .
+              </div>
+            )}
 
             <div className="space-y-6">
               {/* Section 1: Onorari & Agency Fee */}
@@ -294,6 +645,8 @@ export default function InvoicePreviewModal({
                     ) : (
                       feeLines.map((line) => {
                         const isFee = getInvoiceLineSection(line) === 'agency_fee';
+                        const isWorkDayUsages = !isFee && line.category === 'work_day_usages';
+                        const isBuyout = !isFee && line.category === 'buyout';
                         return (
                           <tr key={line.id}>
                             <td className="py-3 pr-4 text-[#111111]">
@@ -303,10 +656,20 @@ export default function InvoicePreviewModal({
                                   className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
                                     isFee
                                       ? 'bg-neutral-100 text-neutral-700 border-neutral-300'
-                                      : 'bg-[#111111] text-white border-[#111111]'
+                                      : isWorkDayUsages
+                                        ? 'bg-indigo-50 text-indigo-800 border-indigo-200 uppercase tracking-wide'
+                                        : isBuyout
+                                          ? 'bg-violet-50 text-violet-800 border-violet-200'
+                                          : 'bg-[#111111] text-white border-[#111111]'
                                   }`}
                                 >
-                                  {isFee ? 'Agency Fee' : 'Onorario'}
+                                  {isFee
+                                    ? 'Agency Fee'
+                                    : isWorkDayUsages
+                                      ? 'WORK DAY + USAGES'
+                                      : isBuyout
+                                        ? 'Usage / Buyout'
+                                        : 'Onorario'}
                                 </span>
                               </div>
                             </td>

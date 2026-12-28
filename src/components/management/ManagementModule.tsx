@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertTriangle, Check, Copy, Globe, ShieldCheck, SlidersHorizontal, Sparkles, Users, X,
+  AlertTriangle, ArrowRight, Check, Copy, Globe, ShieldCheck, SlidersHorizontal, Sparkles, Users, X,
 } from 'lucide-react';
 import type { AgencySettings, Model } from '../../lib/types';
 import type { AccountingState } from '../../lib/accountingTypes';
@@ -63,12 +63,19 @@ interface Props {
   complianceOpen: boolean;
   onComplianceOpenChange: (open: boolean) => void;
   onUpdateModelGovernance: (modelId: string, patch: Partial<ModelGovernanceRecord>) => void;
+  onUpdateModelBoard?: (modelId: string, board: 'Women' | 'Men') => void;
   onCreateDepartment: (dept: Omit<Department, 'id'>) => string;
   onUpdateDivisions: (next: WebsiteDivision[]) => void;
   onUpdateConfig: (next: AgencyConfig) => void;
+  onRenameConfigItem?: (
+    field: import('../../lib/managementTypes').ManagedConfigListKey,
+    oldValue: string,
+    newValue: string,
+  ) => void;
   onSelectSimulatedUser: (userId: string) => void;
   onUpdatePermission: (userId: string, key: PermissionPolicyKey, level: PermissionLevel) => void;
   onToggleUserDepartment: (userId: string, deptId: string) => void;
+  onOpenModelDocs?: (model: Model, highlightDocTypes?: string[]) => void;
   onToast: (msg: string) => void;
 }
 
@@ -86,12 +93,15 @@ export default function ManagementModule({
   complianceOpen,
   onComplianceOpenChange,
   onUpdateModelGovernance,
+  onUpdateModelBoard,
   onCreateDepartment,
   onUpdateDivisions,
   onUpdateConfig,
+  onRenameConfigItem,
   onSelectSimulatedUser,
   onUpdatePermission,
   onToggleUserDepartment,
+  onOpenModelDocs,
   onToast,
 }: Props) {
   const [selectedAlert, setSelectedAlert] = useState<{
@@ -339,6 +349,7 @@ export default function ManagementModule({
               commissionPermission={activeUser.permissions.ChangeModelCommission}
               deletePermission={activeUser.permissions.DeleteModels}
               onUpdateModelGovernance={onUpdateModelGovernance}
+              onUpdateModelBoard={onUpdateModelBoard}
               onCreateDepartment={onCreateDepartment}
               onToast={onToast}
             />
@@ -362,6 +373,7 @@ export default function ManagementModule({
               section={configSection}
               onSectionChange={onConfigSectionChange}
               onUpdateConfig={onUpdateConfig}
+              onRenameConfigItem={onRenameConfigItem}
               onToast={onToast}
             />
           )}
@@ -408,10 +420,29 @@ export default function ManagementModule({
                 ) : (
                   complianceAlerts.map((al) => {
                     const active = selectedAlert?.alert.model.id === al.model.id;
+                    const flaggedDocTypes = Array.from(
+                      new Set(
+                        al.issues
+                          .map((i) => i.docType)
+                          .filter((t): t is NonNullable<typeof t> => Boolean(t)),
+                      ),
+                    );
+                    const openModelDocs = () => {
+                      onOpenModelDocs?.(al.model, flaggedDocTypes);
+                    };
                     return (
                       <div
                         key={al.model.id}
-                        className={`rounded-xl border p-4 bg-white space-y-2 ${
+                        role="button"
+                        tabIndex={0}
+                        onClick={openModelDocs}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openModelDocs();
+                          }
+                        }}
+                        className={`rounded-xl border p-4 bg-white space-y-2 transition-all cursor-pointer hover:border-[#111111] hover:shadow-sm ${
                           al.severity === 'critical'
                             ? 'border-red-300'
                             : 'border-amber-200'
@@ -439,21 +470,48 @@ export default function ManagementModule({
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-1">
-                          {al.missingItems.map((it) => (
-                            <span key={it} className="px-2 py-0.5 rounded bg-red-50 border border-red-200 text-red-700 text-[10px] font-medium">
-                              {it}
+                          {al.issues.map((issue) => (
+                            <span
+                              key={issue.label}
+                              className={`px-2 py-0.5 rounded border text-[10px] font-medium ${
+                                issue.severity === 'critical'
+                                  ? 'bg-red-50 border-red-200 text-red-700'
+                                  : 'bg-amber-50 border-amber-200 text-amber-800'
+                              }`}
+                            >
+                              {issue.label}
                             </span>
                           ))}
                         </div>
-                        <div className="flex gap-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {onOpenModelDocs && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openModelDocs();
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[11px] font-semibold hover:bg-[#2A2A2A] transition-colors"
+                            >
+                              Apri Scheda &amp; Documenti <ArrowRight className="w-3 h-3" />
+                            </button>
+                          )}
                           <button
-                            onClick={() => setSelectedAlert({ alert: al, recipient: 'model' })}
-                            className="px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[11px] font-semibold"
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedAlert({ alert: al, recipient: 'model' });
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                           >
                             Sollecito Modella
                           </button>
                           <button
-                            onClick={() => setSelectedAlert({ alert: al, recipient: 'mother_agency' })}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedAlert({ alert: al, recipient: 'mother_agency' });
+                            }}
                             className="px-2.5 py-1 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                           >
                             Sollecito Mother Agency

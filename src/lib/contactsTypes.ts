@@ -1,5 +1,6 @@
 import type { PaymentTerms } from './accountingTypes';
 import type { ProductCategory } from './usageRightsTypes';
+import { isSeedDisabled } from './seedControl';
 
 export const CONTACTS_STORAGE_KEY = 'maison_nova_contacts_v1';
 
@@ -24,7 +25,7 @@ export interface ClientBrand {
   id: string;
   name: string;
   legalName?: string;
-  category: ProductCategory;
+  clientType: string;
   vatNumber: string;
   sdiOrPec?: string;
   billingAddress: string;
@@ -80,7 +81,7 @@ export function createInitialContactsState(): ContactsState {
       {
         id: 'cli-prada',
         name: 'Prada',
-        category: 'Luxury Fashion',
+        clientType: 'Brand',
         vatNumber: 'IT10115350158',
         billingAddress: 'Via Antonio Fogazzaro 28, 20135 Milano MI',
         defaultPaymentTerms: 'NET 30',
@@ -93,7 +94,7 @@ export function createInitialContactsState(): ContactsState {
       {
         id: 'cli-dior',
         name: 'Dior',
-        category: 'Luxury Fashion',
+        clientType: 'Brand',
         vatNumber: 'FR12552016552',
         billingAddress: '30 Avenue Montaigne, 75008 Paris, France',
         defaultPaymentTerms: 'NET 30',
@@ -106,7 +107,7 @@ export function createInitialContactsState(): ContactsState {
       {
         id: 'cli-apria',
         name: 'Apria Healthcare',
-        category: 'Cosmetica / Skincare',
+        clientType: 'Brand',
         vatNumber: 'IT09812340961',
         billingAddress: 'Corso Buenos Aires 54, 20124 Milano MI',
         defaultPaymentTerms: 'NET 60',
@@ -119,7 +120,7 @@ export function createInitialContactsState(): ContactsState {
       {
         id: 'cli-gap',
         name: 'Gap Multimedia',
-        category: 'Eyewear',
+        clientType: 'Casa di produzione',
         vatNumber: 'IT07245610964',
         billingAddress: 'Via Tortona 37, 20144 Milano MI',
         defaultPaymentTerms: 'NET 30',
@@ -226,7 +227,7 @@ export function createEmptyContactsState(): ContactsState {
 export function loadContactsState(): ContactsState {
   try {
     const raw = localStorage.getItem(CONTACTS_STORAGE_KEY);
-    if (!raw) return createInitialContactsState();
+    if (!raw) return isSeedDisabled() ? createEmptyContactsState() : createInitialContactsState();
     const parsed = JSON.parse(raw) as Partial<ContactsState>;
     return {
       clients: Array.isArray(parsed.clients) ? parsed.clients : [],
@@ -234,7 +235,7 @@ export function loadContactsState(): ContactsState {
       motherAgencies: Array.isArray(parsed.motherAgencies) ? parsed.motherAgencies : [],
     };
   } catch {
-    return createInitialContactsState();
+    return isSeedDisabled() ? createEmptyContactsState() : createInitialContactsState();
   }
 }
 

@@ -51,22 +51,36 @@ export interface ProjectExpense {
   id: string;
   label: string;
   amount: number;
-  category: 'Travel' | 'Accommodation' | 'Styling' | 'Catering' | 'Other';
+  category: string;
 }
+
+export const PRIMARY_EVENT_TYPES: BookingEventType[] = ['casting', 'option', 'job'];
 
 export interface BookingProject {
   id: string;
+  /** Brand / Cliente finale del progetto o referente esterno */
   client: string;
+  /** Cliente intestatario fattura (Billing Client) in Accounting */
+  billingClient?: string;
   title: string;
   category: string;
+  productCategory?: string;
+  department?: string;
   booker: string;
-  estimatedFee: number;
   commissionPct: number;
   expenses: ProjectExpense[];
   recipients: string[];
   packageIds: string[];
+  modelIds?: string[];
   notes: string;
   createdAt: string;
+}
+
+export function getProjectBillingClient(
+  project?: Pick<BookingProject, 'client' | 'billingClient'> | null,
+): string {
+  if (!project) return '';
+  return (project.billingClient || project.client || '').trim();
 }
 
 export interface BookingState {
@@ -138,6 +152,10 @@ export function formatIsoDate(date: Date): string {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getTodayIso(): string {
+  return formatIsoDate(new Date());
 }
 
 export function addDays(iso: string, days: number): string {

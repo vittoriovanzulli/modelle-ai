@@ -1,13 +1,40 @@
 import { useEffect, useState } from 'react';
-import { supabase } from './supabase';
-import type { AgencySettings, Model, Package, PackageVote } from './types';
-import { buildCastings, buildOptions } from './mock';
+import { isSupabaseConfigured, supabase } from './supabase';
+import {
+  EYE_COLORS,
+  HAIR_COLORS,
+  HAIRSTYLES,
+  isValidBoard,
+  normalizeEyeColor,
+  normalizeHairColor,
+  normalizeHairstyle,
+  normalizeRosterDepartments,
+  type AgencySettings,
+  type Board,
+  type Model,
+  type Package,
+  type PackageVote,
+  type RosterDepartment,
+} from './types';
 import { decorate } from './lookalike';
 import { SEED_MODELS } from './seedData';
 
+const SEED_BY_ID = new Map(SEED_MODELS.map((m) => [m.id, m]));
 const SEED_ETHNICITY_BY_ID = new Map(
   SEED_MODELS.map((m) => [m.id, m.ethnicity ?? '']),
 );
+const VALID_HAIR_SET = new Set<string>(HAIR_COLORS);
+const VALID_EYE_SET = new Set<string>(EYE_COLORS);
+const VALID_HAIRSTYLE_SET = new Set<string>(HAIRSTYLES);
+
+const EMPTY_TRAITS: Model['traits'] = {
+  tattoos: false,
+  piercings: false,
+  scars: false,
+  freckles: false,
+  teeth: false,
+  sport: false,
+};
 
 function modelToRaw(m: Model): RawModel {
   return {
@@ -15,6 +42,7 @@ function modelToRaw(m: Model): RawModel {
     slug: m.slug,
     name: m.name,
     division: m.division,
+    departments: normalizeRosterDepartments(m.departments),
     status: m.status,
     status_note: m.statusNote,
     city: m.city,
@@ -31,16 +59,27 @@ function modelToRaw(m: Model): RawModel {
     cover: m.cover,
     photos: m.photos,
     polaroids: m.polaroids,
+    polaroid_categories: m.polaroidCategories,
     video_url: m.videoUrl,
     instagram: m.instagram,
+    instagram_followers: m.instagramFollowers,
     tiktok: m.tiktok,
+    tiktok_followers: m.tiktokFollowers,
+    youtube_url: m.youtubeUrl,
+    website_url: m.websiteUrl,
+    models_com_url: m.modelsComUrl,
+    social_notes: m.socialNotes,
     passport_expiry: m.passportExpiry,
     visa_expiry: m.visaExpiry,
     sizes: m.sizes,
+    castings: m.castings,
+    options: m.options,
     booker: m.booker,
+    booker_id: m.bookerId,
+    booker_name: m.bookerName ?? m.booker,
     weight_kg: m.weightKg,
     cup: m.cup,
-    hair_length: m.hairLength,
+    hairstyle: m.hairstyle,
     traits: m.traits,
     email: m.email,
     phone: m.phone,
@@ -71,30 +110,98 @@ function modelToRaw(m: Model): RawModel {
 }
 
 function rawToModel(r: RawModel, i: number): Model {
-  const base = decorate(
-    {
-      ...r,
-      statusNote: r.status_note ?? '',
-      heightCm: r.height_cm ?? 175,
-      motherAgency: r.mother_agency ?? '',
-      videoUrl: r.video_url ?? '',
-      passportExpiry: r.passport_expiry ?? null,
-      visaExpiry: r.visa_expiry ?? null,
-      photos: Array.isArray(r.photos) ? (r.photos as string[]) : [],
-      polaroids: Array.isArray(r.polaroids) ? (r.polaroids as string[]) : [],
-      sizes: (r.sizes as Model['sizes']) ?? { it: '40', us: '4', uk: '8' },
-      castings: buildCastings(r as unknown as Model),
-      options: buildOptions(r as unknown as Model),
-    } as unknown as Model,
-    i,
-  );
+  const seed = SEED_BY_ID.get(r.id);
+  const rawDivisionStr = String(r.division ?? '');
+  const seedBoard: Board = seed && isValidBoard(seed.division) ? seed.division : 'Women';
+  const resolvedBoard: Board = isValidBoard(rawDivisionStr)
+    ? rawDivisionStr
+    : seed
+      ? seedBoard
+      : 'Women';
+  const rawDepts = normalizeRosterDepartments(r.departments);
+  let resolvedDepartments: RosterDepartment[] = rawDepts;
+  if (resolvedDepartments.length === 0) {
+    if (rawDivisionStr === 'New Faces') {
+      resolvedDepartments = ['New Faces'];
+    } else if (rawDivisionStr === 'Direct') {
+      resolvedDepartments = ['Image'];
+    } else if (seed && Array.isArray(seed.departments) && seed.departments.length > 0) {
+      resolvedDepartments = normalizeRosterDepartments(seed.departments);
+    } else if (seed) {
+      resolvedDepartments = ['Main'];
+    }
+  }
+  const cleanedTags = Array.isArray(r.tags)
+    ? r.tags.filter((t) => t !== 'New Faces')
+    : [];
+
+  const rawBase = {
+    ...r,
+    division: resolvedBoard,
+    departments: resolvedDepartments,
+    statusNote: r.status_note ?? '',
+    heightCm: typeof r.height_cm === 'number' ? r.height_cm : (seed ? 175 : 0),
+    bust: typeof r.bust === 'number' ? r.bust : 0,
+    waist: typeof r.waist === 'number' ? r.waist : 0,
+    hips: typeof r.hips === 'number' ? r.hips : 0,
+    shoe: r.shoe ?? '',
+    motherAgency: r.mother_agency ?? '',
+    videoUrl: r.video_url ?? '',
+    passportExpiry: r.passport_expiry ?? null,
+    visaExpiry: r.visa_expiry ?? null,
+    photos: Array.isArray(r.photos) ? (r.photos as string[]) : [],
+    polaroids: Array.isArray(r.polaroids) ? (r.polaroids as string[]) : [],
+    polaroidCategories:
+      r.polaroid_categories && typeof r.polaroid_categories === 'object'
+        ? { ...r.polaroid_categories }
+        : r.polaroidCategories && typeof r.polaroidCategories === 'object'
+          ? { ...r.polaroidCategories }
+          : {},
+    sizes: (r.sizes as Model['sizes']) ?? (seed ? { it: '40', us: '4', uk: '8' } : { it: '', us: '', uk: '' }),
+    castings: Array.isArray(r.castings) ? r.castings : [],
+    options: Array.isArray(r.options) ? r.options : [],
+    tags: cleanedTags,
+    description: r.description ?? '',
+    cover: r.cover ?? '',
+    city: r.city ?? '',
+  } as unknown as Model;
+
+  const base = seed ? decorate(rawBase, i) : rawBase;
+  const rawHair = r.hair ?? '';
+  const rawEyes = r.eyes ?? '';
+  const rawStyle = r.hairstyle ?? r.hair_length ?? '';
+  const nextHair = seed
+    ? (VALID_HAIR_SET.has(rawHair) ? rawHair : seed.hair ?? normalizeHairColor(rawHair))
+    : rawHair;
+  const nextEyes = seed
+    ? (VALID_EYE_SET.has(rawEyes) ? rawEyes : seed.eyes ?? normalizeEyeColor(rawEyes))
+    : rawEyes;
+  const nextHairstyle = seed
+    ? (VALID_HAIRSTYLE_SET.has(rawStyle)
+        ? normalizeHairstyle(rawStyle)
+        : seed.hairstyle
+          ? normalizeHairstyle(seed.hairstyle)
+          : normalizeHairstyle(rawStyle || base.hairstyle))
+    : (rawStyle as Model['hairstyle']);
+
+  const resolvedBooker =
+    typeof r.booker === 'string'
+      ? r.booker
+      : typeof r.booker_name === 'string'
+        ? r.booker_name
+        : (seed ? base.booker : '');
+
   return {
     ...base,
-    booker: r.booker ?? base.booker,
-    weightKg: typeof r.weight_kg === 'number' ? r.weight_kg : base.weightKg,
-    cup: r.cup ?? base.cup,
-    hairLength: (r.hair_length as Model['hairLength']) ?? base.hairLength,
-    traits: (r.traits as Model['traits']) ?? base.traits,
+    hair: nextHair,
+    eyes: nextEyes,
+    booker: resolvedBooker,
+    bookerId: r.booker_id ?? r.bookerId ?? '',
+    bookerName: r.booker_name ?? resolvedBooker,
+    weightKg: typeof r.weight_kg === 'number' ? r.weight_kg : (seed ? base.weightKg : 0),
+    cup: r.cup ?? (seed ? base.cup : ''),
+    hairstyle: nextHairstyle,
+    traits: (r.traits as Model['traits']) ?? (seed ? base.traits : { ...EMPTY_TRAITS }),
     email: r.email ?? '',
     phone: r.phone ?? '',
     whatsapp: r.whatsapp ?? '',
@@ -105,21 +212,29 @@ function rawToModel(r: RawModel, i: number): Model {
     birthPlace: r.birth_place ?? '',
     nationality: r.nationality ?? '',
     birthDate: r.birth_date ?? '',
-    ethnicity: r.ethnicity || SEED_ETHNICITY_BY_ID.get(r.id) || '',
+    ethnicity: r.ethnicity || (seed ? (SEED_ETHNICITY_BY_ID.get(r.id) || '') : ''),
     skinTone: r.skin_tone ?? '',
     tattoosDesc: r.tattoos_desc ?? '',
     teethDesc: r.teeth_desc ?? '',
     sportDesc: r.sport_desc ?? '',
-    languages: Array.isArray(r.languages) ? r.languages : undefined,
-    skills: Array.isArray(r.skills) ? r.skills : undefined,
-    videos: Array.isArray(r.videos) ? r.videos : r.video_url ? [r.video_url] : undefined,
+    languages: Array.isArray(r.languages) ? r.languages : [],
+    skills: Array.isArray(r.skills) ? r.skills : [],
+    videos: Array.isArray(r.videos) ? r.videos : r.video_url ? [r.video_url] : [],
     taxBank: r.tax_bank,
     motherAgencyDetails: r.mother_agency_details,
-    representations: Array.isArray(r.representations) ? r.representations : undefined,
-    documentsList: Array.isArray(r.documents_list) ? r.documents_list : undefined,
+    representations: Array.isArray(r.representations) ? r.representations : [],
+    documentsList: Array.isArray(r.documents_list) ? r.documents_list : [],
+    instagram: r.instagram ?? '',
+    instagramFollowers: r.instagram_followers ?? '',
+    tiktok: r.tiktok ?? '',
+    tiktokFollowers: r.tiktok_followers ?? '',
+    youtubeUrl: r.youtube_url ?? '',
+    websiteUrl: r.website_url ?? '',
+    modelsComUrl: r.models_com_url ?? '',
+    socialNotes: r.social_notes ?? '',
     notes: r.notes ?? '',
     customBookLabels: r.custom_book_labels,
-    lastUpdated: r.last_updated ?? base.lastUpdated,
+    lastUpdated: r.last_updated ?? (seed ? base.lastUpdated : new Date().toISOString().slice(0, 10)),
   };
 }
 
@@ -151,7 +266,16 @@ export function useModels() {
       const rows = (data ?? []) as RawModel[];
       const mapped = rows.map((r, i) => rawToModel(r, i));
       const needsBackfill = rows.some(
-        (r) => !r.ethnicity && Boolean(SEED_ETHNICITY_BY_ID.get(r.id)),
+        (r) =>
+          !isValidBoard(r.division) ||
+          (Array.isArray(r.tags) && r.tags.includes('New Faces')) ||
+          (SEED_BY_ID.has(r.id) &&
+            ((!Array.isArray(r.departments) || r.departments.length === 0) ||
+              (!r.ethnicity && Boolean(SEED_ETHNICITY_BY_ID.get(r.id))) ||
+              !VALID_HAIR_SET.has(r.hair ?? '') ||
+              !VALID_EYE_SET.has(r.eyes ?? '') ||
+              !VALID_HAIRSTYLE_SET.has(r.hairstyle ?? '') ||
+              Boolean(r.hair_length))),
       );
       if (needsBackfill) {
         persistModelsList(mapped);
@@ -170,6 +294,13 @@ export function useModels() {
       persistModelsList(next);
       return next;
     });
+    if (isSupabaseConfigured) {
+      try {
+        void supabase.from('models').upsert(modelToRaw(model), { onConflict: 'id' });
+      } catch {
+        // Keep local persistence as authoritative fallback
+      }
+    }
   };
 
   const updateModel = (model: Model) => {
@@ -178,6 +309,13 @@ export function useModels() {
       persistModelsList(next);
       return next;
     });
+    if (isSupabaseConfigured) {
+      try {
+        void supabase.from('models').upsert(modelToRaw(model), { onConflict: 'id' });
+      } catch {
+        // Keep local persistence as authoritative fallback
+      }
+    }
   };
 
   const deleteModel = (modelId: string) => {
@@ -186,6 +324,13 @@ export function useModels() {
       persistModelsList(next);
       return next;
     });
+    if (isSupabaseConfigured) {
+      try {
+        void supabase.from('models').delete().eq('id', modelId);
+      } catch {
+        // Ignore if remote delete is unavailable
+      }
+    }
   };
 
   const replaceModels = (nextModels: Model[]) => {
@@ -200,7 +345,8 @@ interface RawModel {
   id: string;
   slug: string;
   name: string;
-  division: Model['division'];
+  division: string;
+  departments?: RosterDepartment[];
   status: Model['status'];
   status_note: string;
   city: string;
@@ -217,15 +363,29 @@ interface RawModel {
   cover: string;
   photos: unknown;
   polaroids: unknown;
+  polaroid_categories?: Record<string, string>;
+  polaroidCategories?: Record<string, string>;
   video_url: string;
   instagram: string;
+  instagram_followers?: string;
   tiktok: string;
+  tiktok_followers?: string;
+  youtube_url?: string;
+  website_url?: string;
+  models_com_url?: string;
+  social_notes?: string;
   passport_expiry: string | null;
   visa_expiry: string | null;
   sizes: unknown;
+  castings?: Model['castings'];
+  options?: Model['options'];
   booker?: string;
+  booker_id?: string;
+  bookerId?: string;
+  booker_name?: string;
   weight_kg?: number;
   cup?: string;
+  hairstyle?: string;
   hair_length?: string;
   traits?: Model['traits'];
   email?: string;

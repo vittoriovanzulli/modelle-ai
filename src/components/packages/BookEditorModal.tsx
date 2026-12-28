@@ -1,12 +1,113 @@
 import { useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, RotateCcw, X } from 'lucide-react';
 import type { Model } from '../../lib/types';
+import { getLandscapeAspectClass, useImageOrientation } from '../../lib/imageOrientation';
 
 interface Props {
   model: Model;
   selectedPhotos: string[];
   onSave: (photos: string[]) => void;
   onClose: () => void;
+}
+
+function SelectedBookTile({
+  url,
+  idx,
+  total,
+  onRemove,
+  onMoveLeft,
+  onMoveRight,
+}: {
+  url: string;
+  idx: number;
+  total: number;
+  onRemove: () => void;
+  onMoveLeft: () => void;
+  onMoveRight: () => void;
+}) {
+  const { dims, isLandscape, onLoad } = useImageOrientation(url);
+  const aspectClass = getLandscapeAspectClass(dims);
+
+  return (
+    <div
+      className={`rounded-xl border border-[#111111] overflow-hidden bg-white ${
+        isLandscape ? 'col-span-2' : 'col-span-1'
+      }`}
+    >
+      <div className={`relative ${aspectClass} bg-neutral-100`}>
+        <img
+          src={url}
+          alt=""
+          referrerPolicy="no-referrer"
+          onLoad={onLoad}
+          className={`w-full h-full ${isLandscape ? 'object-contain bg-neutral-100' : 'object-cover'}`}
+        />
+        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold">
+          #{idx + 1}
+        </span>
+        <button
+          onClick={onRemove}
+          aria-label="Rimuovi scatto"
+          className="absolute top-1.5 right-1.5 w-6 h-6 rounded-md bg-white/90 text-[#111111] flex items-center justify-center hover:bg-red-50 hover:text-red-600"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+      <div className="flex items-center justify-between px-1.5 py-1 bg-[#FAFAF9] border-t border-[#E5E5E5]">
+        <button
+          onClick={onMoveLeft}
+          disabled={idx === 0}
+          className="p-1 rounded hover:bg-[#EFEFED] disabled:opacity-30"
+          aria-label="Sposta prima"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={onMoveRight}
+          disabled={idx === total - 1}
+          className="p-1 rounded hover:bg-[#EFEFED] disabled:opacity-30"
+          aria-label="Sposta dopo"
+        >
+          <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function LibraryBookTile({
+  url,
+  active,
+  onToggle,
+}: {
+  url: string;
+  active: boolean;
+  onToggle: () => void;
+}) {
+  const { dims, isLandscape, onLoad } = useImageOrientation(url);
+  const aspectClass = getLandscapeAspectClass(dims);
+
+  return (
+    <button
+      onClick={onToggle}
+      className={`relative ${aspectClass} rounded-lg overflow-hidden border-2 bg-neutral-100 transition-all ${
+        isLandscape ? 'col-span-2' : 'col-span-1'
+      } ${active ? 'border-[#111111] opacity-100' : 'border-transparent opacity-60 hover:opacity-90'}`}
+    >
+      <img
+        src={url}
+        alt=""
+        referrerPolicy="no-referrer"
+        onLoad={onLoad}
+        className={`w-full h-full ${isLandscape ? 'object-contain bg-neutral-100' : 'object-cover'}`}
+      />
+      {active && (
+        <span className="absolute bottom-1.5 right-1.5 w-5 h-5 rounded-full bg-[#111111] text-white flex items-center justify-center">
+          <Check className="w-3 h-3" />
+        </span>
+      )}
+    </button>
+  );
 }
 
 export default function BookEditorModal({ model, selectedPhotos, onSave, onClose }: Props) {
@@ -67,41 +168,17 @@ export default function BookEditorModal({ model, selectedPhotos, onSave, onClose
                 Seleziona almeno uno scatto dalla libreria sottostante.
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 grid-flow-dense items-start gap-3">
                 {order.map((url, idx) => (
-                  <div key={url} className="rounded-xl border border-[#111111] overflow-hidden bg-white">
-                    <div className="relative aspect-[3/4]">
-                      <img src={url} alt="" className="w-full h-full object-cover" />
-                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold">
-                        #{idx + 1}
-                      </span>
-                      <button
-                        onClick={() => togglePhoto(url)}
-                        aria-label="Rimuovi scatto"
-                        className="absolute top-1.5 right-1.5 w-6 h-6 rounded-md bg-white/90 text-[#111111] flex items-center justify-center hover:bg-red-50 hover:text-red-600"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between px-1.5 py-1 bg-[#FAFAF9] border-t border-[#E5E5E5]">
-                      <button
-                        onClick={() => move(idx, -1)}
-                        disabled={idx === 0}
-                        className="p-1 rounded hover:bg-[#EFEFED] disabled:opacity-30"
-                        aria-label="Sposta prima"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => move(idx, 1)}
-                        disabled={idx === order.length - 1}
-                        className="p-1 rounded hover:bg-[#EFEFED] disabled:opacity-30"
-                        aria-label="Sposta dopo"
-                      >
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
+                  <SelectedBookTile
+                    key={url}
+                    url={url}
+                    idx={idx}
+                    total={order.length}
+                    onRemove={() => togglePhoto(url)}
+                    onMoveLeft={() => move(idx, -1)}
+                    onMoveRight={() => move(idx, 1)}
+                  />
                 ))}
               </div>
             )}
@@ -112,26 +189,15 @@ export default function BookEditorModal({ model, selectedPhotos, onSave, onClose
             <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5">
               Libreria Portfolio originale
             </p>
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
-              {allPhotos.map((url) => {
-                const active = order.includes(url);
-                return (
-                  <button
-                    key={url}
-                    onClick={() => togglePhoto(url)}
-                    className={`relative aspect-[3/4] rounded-lg overflow-hidden border-2 transition-all ${
-                      active ? 'border-[#111111] opacity-100' : 'border-transparent opacity-60 hover:opacity-90'
-                    }`}
-                  >
-                    <img src={url} alt="" className="w-full h-full object-cover" />
-                    {active && (
-                      <span className="absolute bottom-1.5 right-1.5 w-5 h-5 rounded-full bg-[#111111] text-white flex items-center justify-center">
-                        <Check className="w-3 h-3" />
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+            <div className="grid grid-cols-2 sm:grid-cols-5 grid-flow-dense items-start gap-2.5">
+              {allPhotos.map((url) => (
+                <LibraryBookTile
+                  key={url}
+                  url={url}
+                  active={order.includes(url)}
+                  onToggle={() => togglePhoto(url)}
+                />
+              ))}
             </div>
           </div>
         </div>

@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Calendar, Check, ShieldCheck, Users, X } from 'lucide-react';
+import { AlertTriangle, Calendar, Check, Link2, ShieldCheck, Users, X } from 'lucide-react';
 import { CURRENT_USER, type Model } from '../../lib/types';
 import {
   EVENT_TYPE_LABELS,
+  PRIMARY_EVENT_TYPES,
+  defaultDayStatusForType,
   getDateRange,
   type BookingEvent,
   type BookingEventType,
@@ -10,7 +12,6 @@ import {
   type BookingSubtype,
   type ModelDayStatus,
 } from '../../lib/bookingTypes';
-
 import { DEFAULT_ANCHOR_DATE } from '../../lib/bookingSeed';
 import type { ClientBrand } from '../../lib/contactsTypes';
 import {
@@ -28,20 +29,15 @@ import {
   type RightsTerritory,
   type UsageRightsContract,
 } from '../../lib/usageRightsTypes';
-
-const ALL_EVENT_TYPES: BookingEventType[] = [
-  'job',
-  'option',
-  'casting',
-  'external',
-  'travel',
-  'accommodation',
-];
+import { FALLBACK_PROJECT_CATEGORIES } from './EditProjectModal';
 
 interface Props {
   models: Model[];
   clients: ClientBrand[];
   subtypes: BookingSubtype[];
+  projectCategories?: string[];
+  usageTypes?: string[];
+  exclusivitySectors?: string[];
   usageRights?: UsageRightsContract[];
   bookerNames?: string[];
   onCreate: (payload: {
@@ -55,23 +51,37 @@ interface Props {
 export default function NewProjectBookingModal({
   models,
   clients,
-  subtypes,
+  subtypes: _subtypes,
+  projectCategories = [],
+  usageTypes = [],
+  exclusivitySectors = [],
   usageRights = [],
   bookerNames = [CURRENT_USER],
   onCreate,
   onClose,
 }: Props) {
-  const [selectedClientKey, setSelectedClientKey] = useState<string>(clients[0]?.name ?? '__custom__');
-  const [customClient, setCustomClient] = useState('');
+  void _subtypes;
+
+  const availableCategories = useMemo(
+    () => (projectCategories.length > 0 ? projectCategories : FALLBACK_PROJECT_CATEGORIES),
+    [projectCategories],
+  );
+  const availableUsageChannels = useMemo(
+    () => (usageTypes.length > 0 ? usageTypes : ALL_RIGHTS_CHANNELS),
+    [usageTypes],
+  );
+  const availableExclusivitySectors = useMemo(
+    () => (exclusivitySectors.length > 0 ? exclusivitySectors : ALL_PRODUCT_CATEGORIES),
+    [exclusivitySectors],
+  );
+
+  const [brandClient, setBrandClient] = useState<string>('');
+  const [billingClient, setBillingClient] = useState<string>('');
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('Campaign / Shooting');
-  const [booker, setBooker] = useState(bookerNames[0] ?? CURRENT_USER);
-  const [estimatedFee, setEstimatedFee] = useState('5000');
-  const [commissionPct, setCommissionPct] = useState('20');
+  const [category, setCategory] = useState<string>(availableCategories[0] ?? 'Campaign');
 
   const [eventType, setEventType] = useState<BookingEventType>('option');
   const [optionRank, setOptionRank] = useState<'option-1' | 'option-2' | 'option-3'>('option-1');
-  const [subtypeId, setSubtypeId] = useState(subtypes[0]?.id ?? '');
   const [startDate, setStartDate] = useState(DEFAULT_ANCHOR_DATE);
   const [endDate, setEndDate] = useState(DEFAULT_ANCHOR_DATE);
   const [startTime, setStartTime] = useState('09:30');
@@ -85,13 +95,39 @@ export default function NewProjectBookingModal({
   const [includeRights, setIncludeRights] = useState(false);
   const [rightsStartDate, setRightsStartDate] = useState(DEFAULT_ANCHOR_DATE);
   const [rightsDuration, setRightsDuration] = useState<RightsDuration>('12m');
-  const [rightsChannels, setRightsChannels] = useState<RightsChannel[]>(['Social/Web', 'E-commerce', 'Print']);
+  const [rightsChannels, setRightsChannels] = useState<RightsChannel[]>(() =>
+    availableUsageChannels.slice(0, Math.min(3, availableUsageChannels.length)),
+  );
   const [rightsTerritory, setRightsTerritory] = useState<RightsTerritory>('Europa');
   const [exclEnabled, setExclEnabled] = useState(true);
-  const [exclCategory, setExclCategory] = useState<ProductCategory>('Luxury Fashion');
+  const [exclCategory, setExclCategory] = useState<ProductCategory>(
+    () => availableExclusivitySectors.find((s) => s === 'Luxury Fashion') ?? availableExclusivitySectors[0] ?? 'Luxury Fashion',
+  );
 
-  const clientName = selectedClientKey === '__custom__' ? customClient.trim() : selectedClientKey;
+  const brandName = brandClient.trim();
+  const billingName = billingClient.trim();
   const shouldConfigureRights = eventType === 'job' || includeRights;
+
+  const billingOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of clients) {
+      if (c.legalName?.trim()) set.add(c.legalName.trim());
+      if (c.name.trim()) set.add(c.name.trim());
+    }
+    return Array.from(set);
+  }, [clients]);
+
+  const handleBrandChange = (val: string) => {
+    setBrandClient(val);
+    const guessed = inferClientCategory(val);
+    if (guessed) setExclCategory(guessed);
+  };
+
+  const handleCopyBrandToBilling = () => {
+    if (!brandName) return;
+    const matched = clients.find((c) => c.name.trim().toLowerCase() === brandName.toLowerCase());
+    setBillingClient(matched?.legalName?.trim() || brandName);
+  };
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -101,21 +137,21 @@ export default function NewProjectBookingModal({
   }, [models, modelSearch]);
 
   const exclusivityWarnings = useMemo(() => {
-    if (!clientName && !title) return [];
+    if (!brandName && !title) return [];
     const warnings: string[] = [];
     for (const id of selectedModelIds) {
       const m = models.find((x) => x.id === id);
       if (!m) continue;
       const hit = checkExclusivityConflict({
         model: m,
-        clientName: `${clientName} ${title}`,
+        clientName: `${brandName} ${title}`,
         contracts: usageRights,
         targetDate: startDate,
       });
       if (hit) warnings.push(hit.message);
     }
     return warnings;
-  }, [selectedModelIds, models, clientName, title, usageRights, startDate]);
+  }, [selectedModelIds, models, brandName, title, usageRights, startDate]);
 
   const toggleModel = (id: string) => {
     setSelectedModelIds((prev) =>
@@ -131,23 +167,25 @@ export default function NewProjectBookingModal({
 
   const expirationPreview = computeExpirationDate(rightsStartDate || startDate, rightsDuration);
 
+  const canSubmit = Boolean(brandName && billingName && title.trim());
+
   const handleSubmit = () => {
-    if (!clientName || !title.trim()) return;
+    if (!canSubmit) return;
     const now = new Date().toISOString();
     const safeEnd = endDate >= startDate ? endDate : startDate;
     const dates = getDateRange(startDate, safeEnd);
     const dayStatus: ModelDayStatus =
-      eventType === 'job' ? 'confirmed' : eventType === 'option' ? optionRank : 'confirmed';
+      eventType === 'option' ? optionRank : defaultDayStatusForType(eventType);
 
     const projId = `proj-${Date.now()}`;
     const project: BookingProject = {
       id: projId,
-      client: clientName,
+      client: brandName,
+      billingClient: billingName,
       title: title.trim(),
-      category: category.trim() || 'Booking',
-      booker: booker.trim() || CURRENT_USER,
-      estimatedFee: Number(estimatedFee) || 0,
-      commissionPct: Math.min(50, Math.max(0, Number(commissionPct) || 20)),
+      category: category || availableCategories[0] || 'Campaign',
+      booker: bookerNames[0] ?? CURRENT_USER,
+      commissionPct: 20,
       expenses: [],
       recipients: [],
       packageIds: [],
@@ -160,7 +198,6 @@ export default function NewProjectBookingModal({
       projectId: projId,
       title: title.trim(),
       type: eventType,
-      subtypeId: subtypeId || undefined,
       startDate,
       endDate: safeEnd,
       startTime,
@@ -179,7 +216,7 @@ export default function NewProjectBookingModal({
           id: `ur-${Date.now()}-${idx}`,
           modelId,
           projectId: projId,
-          client: clientName,
+          client: brandName,
           campaignTitle: title.trim(),
           shootingDate: startDate,
           rightsStartDate: rightsStartDate || startDate,
@@ -189,7 +226,7 @@ export default function NewProjectBookingModal({
           territory: rightsTerritory,
           exclusivityEnabled: exclEnabled,
           exclusivityCategory: exclEnabled ? exclCategory : undefined,
-          estimatedValueEur: Math.round((Number(estimatedFee) || 5000) / Math.max(1, selectedModelIds.length)),
+          estimatedValueEur: 0,
           createdAt: now,
         }))
       : [];
@@ -206,7 +243,9 @@ export default function NewProjectBookingModal({
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A]">Booking CRUD</p>
             <h2 className="text-[17px] font-semibold text-[#111111]">New Project / Booking</h2>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-[#F8F8F7]"><X className="w-4 h-4 text-[#6B6B6B]" /></button>
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-[#F8F8F7]" aria-label="Chiudi">
+            <X className="w-4 h-4 text-[#6B6B6B]" />
+          </button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
@@ -219,100 +258,130 @@ export default function NewProjectBookingModal({
             </div>
           )}
 
-          {/* Client & Project */}
+          {/* Project Title & Category */}
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
-              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Cliente / Brand *</label>
-              <select
-                value={selectedClientKey}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSelectedClientKey(val);
-                  const matched = clients.find((c) => c.name === val);
-                  if (matched) setExclCategory(matched.category);
-                  else {
-                    const guessed = inferClientCategory(val);
-                    if (guessed) setExclCategory(guessed);
-                  }
-                }}
-                className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg outline-none"
-              >
-                {clients.map((c) => (
-                  <option key={c.id} value={c.name}>{c.name} ({c.category})</option>
-                ))}
-                <option value="__custom__">+ Inserisci nuovo cliente…</option>
-              </select>
-              {selectedClientKey === '__custom__' && (
-                <input
-                  value={customClient}
-                  onChange={(e) => setCustomClient(e.target.value)}
-                  placeholder="Nome Brand / Cliente"
-                  className="mt-2 w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none"
-                />
-              )}
-            </div>
-            <div>
-              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Titolo Progetto / Evento *</label>
+              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">
+                Nome Progetto *
+              </label>
               <input
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Es. Campagna SS27 Lookbook"
-                className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg outline-none"
+                className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
               />
             </div>
-          </div>
-
-          <div className="grid sm:grid-cols-4 gap-3">
             <div>
-              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Categoria</label>
-              <input value={category} onChange={(e) => setCategory(e.target.value)} className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg outline-none" />
-            </div>
-            <div>
-              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Booker</label>
-              <input value={booker} onChange={(e) => setBooker(e.target.value)} list="booking-bookers" className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg outline-none" />
-              <datalist id="booking-bookers">
-                {bookerNames.map((b) => <option key={b} value={b} />)}
-              </datalist>
-            </div>
-            <div>
-              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Budget Stimato (€)</label>
-              <input type="number" value={estimatedFee} onChange={(e) => setEstimatedFee(e.target.value)} className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg outline-none" />
-            </div>
-            <div>
-              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Commissione %</label>
-              <input type="number" min={0} max={50} value={commissionPct} onChange={(e) => setCommissionPct(e.target.value)} className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg outline-none" />
+              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">
+                Categoria Progetto
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+              >
+                {availableCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
-          {/* Event Type & Dates */}
+          {/* Brand / Referente vs Billing Client */}
+          <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-4 space-y-3">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">
+                  Brand / Cliente Finale o Referente Esterno *
+                </label>
+                <input
+                  value={brandClient}
+                  onChange={(e) => handleBrandChange(e.target.value)}
+                  list="new-project-brands-list"
+                  placeholder="Es. Armani oppure Casting Director Esterno"
+                  className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                />
+                <datalist id="new-project-brands-list">
+                  {clients.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.clientType}
+                    </option>
+                  ))}
+                </datalist>
+                <p className="text-[10px] text-[#8A8A8A] mt-1">
+                  Chi richiede creativamente il lavoro (selezionabile o digitabile).
+                </p>
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+                  <label className="text-[11px] font-medium text-[#6B6B6B]">
+                    Cliente Intestatario Fattura (Billing Client) *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleCopyBrandToBilling}
+                    disabled={!brandName}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D4D4D4] bg-white text-[10px] font-semibold text-[#111111] hover:border-[#111111] disabled:opacity-40 transition-colors cursor-pointer"
+                  >
+                    <Link2 className="w-2.5 h-2.5" /> Coincide con Brand/Referente
+                  </button>
+                </div>
+                <input
+                  value={billingClient}
+                  onChange={(e) => setBillingClient(e.target.value)}
+                  list="new-project-billing-list"
+                  placeholder="Es. Armani S.p.A. / Studio Casting Rossi S.r.l."
+                  className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                />
+                <datalist id="new-project-billing-list">
+                  {billingOptions.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+                <p className="text-[10px] text-[#8A8A8A] mt-1">
+                  Soggetto fiscale usato automaticamente per emettere la fattura in Accounting.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Event Type (Casting / Option / Job ONLY) & Dates */}
           <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-4 space-y-3">
             <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5" /> Dettagli Evento &amp; Date
             </p>
-            <div className="grid sm:grid-cols-3 gap-3">
+            <div className="grid sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Tipo Evento</label>
-                <select value={eventType} onChange={(e) => setEventType(e.target.value as BookingEventType)} className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none">
-                  {ALL_EVENT_TYPES.map((t) => <option key={t} value={t}>{EVENT_TYPE_LABELS[t]}</option>)}
+                <select
+                  value={eventType}
+                  onChange={(e) => setEventType(e.target.value as BookingEventType)}
+                  className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                >
+                  {PRIMARY_EVENT_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {EVENT_TYPE_LABELS[t]}
+                    </option>
+                  ))}
                 </select>
               </div>
               {eventType === 'option' && (
                 <div>
                   <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Livello Opzione</label>
-                  <select value={optionRank} onChange={(e) => setOptionRank(e.target.value as typeof optionRank)} className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none">
-                    <option value="option-1">1° Opzione</option>
-                    <option value="option-2">2° Opzione</option>
-                    <option value="option-3">3° Opzione</option>
+                  <select
+                    value={optionRank}
+                    onChange={(e) => setOptionRank(e.target.value as typeof optionRank)}
+                    className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                  >
+                    <option value="option-1">1ª Opzione</option>
+                    <option value="option-2">2ª Opzione</option>
+                    <option value="option-3">3ª Opzione</option>
                   </select>
                 </div>
               )}
-              <div>
-                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Sottotipo</label>
-                <select value={subtypeId} onChange={(e) => setSubtypeId(e.target.value)} className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none">
-                  <option value="">Standard</option>
-                  {subtypes.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
-              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -436,7 +505,7 @@ export default function NewProjectBookingModal({
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {ALL_RIGHTS_CHANNELS.map((ch) => (
+                  {availableUsageChannels.map((ch) => (
                     <button
                       type="button"
                       key={ch}
@@ -456,7 +525,7 @@ export default function NewProjectBookingModal({
                   </label>
                   {exclEnabled && (
                     <select value={exclCategory} onChange={(e) => setExclCategory(e.target.value as ProductCategory)} className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg outline-none">
-                      {ALL_PRODUCT_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                      {Array.from(new Set([...availableExclusivitySectors, exclCategory].filter(Boolean))).map((c) => <option key={c} value={c}>{c}</option>)}
                     </select>
                   )}
                 </div>
@@ -473,7 +542,7 @@ export default function NewProjectBookingModal({
         <div className="px-6 py-3.5 border-t border-[#E5E5E5] bg-[#FAFAF9] flex justify-end gap-2 shrink-0">
           <button onClick={onClose} className="px-4 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-medium text-[#6B6B6B]">Annulla</button>
           <button
-            disabled={!clientName || !title.trim()}
+            disabled={!canSubmit}
             onClick={handleSubmit}
             className="flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40"
           >

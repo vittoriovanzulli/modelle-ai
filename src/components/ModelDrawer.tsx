@@ -1,18 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  X, Instagram, Youtube, Phone as PhoneIcon, Mail, MessageCircle, Ruler, Info, Send, Edit3, Trash2,
+  X, ArrowLeft, Phone as PhoneIcon, Mail, MessageCircle, Ruler, Info, Send, Edit3, Trash2,
 } from 'lucide-react';
-import { STATUS_LABELS, type Model } from '../lib/types';
+import { formatBoardDepartmentBadge, STATUS_LABELS, type Model } from '../lib/types';
+import type { ChecklistItemDef } from '../lib/managementTypes';
+import type { TodoTask } from '../lib/modelDetail';
 import { StatusBadge } from './ModelCard';
+import AdaptiveCoverImg from './AdaptiveCoverImg';
 import OverviewTab from './detail/OverviewTab';
 import MediaTab from './detail/MediaTab';
 import DetailsTab from './detail/DetailsTab';
 import DocsTab from './detail/DocsTab';
 import FinanceTab from './detail/FinanceTab';
 import RightsTab from './detail/RightsTab';
+import SocialLinksBar from './SocialLinksBar';
 import type { UsageRightsContract } from '../lib/usageRightsTypes';
 
 import type { FullEditorTab } from './ModelFullEditorModal';
+import { daysUntilDate, type ComplianceAlert } from '../lib/managementAi';
+import type { BookingEvent, BookingProject } from '../lib/bookingTypes';
+import type { AccountingTransaction } from '../lib/accountingTypes';
 
 type Tab = 'overview' | 'media' | 'details' | 'docs' | 'finance' | 'rights';
 
@@ -26,15 +33,28 @@ interface Props {
   onProposeRenewal?: (contract: UsageRightsContract) => void;
   onDismissRightsAlert?: (contractId: string) => void;
   onRestoreRightsAlert?: (contractId: string) => void;
+  onEditRightsContract?: (contract: UsageRightsContract) => void;
   onDeleteRightsContract?: (contractId: string) => void;
   onEditModel?: (model: Model, tab?: FullEditorTab) => void;
+  onUpdateModel?: (model: Model) => void;
   onDeleteModel?: (modelId: string) => void;
-}
-
-function docAlert(exp: string | null): { soon: boolean; expired: boolean; days: number } | null {
-  if (!exp) return null;
-  const days = Math.round((new Date(exp).getTime() - Date.now()) / 86400000);
-  return { expired: days < 0, soon: days >= 0 && days <= 60, days };
+  checklistItems?: ChecklistItemDef[];
+  checklistState?: Record<string, boolean>;
+  onToggleChecklistItem?: (modelId: string, itemId: string) => void;
+  onAddChecklistItem?: (label: string, urgent: boolean) => void;
+  onDeleteChecklistItem?: (itemId: string) => void;
+  modelTodos?: TodoTask[];
+  onToggleTodo?: (modelId: string, todoId: string) => void;
+  onAddTodo?: (modelId: string, task: Omit<TodoTask, 'id'>) => void;
+  onDeleteTodo?: (modelId: string, todoId: string) => void;
+  onUpdateTodo?: (modelId: string, todoId: string, patch: Partial<Omit<TodoTask, 'id'>>) => void;
+  complianceAlert?: ComplianceAlert;
+  initialTabRequest?: { seq: number; tab: Tab } | null;
+  highlightDocTypes?: string[];
+  onBackToSentinel?: () => void;
+  bookingEvents?: BookingEvent[];
+  bookingProjects?: BookingProject[];
+  accountingTransactions?: AccountingTransaction[];
 }
 
 function QuickAction({ icon, label, onClick }: { icon: React.ReactNode; label: string; onClick: () => void }) {
@@ -72,12 +92,37 @@ export default function ModelDrawer({
   onProposeRenewal,
   onDismissRightsAlert,
   onRestoreRightsAlert,
+  onEditRightsContract,
   onDeleteRightsContract,
   onEditModel,
+  onUpdateModel,
   onDeleteModel,
+  checklistItems = [],
+  checklistState = {},
+  onToggleChecklistItem,
+  onAddChecklistItem,
+  onDeleteChecklistItem,
+  modelTodos = [],
+  onToggleTodo,
+  onAddTodo,
+  onDeleteTodo,
+  onUpdateTodo,
+  complianceAlert,
+  initialTabRequest,
+  highlightDocTypes,
+  onBackToSentinel,
+  bookingEvents = [],
+  bookingProjects = [],
+  accountingTransactions = [],
 }: Props) {
   const [tab, setTab] = useState<Tab>('overview');
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    if (initialTabRequest) {
+      setTab(initialTabRequest.tab);
+    }
+  }, [initialTabRequest]);
 
   if (!model) return null;
 
@@ -88,20 +133,60 @@ export default function ModelDrawer({
     { id: 'media', label: 'Media & Book' },
     { id: 'rights', label: modelRights.length ? `Rights & Exclusivity (${modelRights.length})` : 'Rights & Exclusivity' },
     { id: 'details', label: 'Dettagli & Location' },
-    { id: 'docs', label: 'Documenti & Fisco' },
+    { id: 'docs', label: 'Documenti & Compliance' },
     { id: 'finance', label: 'Contabilità' },
   ];
 
-  const passport = docAlert(model.passportExpiry);
-  const visa = docAlert(model.visaExpiry);
-  const contract = docAlert('2027-01-31');
-  const alerts = [
-    passport?.soon ? { key: 'pass', level: passport.expired ? 'red' : 'amber', text: `Passaporto ${passport.expired ? 'scaduto' : `in scadenza tra ${passport.days} giorni`} (${new Date(model.passportExpiry!).toLocaleDateString('it-IT')})` } : null,
-    visa?.soon ? { key: 'visa', level: visa.expired ? 'red' : 'amber', text: `Visto ${visa.expired ? 'scaduto' : `in scadenza tra ${visa.days} giorni`}` } : null,
-    contract?.soon ? { key: 'contr', level: 'amber', text: `Contratto rappresentanza in scadenza il 31/01/2027` } : null,
-  ].filter(Boolean) as { key: string; level: string; text: string }[];
+  const alerts: { key: string; level: 'red' | 'amber'; text: string }[] = (() => {
+    if (complianceAlert) {
+      return complianceAlert.issues.map((issue, idx) => ({
+        key: `${issue.docType ?? 'chk'}-${idx}`,
+        level: issue.severity === 'critical' ? 'red' : 'amber',
+        text: issue.label,
+      }));
+    }
+    const docs = Array.isArray(model.documentsList) ? model.documentsList : [];
+    const fallback: { key: string; level: 'red' | 'amber'; text: string }[] = [];
+    const labels: Record<string, string> = {
+      passport: 'Passaporto',
+      id_card: "Carta d'Identità",
+      visa: 'Permesso di Soggiorno / Visto',
+      medical: 'Certificato Medico',
+      contract: 'Contratto Agenzia',
+    };
+    const seen = new Set<string>();
+    for (const d of docs) {
+      seen.add(d.type);
+      const label = labels[d.type] ?? d.type;
+      const days = daysUntilDate(d.expiryDate || null);
+      if (d.status === 'Mancante') {
+        fallback.push({ key: d.type, level: 'red', text: `${label} mancante` });
+      } else if (d.status === 'Scaduto' || (days !== null && days < 0)) {
+        fallback.push({ key: d.type, level: 'red', text: `${label} scaduto` });
+      } else if (days !== null && days <= 30) {
+        fallback.push({
+          key: d.type,
+          level: 'amber',
+          text: days === 0 ? `${label} in scadenza oggi` : `${label} in scadenza tra ${days} giorni`,
+        });
+      }
+    }
+    if (!seen.has('passport') && model.passportExpiry) {
+      const days = daysUntilDate(model.passportExpiry);
+      if (days !== null && days < 0) fallback.push({ key: 'pass', level: 'red', text: 'Passaporto scaduto' });
+      else if (days !== null && days <= 30) fallback.push({ key: 'pass', level: 'amber', text: days === 0 ? 'Passaporto in scadenza oggi' : `Passaporto in scadenza tra ${days} giorni` });
+    }
+    if (!seen.has('visa') && model.visaExpiry) {
+      const days = daysUntilDate(model.visaExpiry);
+      if (days !== null && days < 0) fallback.push({ key: 'visa', level: 'red', text: 'Permesso di Soggiorno / Visto scaduto' });
+      else if (days !== null && days <= 30) fallback.push({ key: 'visa', level: 'amber', text: days === 0 ? 'Permesso di Soggiorno / Visto in scadenza oggi' : `Permesso di Soggiorno / Visto in scadenza tra ${days} giorni` });
+    }
+    return fallback;
+  })();
 
-  const measuresUpdated = 'Ultimo aggiornamento: 12/12/2026 — Giulia Sartori';
+  const measuresUpdated = model.lastUpdated
+    ? `Ultimo aggiornamento: ${new Date(`${model.lastUpdated}T00:00:00`).toLocaleDateString('it-IT')}`
+    : 'Nessun aggiornamento registrato';
 
   const sendReminder = (via: string) => onToast(`Promemoria ${via} inviato a ${model.name}`);
 
@@ -110,6 +195,18 @@ export default function ModelDrawer({
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="relative ml-auto w-full max-w-[820px] h-full bg-white md:border-l border-[#E5E5E5] flex flex-col animate-[slideIn_.25s_ease]">
         <div className="overflow-visible">
+          {onBackToSentinel && (
+            <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-[#EFEFED] bg-[#FAFAF9]">
+              <button
+                type="button"
+                onClick={onBackToSentinel}
+                className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[#111111] hover:text-[#525252] transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Torna a Compliance Sentinel
+              </button>
+            </div>
+          )}
           {alerts.length > 0 && (
             <div className="px-6 pt-4 space-y-1.5">
               {alerts.map((a) => (
@@ -137,10 +234,10 @@ export default function ModelDrawer({
 
           <div className="flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4 px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4">
             <div className="flex items-start justify-between gap-3 sm:block">
-              <img
+              <AdaptiveCoverImg
                 src={model.cover}
                 alt={model.name}
-                className="w-[76px] h-[102px] sm:w-[88px] sm:h-[117px] rounded-xl object-cover border border-[#E5E5E5] shrink-0"
+                className="w-[76px] h-[102px] sm:w-[88px] sm:h-[117px] rounded-xl border border-[#E5E5E5] shrink-0"
               />
               <button
                 onClick={onClose}
@@ -153,13 +250,22 @@ export default function ModelDrawer({
             <div className="min-w-0 flex-1">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <h2 className="text-lg font-semibold text-[#111111] tracking-tight">{model.name}</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold text-[#111111] tracking-tight">{model.name}</h2>
+                    <span className="px-2 py-0.5 rounded bg-[#111111] text-white text-[10px] font-bold uppercase tracking-wider">
+                      {formatBoardDepartmentBadge(model)}
+                    </span>
+                  </div>
                   <p className="text-[12px] text-[#8A8A8A] mt-0.5">
-                    Mother agency {model.motherAgency} · Booker: {model.booker} · Board: {model.division}
+                    {[
+                      model.motherAgency ? `Mother agency ${model.motherAgency}` : null,
+                      model.booker ? `Booker: ${model.booker}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'Profilo talento'}
                   </p>
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <StatusBadge model={model} />
-                    <span className="text-[11px] text-[#B0B0B0]">fino al 15/01/2027</span>
                     {typeof commissionPct === 'number' && (
                       <span className="px-2 py-0.5 rounded bg-[#F8F8F7] border border-[#E5E5E5] text-[10.5px] font-semibold text-[#111111]">
                         Comm. {commissionPct}%
@@ -220,23 +326,18 @@ export default function ModelDrawer({
                   )}
                   <QuickAction icon={<MessageCircle className="w-4 h-4" />} label="WhatsApp" onClick={() => sendReminder('WhatsApp')} />
                   <QuickAction icon={<Mail className="w-4 h-4" />} label="Email" onClick={() => sendReminder('Email')} />
-                  <QuickAction icon={<PhoneIcon className="w-4 h-4" />} label="Chiama" onClick={() => onToast(`Chiamata a ${model.name} (${model.phone || '+39 340 123 4567'})`)} />
-                  <a
-                    href={`https://instagram.com/${model.instagram}`}
-                    target="_blank" rel="noreferrer"
-                    title={`Instagram @${model.instagram} · 48.2K follower`}
-                    className="w-8 h-8 rounded-lg border border-[#E5E5E5] flex items-center justify-center text-[#6B6B6B] hover:bg-[#F8F8F7] hover:text-[#111111] transition-colors"
-                  >
-                    <Instagram className="w-4 h-4" />
-                  </a>
-                  <a
-                    href={`https://tiktok.com/@${model.tiktok}`}
-                    target="_blank" rel="noreferrer"
-                    title={`TikTok @${model.tiktok} · 12.8K follower`}
-                    className="w-8 h-8 rounded-lg border border-[#E5E5E5] flex items-center justify-center text-[#6B6B6B] hover:bg-[#F8F8F7] hover:text-[#111111] transition-colors"
-                  >
-                    <Youtube className="w-4 h-4" />
-                  </a>
+                  <QuickAction
+                    icon={<PhoneIcon className="w-4 h-4" />}
+                    label="Chiama"
+                    onClick={() =>
+                      onToast(
+                        model.phone
+                          ? `Chiamata a ${model.name} (${model.phone})`
+                          : `Nessun numero di telefono inserito per ${model.name}`,
+                      )
+                    }
+                  />
+                  <SocialLinksBar model={model} variant="icons" />
                   <button onClick={onClose} className="hidden sm:flex p-1.5 hover:bg-[#F8F8F7] rounded-md ml-1" aria-label="Chiudi">
                     <X className="w-[18px] h-[18px] text-[#6B6B6B]" />
                   </button>
@@ -272,15 +373,16 @@ export default function ModelDrawer({
           )}
 
           <div className="px-4 sm:px-6 pb-3 flex flex-wrap gap-1.5">
-            <MeasureChip label="A" value={`${model.heightCm}cm`} updated={measuresUpdated} />
-            <MeasureChip label="B" value={`${model.bust}`} updated={measuresUpdated} />
-            <MeasureChip label="V" value={`${model.waist}`} updated={measuresUpdated} />
-            <MeasureChip label="F" value={`${model.hips}`} updated={measuresUpdated} />
-            <MeasureChip label="Scarpa" value={model.shoe} updated={measuresUpdated} />
-            <MeasureChip label="Occhi" value={model.eyes} updated={measuresUpdated} />
-            <MeasureChip label="Capelli" value={model.hair} updated={measuresUpdated} />
+            <MeasureChip label="A" value={model.heightCm > 0 ? `${model.heightCm}cm` : '—'} updated={measuresUpdated} />
+            <MeasureChip label="B" value={model.bust > 0 ? `${model.bust}` : '—'} updated={measuresUpdated} />
+            <MeasureChip label="V" value={model.waist > 0 ? `${model.waist}` : '—'} updated={measuresUpdated} />
+            <MeasureChip label="F" value={model.hips > 0 ? `${model.hips}` : '—'} updated={measuresUpdated} />
+            <MeasureChip label="Scarpa" value={model.shoe || '—'} updated={measuresUpdated} />
+            <MeasureChip label="Occhi" value={model.eyes || '—'} updated={measuresUpdated} />
+            <MeasureChip label="Capelli" value={model.hair || '—'} updated={measuresUpdated} />
+            <MeasureChip label="Hairstyle" value={model.hairstyle || '—'} updated={measuresUpdated} />
             <span className="hidden sm:flex items-center gap-1 px-2 py-1.5 text-[10px] text-[#B0B0B0]">
-              <Ruler className="w-3 h-3" /> con hover: audit log aggiornamento
+              <Ruler className="w-3 h-3" /> con hover: ultimo aggiornamento
             </span>
           </div>
 
@@ -302,14 +404,33 @@ export default function ModelDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5">
-          {tab === 'overview' && <OverviewTab model={model} />}
-          {tab === 'media' && <MediaTab model={model} onToast={onToast} />}
+          {tab === 'overview' && (
+            <OverviewTab
+              model={model}
+              bookingEvents={bookingEvents}
+              bookingProjects={bookingProjects}
+              checklistItems={checklistItems}
+              checklistState={checklistState}
+              onToggleChecklistItem={(itemId) => onToggleChecklistItem?.(model.id, itemId)}
+              onAddChecklistItem={(label, urgent) => onAddChecklistItem?.(label, urgent)}
+              onDeleteChecklistItem={(itemId) => onDeleteChecklistItem?.(itemId)}
+              todos={modelTodos}
+              onToggleTodo={(todoId) => onToggleTodo?.(model.id, todoId)}
+              onAddTodo={(task) => onAddTodo?.(model.id, task)}
+              onDeleteTodo={(todoId) => onDeleteTodo?.(model.id, todoId)}
+              onUpdateTodo={onUpdateTodo ? (todoId, patch) => onUpdateTodo(model.id, todoId, patch) : undefined}
+            />
+          )}
+          {tab === 'media' && (
+            <MediaTab model={model} onToast={onToast} onUpdateModel={onUpdateModel} />
+          )}
           {tab === 'rights' && (
             <RightsTab
               contracts={modelRights}
               onProposeRenewal={(c) => onProposeRenewal?.(c)}
               onDismissAlert={onDismissRightsAlert}
               onRestoreAlert={onRestoreRightsAlert}
+              onEditContract={onEditRightsContract}
               onDeleteContract={onDeleteRightsContract}
             />
           )}
@@ -325,14 +446,28 @@ export default function ModelDrawer({
               model={model}
               onToast={onToast}
               onEditSection={onEditModel ? (sec) => onEditModel(model, sec) : undefined}
+              highlightDocTypes={highlightDocTypes}
             />
           )}
-          {tab === 'finance' && <FinanceTab model={model} onToast={onToast} />}
+          {tab === 'finance' && (
+            <FinanceTab
+              model={model}
+              transactions={accountingTransactions}
+              projects={bookingProjects}
+              onToast={onToast}
+            />
+          )}
         </div>
 
         <div className="px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2 bg-white">
           <span className="text-[11px] text-[#B0B0B0]">
-            {STATUS_LABELS[model.status]} · {model.city} · ultima modifica 5gg fa
+            {[
+              STATUS_LABELS[model.status],
+              model.city || null,
+              model.lastUpdated ? `agg. ${new Date(`${model.lastUpdated}T00:00:00`).toLocaleDateString('it-IT')}` : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </span>
           <button
             onClick={() => onToast(`Agenda completa inviata a ${model.name}`)}

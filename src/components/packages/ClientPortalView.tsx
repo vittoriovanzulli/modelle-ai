@@ -1,14 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   CalendarPlus,
   Check,
   ChevronLeft,
   ChevronRight,
   Columns3,
   Heart,
-  Mail,
-  Sparkles,
-  Star,
+  Link2,
+  Maximize2,
   X,
 } from 'lucide-react';
 import type { AgencySettings, Model } from '../../lib/types';
@@ -16,15 +17,22 @@ import type { BookingEvent } from '../../lib/bookingTypes';
 import type {
   ClientFeedbackState,
   CuratedPackage,
-  PackageModelItem,
 } from '../../lib/packageTypes';
-import {
-  runClientCastingCopilot,
-  type CastingCopilotResult,
-  type ClientRequest,
-} from '../../lib/clientRequestsTypes';
+import type { ClientRequest } from '../../lib/clientRequestsTypes';
 import ComparisonStudioModal from './ComparisonStudioModal';
 import ClientBookingRequestDrawer from './ClientBookingRequestDrawer';
+import SocialLinksBar from '../SocialLinksBar';
+import { buildSocialLinks, isSocialRoleOrDivision } from '../../lib/socialLinks';
+import {
+  getLandscapeAspectClass,
+  getUniformCoverFitClass,
+  useImageOrientation,
+} from '../../lib/imageOrientation';
+import {
+  getPolaroidCategory,
+  getPolaroidsForCategories,
+  usePolasCategories,
+} from '../../lib/polasCategories';
 
 interface Props {
   pkg: CuratedPackage;
@@ -32,18 +40,150 @@ interface Props {
   settings: AgencySettings;
   bookingEvents: BookingEvent[];
   initialRecipientId?: string;
+  initialModelId?: string | null;
   onBack: () => void;
+  onSelectModelUrl?: (modelId: string | null) => void;
   onTrackView: (recipientId: string, modelId: string, tab: 'portfolio' | 'digitals' | 'video') => void;
   onSubmitFeedback: (recipientId: string, modelId: string, state: ClientFeedbackState, comment: string) => void;
   onSubmitClientRequest: (request: ClientRequest) => void;
   onToast?: (msg: string) => void;
 }
 
-const COPILOT_SUGGESTIONS = [
-  'Chi è più adatta per uno shooting beauty close-up a Milano?',
-  'Confronta le due più alte',
-  'Chi è disponibile in town per editorial runway?',
-];
+function EditorialImage({
+  src,
+  alt,
+  className = '',
+  fallbackLabel,
+  adaptiveFit = false,
+  onLoad,
+}: {
+  src?: string;
+  alt: string;
+  className?: string;
+  fallbackLabel: string;
+  adaptiveFit?: boolean;
+  onLoad?: React.ReactEventHandler<HTMLImageElement>;
+}) {
+  const [failed, setFailed] = useState(false);
+  const { isLandscape, onLoad: detectLoad } = useImageOrientation(adaptiveFit ? src : null);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return (
+      <div
+        className={`w-full h-full flex items-center justify-center bg-[#EFEFED] text-[#8A8A8A] p-4 text-center ${className}`}
+        aria-label={alt}
+      >
+        <span className="font-editorial text-[15px] tracking-tight leading-snug text-[#6B6B6B]">
+          {fallbackLabel}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      onLoad={(e) => {
+        if (adaptiveFit) detectLoad(e);
+        onLoad?.(e);
+      }}
+      className={`${className} ${adaptiveFit ? getUniformCoverFitClass(isLandscape) : ''}`}
+    />
+  );
+}
+
+function EditorialGalleryTile({
+  imgUrl,
+  alt,
+  fallbackLabel,
+  ariaLabel,
+  onClick,
+}: {
+  imgUrl: string;
+  alt: string;
+  fallbackLabel: string;
+  ariaLabel: string;
+  onClick: () => void;
+}) {
+  const { dims, isLandscape, onLoad } = useImageOrientation(imgUrl);
+  const aspectClass = getLandscapeAspectClass(dims);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={ariaLabel}
+      className={`group relative ${aspectClass} ${
+        isLandscape ? 'sm:col-span-2' : 'col-span-1'
+      } w-full overflow-hidden rounded-md bg-neutral-100 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2`}
+    >
+      <EditorialImage
+        src={imgUrl}
+        alt={alt}
+        fallbackLabel={fallbackLabel}
+        onLoad={onLoad}
+        className={`w-full h-full ${
+          isLandscape ? 'object-contain bg-neutral-100' : 'object-cover'
+        } transition-transform duration-300 ease-out group-hover:scale-[1.02]`}
+      />
+      <span className="absolute bottom-3 right-3 w-8 h-8 rounded-md bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 backdrop-blur-sm">
+        <Maximize2 className="w-3.5 h-3.5" />
+      </span>
+    </button>
+  );
+}
+
+function buildDirectModelUrl(pkgId: string, modelId: string): string {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}#/package/${encodeURIComponent(pkgId)}/model/${encodeURIComponent(modelId)}`;
+}
+
+function buildPackageUrl(pkgId: string): string {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}#/package/${encodeURIComponent(pkgId)}`;
+}
+
+function copyTextSafe(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard
+      .writeText(text)
+      .then(() => true)
+      .catch(() => fallbackCopy(text));
+  }
+  return Promise.resolve(fallbackCopy(text));
+}
+
+function fallbackCopy(text: string): boolean {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function formatSizeSummary(m: Model): string {
+  const parts: string[] = [];
+  if (m.sizes?.it) parts.push(`IT ${m.sizes.it}`);
+  if (m.sizes?.us) parts.push(`US ${m.sizes.us}`);
+  if (m.sizes?.uk) parts.push(`UK ${m.sizes.uk}`);
+  return parts.join(' / ');
+}
 
 export default function ClientPortalView({
   pkg,
@@ -51,7 +191,9 @@ export default function ClientPortalView({
   settings,
   bookingEvents,
   initialRecipientId,
+  initialModelId = null,
   onBack,
+  onSelectModelUrl,
   onTrackView,
   onSubmitFeedback,
   onSubmitClientRequest,
@@ -60,20 +202,18 @@ export default function ClientPortalView({
   const [recipientId, setRecipientId] = useState<string>(
     initialRecipientId ?? pkg.recipients[0]?.id ?? 'preview-guest',
   );
-  const [viewerModelId, setViewerModelId] = useState<string | null>(null);
+  const [activeModelId, setActiveModelId] = useState<string | null>(initialModelId);
+  const { categories: knownPolasCategories } = usePolasCategories();
   const [spreadTab, setSpreadTab] = useState<'portfolio' | 'digitals' | 'video'>('portfolio');
-  const [photoIdx, setPhotoIdx] = useState(0);
+  const [activePolasCategory, setActivePolasCategory] = useState<string>('ALL');
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
+  const [copiedLink, setCopiedLink] = useState(false);
 
   // Interactive B2B Casting Room states
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [bookingDrawerModelIds, setBookingDrawerModelIds] = useState<string[] | null>(null);
-
-  // AI Casting Copilot states
-  const [copilotOpen, setCopilotOpen] = useState(false);
-  const [copilotQuery, setCopilotQuery] = useState('');
-  const [copilotResult, setCopilotResult] = useState<CastingCopilotResult | null>(null);
 
   const modelMap = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
 
@@ -87,18 +227,11 @@ export default function ClientPortalView({
     [orderedItems],
   );
 
-  const groupedByRole = useMemo(() => {
-    const groups = new Map<string, PackageModelItem[]>();
-    for (const item of orderedItems) {
-      const list = groups.get(item.role) ?? [];
-      list.push(item);
-      groups.set(item.role, list);
-    }
-    return Array.from(groups.entries());
-  }, [orderedItems]);
-
-  const feedbackFor = (modelId: string) =>
-    pkg.feedbacks.find((f) => f.recipientId === recipientId && f.modelId === modelId);
+  const feedbackFor = useCallback(
+    (modelId: string) =>
+      pkg.feedbacks.find((f) => f.recipientId === recipientId && f.modelId === modelId),
+    [pkg.feedbacks, recipientId],
+  );
 
   const shortlistedIds = useMemo(
     () =>
@@ -108,9 +241,83 @@ export default function ClientPortalView({
           return st === 'shortlist' || st === 'request_option';
         })
         .map((it) => it.modelId),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [orderedItems, pkg.feedbacks, recipientId],
+    [orderedItems, feedbackFor],
   );
+
+  const syncHashForModel = useCallback(
+    (modelId: string | null) => {
+      if (onSelectModelUrl) {
+        onSelectModelUrl(modelId);
+        return;
+      }
+      const nextUrl = modelId ? buildDirectModelUrl(pkg.id, modelId) : buildPackageUrl(pkg.id);
+      try {
+        window.history.replaceState(null, '', nextUrl);
+      } catch {
+        // Ignore restricted iframe history errors
+      }
+    },
+    [onSelectModelUrl, pkg.id],
+  );
+
+  // Sync external initialModelId changes (e.g. browser hash navigation)
+  useEffect(() => {
+    setActiveModelId(initialModelId ?? null);
+    setLightboxIdx(null);
+  }, [initialModelId]);
+
+  // Initialize comment draft and default tab when landing directly on a deep-linked model
+  useEffect(() => {
+    if (!activeModelId) return;
+    const item = itemsByModelId.get(activeModelId);
+    if (!item) return;
+    const defaultTab: 'portfolio' | 'digitals' | 'video' = item.books.portfolio
+      ? 'portfolio'
+      : item.books.digitals
+        ? 'digitals'
+        : 'video';
+    setSpreadTab(defaultTab);
+    setActivePolasCategory('ALL');
+    setCommentDraft(feedbackFor(activeModelId)?.comment ?? '');
+    setCopiedLink(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModelId]);
+
+  const openModelPage = useCallback(
+    (modelId: string) => {
+      const item = itemsByModelId.get(modelId);
+      const defaultTab: 'portfolio' | 'digitals' | 'video' = item?.books.portfolio
+        ? 'portfolio'
+        : item?.books.digitals
+          ? 'digitals'
+          : 'video';
+      setActiveModelId(modelId);
+      setSpreadTab(defaultTab);
+      setActivePolasCategory('ALL');
+      setLightboxIdx(null);
+      setCommentDraft(feedbackFor(modelId)?.comment ?? '');
+      setCopiedLink(false);
+      syncHashForModel(modelId);
+      onTrackView(recipientId, modelId, defaultTab);
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [itemsByModelId, feedbackFor, syncHashForModel, onTrackView, recipientId],
+  );
+
+  const closeModelPage = useCallback(() => {
+    setActiveModelId(null);
+    setActivePolasCategory('ALL');
+    setLightboxIdx(null);
+    syncHashForModel(null);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [syncHashForModel]);
+
+  const switchSpreadTab = (nextTab: 'portfolio' | 'digitals' | 'video') => {
+    setSpreadTab(nextTab);
+    setActivePolasCategory('ALL');
+    setLightboxIdx(null);
+    if (activeModelId) onTrackView(recipientId, activeModelId, nextTab);
+  };
 
   const toggleCompare = (modelId: string) => {
     setCompareIds((prev) => {
@@ -123,62 +330,109 @@ export default function ClientPortalView({
     });
   };
 
-  const runCopilot = (raw?: string) => {
-    const text = (raw ?? copilotQuery).trim();
-    if (!text) return;
-    setCopilotQuery(text);
-    const res = runClientCastingCopilot(text, orderedItems, models);
-    setCopilotResult(res);
+  const handleCopyModelLink = async (modelId: string, modelName: string) => {
+    const url = buildDirectModelUrl(pkg.id, modelId);
+    const ok = await copyTextSafe(url);
+    if (ok) {
+      setCopiedLink(true);
+      onToast?.(`Link diretto di ${modelName} copiato`);
+      window.setTimeout(() => setCopiedLink(false), 2200);
+    } else {
+      onToast?.('Impossibile copiare automaticamente il link');
+    }
   };
 
-  const openSpread = (modelId: string) => {
-    const item = orderedItems.find((i) => i.modelId === modelId);
-    const defaultTab: 'portfolio' | 'digitals' | 'video' = item?.books.portfolio
-      ? 'portfolio'
-      : item?.books.digitals
-        ? 'digitals'
-        : 'video';
-    setViewerModelId(modelId);
-    setSpreadTab(defaultTab);
-    setPhotoIdx(0);
-    setCommentDraft(feedbackFor(modelId)?.comment ?? '');
-    onTrackView(recipientId, modelId, defaultTab);
-  };
+  const activeItem = activeModelId ? itemsByModelId.get(activeModelId) : undefined;
+  const activeModel = activeModelId ? modelMap.get(activeModelId) : undefined;
+  const activeFeedback = activeModelId ? feedbackFor(activeModelId) : undefined;
 
-  const switchSpreadTab = (nextTab: 'portfolio' | 'digitals' | 'video') => {
-    setSpreadTab(nextTab);
-    setPhotoIdx(0);
-    if (viewerModelId) onTrackView(recipientId, viewerModelId, nextTab);
-  };
-
-  const activeItem = viewerModelId ? orderedItems.find((i) => i.modelId === viewerModelId) : undefined;
-  const activeModel = viewerModelId ? modelMap.get(viewerModelId) : undefined;
-  const activeFeedback = viewerModelId ? feedbackFor(viewerModelId) : undefined;
-
-  const spreadImages = useMemo(() => {
+  const allowedPolaroids = useMemo(() => {
     if (!activeModel || !activeItem) return [];
-    if (spreadTab === 'digitals') return activeModel.polaroids;
+    return getPolaroidsForCategories(activeModel, activeItem.selectedPolasCategories);
+  }, [activeModel, activeItem]);
+
+  // Only show Polas subcategories that actually contain at least 1 photo
+  const nonEmptyPolasCategories = useMemo(() => {
+    if (!activeModel || allowedPolaroids.length === 0) return [];
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const url of allowedPolaroids) {
+      const cat = getPolaroidCategory(activeModel, url);
+      const key = cat.toLowerCase();
+      const prev = counts.get(key);
+      if (prev) prev.count += 1;
+      else counts.set(key, { label: cat, count: 1 });
+    }
+    const ordered: { label: string; count: number }[] = [];
+    const added = new Set<string>();
+    for (const cat of knownPolasCategories) {
+      const entry = counts.get(cat.toLowerCase());
+      if (entry) {
+        ordered.push(entry);
+        added.add(cat.toLowerCase());
+      }
+    }
+    for (const [key, entry] of counts.entries()) {
+      if (!added.has(key)) ordered.push(entry);
+    }
+    return ordered;
+  }, [activeModel, allowedPolaroids, knownPolasCategories]);
+
+  const galleryImages = useMemo(() => {
+    if (!activeModel || !activeItem) return [];
+    if (spreadTab === 'digitals') {
+      if (activePolasCategory === 'ALL') return allowedPolaroids;
+      return allowedPolaroids.filter(
+        (url) =>
+          getPolaroidCategory(activeModel, url).toLowerCase() ===
+          activePolasCategory.toLowerCase(),
+      );
+    }
     if (spreadTab === 'portfolio') {
-      return activeItem.selectedPhotos.length ? activeItem.selectedPhotos : activeModel.photos;
+      const selected = activeItem.selectedPhotos.filter(Boolean);
+      return selected.length ? selected : activeModel.photos.filter(Boolean);
     }
     return [];
-  }, [activeModel, activeItem, spreadTab]);
+  }, [activeModel, activeItem, spreadTab, allowedPolaroids, activePolasCategory]);
 
-  const currentIdxInPackage = orderedItems.findIndex((i) => i.modelId === viewerModelId);
-  const goPrevModel = () => {
-    if (orderedItems.length < 2) return;
-    const prev = orderedItems[(currentIdxInPackage - 1 + orderedItems.length) % orderedItems.length];
-    openSpread(prev.modelId);
-  };
-  const goNextModel = () => {
-    if (orderedItems.length < 2) return;
-    const next = orderedItems[(currentIdxInPackage + 1) % orderedItems.length];
-    openSpread(next.modelId);
-  };
+  const modelVideos = useMemo(() => {
+    if (!activeModel) return [];
+    const list = Array.isArray(activeModel.videos) ? activeModel.videos.filter(Boolean) : [];
+    if (list.length > 0) return list;
+    return activeModel.videoUrl ? [activeModel.videoUrl] : [];
+  }, [activeModel]);
+
+  // Keyboard navigation for Lightbox
+  useEffect(() => {
+    if (lightboxIdx === null || galleryImages.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxIdx(null);
+      } else if (e.key === 'ArrowRight') {
+        setLightboxIdx((i) => (i === null ? null : (i + 1) % galleryImages.length));
+      } else if (e.key === 'ArrowLeft') {
+        setLightboxIdx((i) => (i === null ? null : (i - 1 + galleryImages.length) % galleryImages.length));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxIdx, galleryImages.length]);
+
+  const currentIdxInPackage = orderedItems.findIndex((i) => i.modelId === activeModelId);
+  const prevItem =
+    orderedItems.length > 1 && currentIdxInPackage >= 0
+      ? orderedItems[(currentIdxInPackage - 1 + orderedItems.length) % orderedItems.length]
+      : undefined;
+  const nextItem =
+    orderedItems.length > 1 && currentIdxInPackage >= 0
+      ? orderedItems[(currentIdxInPackage + 1) % orderedItems.length]
+      : undefined;
+  const prevModel = prevItem ? modelMap.get(prevItem.modelId) : undefined;
+  const nextModel = nextItem ? modelMap.get(nextItem.modelId) : undefined;
 
   const activeRecipient = pkg.recipients.find((r) => r.id === recipientId);
   const recipientName = activeRecipient?.name ?? `${pkg.client} Guest`;
-  const recipientEmail = activeRecipient?.email ?? `casting@${pkg.client.toLowerCase().replace(/\s+/g, '')}.com`;
+  const recipientEmail =
+    activeRecipient?.email ?? `casting@${pkg.client.toLowerCase().replace(/\s+/g, '')}.com`;
 
   const compareModels = compareIds
     .map((id) => modelMap.get(id))
@@ -188,347 +442,709 @@ export default function ClientPortalView({
     .map((id) => modelMap.get(id))
     .filter((m): m is Model => Boolean(m));
 
-  const highlightedSet = new Set(copilotResult?.matchedModelIds ?? []);
+  const renderAgencyMark = () =>
+    settings.logoUrl ? (
+      <img
+        src={settings.logoUrl}
+        alt={settings.name}
+        referrerPolicy="no-referrer"
+        className="h-7 max-w-[110px] object-contain shrink-0"
+      />
+    ) : (
+      <span
+        className="text-[13px] font-semibold tracking-[0.14em] uppercase whitespace-nowrap shrink-0"
+        style={{ color: settings.accentColor || '#111111' }}
+      >
+        {settings.name}
+      </span>
+    );
 
-  return (
-    <div className="min-h-screen bg-[#F8F8F7] flex flex-col">
-      {/* Minimalist Agency Branding Header + Casting Room Actions */}
-      <header className="bg-white border-b border-[#E5E5E5] sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 min-h-[64px] flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-3 min-w-0">
-            {settings.logoUrl ? (
-              <div className="h-9 max-w-[120px] rounded-lg border border-[#E5E5E5] bg-white px-2 py-1 flex items-center justify-center shrink-0">
-                <img src={settings.logoUrl} alt={settings.name} className="max-h-full max-w-full object-contain" />
-              </div>
-            ) : (
-              <div
-                className="w-8 h-8 rounded-lg text-white flex items-center justify-center text-[10px] font-bold tracking-wider shrink-0"
-                style={{ backgroundColor: settings.accentColor || '#111111' }}
-              >
-                {settings.logoText.slice(0, 2).toUpperCase()}
-              </div>
-            )}
-            <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-[#111111] tracking-tight truncate">{settings.name}</p>
-              <p className="text-[11px] text-[#8A8A8A] truncate">Booker: {pkg.booker} · {settings.city}</p>
-            </div>
-          </div>
+  // =========================================================================
+  // 3. DEDICATED FULL-PAGE MODEL VIEW (#/package/:packageId/model/:modelId)
+  // =========================================================================
+  if (activeModel && activeItem) {
+    const showSocial =
+      (pkg.showSocialLinks === true ||
+        (pkg.showSocialLinks !== false &&
+          isSocialRoleOrDivision(activeItem.role, activeModel.division, activeModel.tags))) &&
+      buildSocialLinks(activeModel).length > 0;
 
-          <div className="flex items-center gap-2 flex-wrap justify-end">
+    const specs: { label: string; value: string }[] = [
+      { label: 'Altezza', value: activeModel.heightCm ? `${activeModel.heightCm} cm` : '' },
+      { label: 'Busto', value: activeModel.bust ? `${activeModel.bust} cm` : '' },
+      { label: 'Vita', value: activeModel.waist ? `${activeModel.waist} cm` : '' },
+      { label: 'Fianchi', value: activeModel.hips ? `${activeModel.hips} cm` : '' },
+      { label: 'Taglia', value: formatSizeSummary(activeModel) },
+      { label: 'Scarpe', value: activeModel.shoe ? String(activeModel.shoe) : '' },
+      { label: 'Occhi', value: activeModel.eyes || '' },
+      { label: 'Capelli', value: activeModel.hair || '' },
+      { label: 'Hairstyle', value: activeModel.hairstyle || '' },
+      { label: 'Ethnicity', value: activeModel.ethnicity || '' },
+    ].filter((s) => Boolean(s.value));
+
+    const availableTabs: { id: 'portfolio' | 'digitals' | 'video'; label: string }[] = [];
+    if (activeItem.books.portfolio || activeModel.photos.length > 0 || activeItem.selectedPhotos.length > 0) {
+      availableTabs.push({ id: 'portfolio', label: 'Portfolio' });
+    }
+    if (activeItem.books.digitals && allowedPolaroids.length > 0) {
+      availableTabs.push({ id: 'digitals', label: 'Digitals / Polaroids' });
+    } else if (!activeItem.selectedPolasCategories && activeModel.polaroids.length > 0 && activeItem.books.digitals) {
+      availableTabs.push({ id: 'digitals', label: 'Digitals / Polaroids' });
+    }
+    if (activeItem.books.video || modelVideos.length > 0) {
+      availableTabs.push({ id: 'video', label: 'Video' });
+    }
+
+    return (
+      <div className="min-h-screen bg-[#FCFCFB] text-[#111111] flex flex-col">
+        {/* Minimal Sticky Top Bar */}
+        <header className="sticky top-0 z-30 bg-[#FCFCFB]/95 backdrop-blur-sm border-b border-[#E8E8E4]">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-8 h-14 flex items-center justify-between gap-4">
             <button
-              onClick={() => setCopilotOpen((o) => !o)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11.5px] font-semibold transition-colors whitespace-nowrap ${
-                copilotOpen || copilotResult
-                  ? 'bg-[#111111] text-white border-[#111111]'
-                  : 'bg-white text-[#111111] border-[#E5E5E5] hover:border-[#111111]'
-              }`}
+              type="button"
+              onClick={closeModelPage}
+              className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[#111111] hover:text-[#6B6B6B] transition-colors min-w-0 whitespace-nowrap"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              AI Casting Copilot
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-[52vw] sm:max-w-[40vw]">
+                Torna al Package {pkg.title}
+              </span>
             </button>
 
-            {shortlistedIds.length > 0 && (
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               <button
-                onClick={() => setBookingDrawerModelIds(shortlistedIds)}
-                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-white text-[11.5px] font-semibold hover:bg-amber-600 transition-colors whitespace-nowrap"
+                type="button"
+                onClick={() => handleCopyModelLink(activeModel.id, activeModel.name)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  copiedLink
+                    ? 'border-[#111111] bg-[#111111] text-white'
+                    : 'border-[#E0E0DC] bg-white text-[#111111] hover:border-[#111111]'
+                }`}
               >
-                <CalendarPlus className="w-3.5 h-3.5" />
-                Opzione Shortlist ({shortlistedIds.length})
+                {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{copiedLink ? 'Link copiato' : 'Copia Link Modella'}</span>
+                <span className="sm:hidden">{copiedLink ? 'Copiato' : 'Copia Link'}</span>
+              </button>
+
+              {orderedItems.length > 1 && (
+                <div className="hidden sm:flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => prevModel && openModelPage(prevModel.id)}
+                    aria-label="Modella precedente"
+                    title={prevModel ? `Precedente: ${prevModel.name}` : undefined}
+                    className="w-8 h-8 rounded-md border border-[#E0E0DC] bg-white flex items-center justify-center text-[#111111] hover:border-[#111111] transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nextModel && openModelPage(nextModel.id)}
+                    aria-label="Modella successiva"
+                    title={nextModel ? `Successiva: ${nextModel.name}` : undefined}
+                    className="w-8 h-8 rounded-md border border-[#E0E0DC] bg-white flex items-center justify-center text-[#111111] hover:border-[#111111] transition-colors"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Dedicated Model Editorial Content */}
+        <main className="max-w-[1440px] w-full mx-auto px-4 sm:px-8 py-8 sm:py-12 flex-1 space-y-10">
+          {/* Header: Name + Actions + Complete Measurements */}
+          <section className="space-y-7">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+              <div className="space-y-2 max-w-3xl">
+                {activeItem.role && (
+                  <p className="text-[12px] text-[#737373] tracking-wide">
+                    {activeItem.role}
+                    {activeModel.city ? ` · ${activeModel.city}` : ''}
+                  </p>
+                )}
+                <h1 className="font-editorial text-[clamp(2.15rem,4.5vw,3.5rem)] leading-[1.08] font-normal tracking-tight text-[#111111] [text-wrap:balance]">
+                  {activeModel.name}
+                </h1>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSubmitFeedback(
+                      recipientId,
+                      activeModel.id,
+                      activeFeedback?.state === 'shortlist' ? 'none' : 'shortlist',
+                      commentDraft,
+                    )
+                  }
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-md border text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    activeFeedback?.state === 'shortlist'
+                      ? 'bg-[#111111] border-[#111111] text-white'
+                      : 'bg-white border-[#D6D6D2] text-[#111111] hover:border-[#111111]'
+                  }`}
+                >
+                  <Heart className={`w-4 h-4 ${activeFeedback?.state === 'shortlist' ? 'fill-current' : ''}`} />
+                  {activeFeedback?.state === 'shortlist' ? 'In Shortlist' : 'Shortlist'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBookingDrawerModelIds([activeModel.id])}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-[#111111] text-white text-[12.5px] font-medium hover:bg-[#2B2B2B] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <CalendarPlus className="w-4 h-4" />
+                  Request Option / Book
+                </button>
+              </div>
+            </div>
+
+            {/* Clean Hairline Spec Sheet */}
+            {specs.length > 0 && (
+              <dl className="grid grid-cols-2 sm:grid-cols-5 gap-x-6 gap-y-4 py-5 border-y border-[#E8E8E4]">
+                {specs.map((spec) => (
+                  <div key={spec.label} className="min-w-0">
+                    <dt className="text-[11px] text-[#737373] tracking-wide">{spec.label}</dt>
+                    <dd className="text-[15px] font-medium text-[#111111] mt-0.5 tabular-nums truncate">
+                      {spec.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+
+            {/* Optional Booker Note & Social Links */}
+            {(activeItem.note || showSocial) && (
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                {activeItem.note && (
+                  <p className="text-[13.5px] text-[#525252] leading-relaxed max-w-2xl">
+                    <span className="text-[#8A8A8A] mr-1.5">Nota booker:</span>
+                    {activeItem.note}
+                  </p>
+                )}
+                {showSocial && <SocialLinksBar model={activeModel} variant="chips" />}
+              </div>
+            )}
+          </section>
+
+          {/* Media Section Switcher */}
+          <section className="space-y-6">
+            {availableTabs.length > 0 && (
+              <div className="flex items-center gap-6 border-b border-[#E8E8E4] overflow-x-auto no-scrollbar">
+                {availableTabs.map((t) => {
+                  const active = spreadTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => switchSpreadTab(t.id)}
+                      className={`pb-3 text-[13px] font-medium border-b-2 -mb-px whitespace-nowrap shrink-0 transition-colors ${
+                        active
+                          ? 'border-[#111111] text-[#111111]'
+                          : 'border-transparent text-[#8A8A8A] hover:text-[#111111]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Dynamic Polas Subcategory Filter Pills (hides empty subcategories automatically) */}
+            {spreadTab === 'digitals' && nonEmptyPolasCategories.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {nonEmptyPolasCategories.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivePolasCategory('ALL');
+                      setLightboxIdx(null);
+                    }}
+                    className={`px-3 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${
+                      activePolasCategory === 'ALL'
+                        ? 'bg-[#111111] text-white border-[#111111]'
+                        : 'bg-white text-[#525252] border-[#E0E0DC] hover:border-[#111111] hover:text-[#111111]'
+                    }`}
+                  >
+                    Tutte <span className={activePolasCategory === 'ALL' ? 'text-white/70' : 'text-[#9A9A9A]'}>({allowedPolaroids.length})</span>
+                  </button>
+                )}
+                {nonEmptyPolasCategories.map(({ label, count }) => {
+                  const active =
+                    nonEmptyPolasCategories.length === 1 ||
+                    activePolasCategory.toLowerCase() === label.toLowerCase();
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => {
+                        setActivePolasCategory(nonEmptyPolasCategories.length === 1 ? 'ALL' : label);
+                        setLightboxIdx(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${
+                        active
+                          ? 'bg-[#111111] text-white border-[#111111]'
+                          : 'bg-white text-[#525252] border-[#E0E0DC] hover:border-[#111111] hover:text-[#111111]'
+                      }`}
+                    >
+                      {label} <span className={active ? 'text-white/70' : 'text-[#9A9A9A]'}>({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* High-Resolution Editorial Gallery / Video */}
+            {spreadTab === 'video' ? (
+              modelVideos.length === 0 ? (
+                <div className="py-20 text-center border border-[#E8E8E4] bg-white rounded-lg text-[13px] text-[#737373]">
+                  Nessun video disponibile per {activeModel.name}.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {modelVideos.map((vidUrl, idx) => (
+                    <div
+                      key={`${vidUrl}-${idx}`}
+                      className="rounded-lg overflow-hidden bg-black aspect-video"
+                    >
+                      <video src={vidUrl} controls className="w-full h-full object-contain bg-black" />
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : galleryImages.length === 0 ? (
+              <div className="py-20 text-center border border-[#E8E8E4] bg-white rounded-lg text-[13px] text-[#737373]">
+                Nessuna immagine disponibile in questa sezione.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 grid-flow-dense items-start gap-4 sm:gap-5">
+                {galleryImages.map((imgUrl, idx) => (
+                  <EditorialGalleryTile
+                    key={`${imgUrl}-${idx}`}
+                    imgUrl={imgUrl}
+                    alt={`${activeModel.name} — ${spreadTab} ${idx + 1}`}
+                    fallbackLabel={activeModel.name}
+                    ariaLabel={`Ingrandisci foto ${idx + 1} di ${activeModel.name}`}
+                    onClick={() => setLightboxIdx(idx)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Compact Client Note */}
+          <section className="pt-6 border-t border-[#E8E8E4] flex flex-wrap items-center gap-3">
+            <input
+              value={commentDraft}
+              onChange={(e) => setCommentDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  onSubmitFeedback(
+                    recipientId,
+                    activeModel.id,
+                    activeFeedback?.state ?? 'shortlist',
+                    commentDraft,
+                  );
+                }
+              }}
+              placeholder={`Aggiungi una nota cliente per ${activeModel.name}…`}
+              className="flex-1 min-w-[220px] px-3.5 py-2 text-[13px] bg-white border border-[#E0E0DC] rounded-md outline-none focus:border-[#111111] transition-colors"
+            />
+            <button
+              type="button"
+              onClick={() =>
+                onSubmitFeedback(
+                  recipientId,
+                  activeModel.id,
+                  activeFeedback?.state ?? 'shortlist',
+                  commentDraft,
+                )
+              }
+              className="px-4 py-2 rounded-md border border-[#111111] bg-white text-[#111111] text-[12.5px] font-medium hover:bg-[#111111] hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Salva nota
+            </button>
+          </section>
+
+          {/* Previous / Next Model Navigation */}
+          {orderedItems.length > 1 && prevModel && nextModel && (
+            <nav
+              aria-label="Navigazione tra le modelle del package"
+              className="pt-8 border-t border-[#E8E8E4] flex items-center justify-between gap-4"
+            >
+              <button
+                type="button"
+                onClick={() => openModelPage(prevModel.id)}
+                className="group text-left min-w-0 flex items-center gap-3"
+              >
+                <ArrowLeft className="w-4 h-4 text-[#737373] group-hover:text-[#111111] transition-colors shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[#737373]">Modella Precedente</p>
+                  <p className="font-editorial text-[18px] text-[#111111] truncate group-hover:underline underline-offset-4">
+                    {prevModel.name}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openModelPage(nextModel.id)}
+                className="group text-right min-w-0 flex items-center gap-3 ml-auto"
+              >
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[#737373]">Modella Successiva</p>
+                  <p className="font-editorial text-[18px] text-[#111111] truncate group-hover:underline underline-offset-4">
+                    {nextModel.name}
+                  </p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-[#737373] group-hover:text-[#111111] transition-colors shrink-0" />
+              </button>
+            </nav>
+          )}
+        </main>
+
+        {/* Fullscreen High-Resolution Lightbox */}
+        {lightboxIdx !== null && galleryImages[lightboxIdx] && (
+          <div
+            className="fixed inset-0 z-[95] bg-black/95 flex items-center justify-center p-4 sm:p-8"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Galleria foto ${activeModel.name}`}
+            onClick={() => setLightboxIdx(null)}
+          >
+            <div className="absolute top-4 left-4 right-4 flex items-center justify-between text-white/85 pointer-events-none">
+              <span className="text-[12.5px] font-medium tabular-nums">
+                {activeModel.name} · {lightboxIdx + 1} / {galleryImages.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLightboxIdx(null)}
+                aria-label="Chiudi immagine"
+                className="pointer-events-auto w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {galleryImages.length > 1 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxIdx((i) =>
+                    i === null ? null : (i - 1 + galleryImages.length) % galleryImages.length,
+                  );
+                }}
+                aria-label="Foto precedente"
+                className="absolute left-3 sm:left-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+              >
+                <ChevronLeft className="w-5 h-5" />
               </button>
             )}
 
-            {pkg.recipients.length > 0 && (
+            <img
+              src={galleryImages[lightboxIdx]}
+              alt={`${activeModel.name} — ${lightboxIdx + 1}`}
+              referrerPolicy="no-referrer"
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[85vh] max-w-[90vw] w-auto h-auto object-contain rounded-sm shadow-2xl"
+            />
+
+            {galleryImages.length > 1 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxIdx((i) => (i === null ? null : (i + 1) % galleryImages.length));
+                }}
+                aria-label="Foto successiva"
+                className="absolute right-3 sm:right-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Booking Request Drawer (still reachable from Dedicated Model Page) */}
+        {bookingDrawerModelIds && bookingDrawerModels.length > 0 && (
+          <ClientBookingRequestDrawer
+            pkgId={pkg.id}
+            pkgTitle={pkg.title}
+            projectId={pkg.projectId}
+            client={pkg.client}
+            recipientName={recipientName}
+            recipientEmail={recipientEmail}
+            selectedModels={bookingDrawerModels}
+            bookingEvents={bookingEvents}
+            onSubmit={(req) => {
+              onSubmitClientRequest(req);
+              req.modelIds.forEach((mid) => {
+                onSubmitFeedback(
+                  recipientId,
+                  mid,
+                  'request_option',
+                  feedbackFor(mid)?.comment || req.notes,
+                );
+              });
+            }}
+            onClose={() => setBookingDrawerModelIds(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 1 & 2. MINIMAL EDITORIAL PACKAGE GRID VIEW
+  // =========================================================================
+  return (
+    <div className="min-h-screen bg-[#FCFCFB] text-[#111111] flex flex-col">
+      {/* Essential 1-Row Header: Discreet Logo + Essential Client Tools */}
+      <header className="sticky top-0 z-30 bg-[#FCFCFB]/95 backdrop-blur-sm border-b border-[#E8E8E4]">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 h-14 flex items-center justify-between gap-6">
+          <div className="flex items-center gap-3 min-w-0 shrink-0">
+            {renderAgencyMark()}
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {shortlistedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBookingDrawerModelIds(shortlistedIds)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#111111] text-white text-[12px] font-medium hover:bg-[#2A2A2A] transition-colors whitespace-nowrap shrink-0 tabular-nums"
+              >
+                <Heart className="w-3.5 h-3.5 fill-current" />
+                <span>Shortlist ({shortlistedIds.length})</span>
+              </button>
+            )}
+
+            {compareIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setCompareOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#111111] bg-white text-[#111111] text-[12px] font-medium hover:bg-[#F4F4F2] transition-colors whitespace-nowrap shrink-0 tabular-nums"
+              >
+                <Columns3 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Compare ({compareIds.length}/3)</span>
+                <span className="sm:hidden">{compareIds.length}/3</span>
+              </button>
+            )}
+
+            {pkg.recipients.length > 1 && (
               <select
                 value={recipientId}
                 onChange={(e) => setRecipientId(e.target.value)}
-                title="Simula vista destinatario"
-                className="hidden lg:block px-2.5 py-1.5 text-[11px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none text-[#111111]"
+                aria-label="Seleziona destinatario"
+                className="hidden md:block px-2.5 py-1.5 text-[11.5px] bg-white border border-[#E0E0DC] rounded-md outline-none text-[#111111]"
               >
                 {pkg.recipients.map((r) => (
-                  <option key={r.id} value={r.id}>Vista: {r.name}</option>
+                  <option key={r.id} value={r.id}>{r.name}</option>
                 ))}
               </select>
             )}
 
             <button
+              type="button"
               onClick={onBack}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:bg-[#F8F8F7]"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[12px] font-medium text-[#6B6B6B] hover:text-[#111111] transition-colors whitespace-nowrap shrink-0"
             >
-              <ChevronLeft className="w-3.5 h-3.5" /> Vista Agenzia
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Vista Agenzia</span>
             </button>
           </div>
         </div>
-
-        {/* AI Casting Copilot Bar */}
-        {copilotOpen && (
-          <div className="border-t border-[#E5E5E5] bg-[#FAFAF9]">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1">
-                  <Sparkles className="w-3.5 h-3.5 text-[#8A8A8A] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    value={copilotQuery}
-                    onChange={(e) => setCopilotQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') runCopilot();
-                    }}
-                    placeholder="Chiedi all'AI: es. “Chi tra queste è più adatta per uno shooting beauty close-up a Milano?”"
-                    className="w-full pl-9 pr-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-xl outline-none focus:border-[#111111]"
-                  />
-                </div>
-                <button
-                  onClick={() => runCopilot()}
-                  className="px-4 py-2 rounded-xl bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A]"
-                >
-                  Chiedi
-                </button>
-                <button
-                  onClick={() => setCopilotOpen(false)}
-                  className="p-2 rounded-lg hover:bg-[#E5E5E5]/60 text-[#6B6B6B]"
-                  aria-label="Chiudi AI Casting Copilot"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {COPILOT_SUGGESTIONS.map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => runCopilot(s)}
-                    className="px-2.5 py-1 rounded-full bg-white border border-[#E5E5E5] text-[11px] text-[#525252] hover:border-[#111111] hover:text-[#111111] transition-colors"
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
       </header>
 
-      {/* Main */}
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 pb-28 space-y-8">
-        {/* Hero Info */}
-        <div className="border-b border-[#E5E5E5] pb-6 flex flex-wrap items-end justify-between gap-4">
-          <div className="max-w-2xl">
-            <p className="text-[10.5px] font-semibold uppercase tracking-widest text-[#8A8A8A]">
-              Interactive B2B Casting Room · {pkg.client}
-            </p>
-            <h1 className="text-3xl font-semibold text-[#111111] tracking-tight mt-1">{pkg.title}</h1>
-            {pkg.emailBody && (
-              <p className="text-[13px] text-[#6B6B6B] mt-3 leading-relaxed whitespace-pre-line line-clamp-3">
-                {pkg.emailBody}
-              </p>
-            )}
-          </div>
-          <div className="text-right text-[12px] text-[#8A8A8A] space-y-1">
-            <p>Scadenza link: <strong className="text-[#111111]">{pkg.expiresAt}</strong></p>
-            <p className="flex items-center justify-end gap-1.5">
-              <Mail className="w-3.5 h-3.5" /> {pkg.booker} · {settings.city}
-            </p>
-            {activeRecipient && (
-              <p className="text-[11px] text-[#B0B0B0]">Sessione tracciata: {activeRecipient.name}</p>
-            )}
-          </div>
+      {/* Main Content */}
+      <main className="max-w-[1440px] w-full mx-auto px-4 sm:px-8 pt-8 sm:pt-12 pb-24 flex-1 space-y-10">
+        {/* Clean Editorial Masthead: Strictly the Project / Package Title */}
+        <div className="text-center pb-8 border-b border-[#E8E8E4]">
+          <h1 className="font-editorial text-[clamp(1.85rem,3.6vw,3rem)] leading-[1.12] font-normal tracking-tight text-[#111111] mx-auto max-w-3xl [text-wrap:balance]">
+            {pkg.title}
+          </h1>
         </div>
 
-        {/* AI Copilot Result Banner */}
-        {copilotResult && (
-          <div className="rounded-2xl bg-white border border-[#111111] p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0 flex-1">
-              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A] flex items-center gap-1">
-                <Sparkles className="w-3 h-3 text-[#111111]" /> AI Casting Copilot
-              </p>
-              <p className="text-[13.5px] font-semibold text-[#111111]">{copilotResult.summary}</p>
-              {copilotResult.reasoning.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {copilotResult.reasoning.map((r) => (
-                    <span
-                      key={r}
-                      className="px-2 py-0.5 rounded-md bg-[#F8F8F7] border border-[#E5E5E5] text-[11px] text-[#525252]"
+        {/* Unified Compact Editorial Grid */}
+        {orderedItems.length === 0 ? (
+          <div className="py-24 text-center text-[13.5px] text-[#737373]">
+            Nessuna modella inclusa in questo package.
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
+            {orderedItems.map((item) => {
+              const m = modelMap.get(item.modelId);
+              if (!m) return null;
+              const fb = feedbackFor(m.id);
+              const isShortlisted = fb?.state === 'shortlist' || fb?.state === 'request_option';
+              const isComparing = compareIds.includes(m.id);
+              const cover = item.selectedPhotos[0] || m.cover;
+              const hasMeasurements = Boolean(
+                m.heightCm || m.bust || m.waist || m.hips || m.sizes?.it || m.shoe || m.eyes || m.hair,
+              );
+
+              return (
+                <article key={m.id} className="group flex flex-col">
+                  {/* Portrait Container with Hover Measurement Overlay */}
+                  <div className="relative aspect-[3/4] rounded-md overflow-hidden bg-[#EFEFED]">
+                    <button
+                      type="button"
+                      onClick={() => openModelPage(m.id)}
+                      aria-label={`Apri scheda completa di ${m.name}`}
+                      className="block w-full h-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
                     >
-                      {r}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              {copilotResult.matchedModelIds.length >= 2 && (
-                <button
-                  onClick={() => {
-                    setCompareIds(copilotResult.matchedModelIds.slice(0, 3));
-                    setCompareOpen(true);
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A]"
-                >
-                  <Columns3 className="w-3.5 h-3.5" /> Confronta suggerite
-                </button>
-              )}
-              {copilotResult.matchedModelIds.length > 0 && (
-                <button
-                  onClick={() => setBookingDrawerModelIds(copilotResult.matchedModelIds)}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500 text-white text-[12px] font-semibold hover:bg-amber-600"
-                >
-                  <CalendarPlus className="w-3.5 h-3.5" /> Richiedi Opzione
-                </button>
-              )}
-              <button
-                onClick={() => setCopilotResult(null)}
-                className="p-2 rounded-lg border border-[#E5E5E5] text-[#6B6B6B] hover:text-[#111111]"
-                title="Rimuovi evidenziazione"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+                      <EditorialImage
+                        src={cover}
+                        alt={m.name}
+                        fallbackLabel={m.name}
+                        adaptiveFit
+                        className="w-full h-full transition-transform duration-300 ease-out group-hover:scale-[1.03] group-hover:brightness-50"
+                      />
+
+                      {/* High-Contrast Hover Measurements Overlay */}
+                      <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 flex flex-col items-center justify-center px-3 py-4 text-center text-white pointer-events-none">
+                        {hasMeasurements ? (
+                          <div className="space-y-2.5 w-full">
+                            {m.heightCm > 0 && (
+                              <p className="text-[22px] sm:text-[24px] font-semibold leading-none tracking-tight tabular-nums">
+                                {m.heightCm} cm
+                              </p>
+                            )}
+
+                            {(m.bust > 0 || m.waist > 0 || m.hips > 0) && (
+                              <p className="text-[14px] sm:text-[15px] font-medium tracking-wide tabular-nums text-white/95">
+                                {m.bust || '—'} · {m.waist || '—'} · {m.hips || '—'}
+                              </p>
+                            )}
+
+                            <div className="pt-1.5 border-t border-white/25 space-y-1 text-[12px] sm:text-[12.5px] leading-snug text-white/95">
+                              {m.sizes?.it && (
+                                <p className="tabular-nums">
+                                  <span className="text-white/65">Taglia </span>
+                                  <strong className="font-semibold">{m.sizes.it}</strong>
+                                </p>
+                              )}
+                              {m.shoe && (
+                                <p className="tabular-nums">
+                                  <span className="text-white/65">Scarpe </span>
+                                  <strong className="font-semibold">{m.shoe}</strong>
+                                </p>
+                              )}
+                              {m.eyes && (
+                                <p>
+                                  <span className="text-white/65">Occhi </span>
+                                  <strong className="font-semibold">{m.eyes}</strong>
+                                </p>
+                              )}
+                              {m.hair && (
+                                <p>
+                                  <span className="text-white/65">Capelli </span>
+                                  <strong className="font-semibold">{m.hair}</strong>
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[12.5px] font-medium tracking-wide text-white">
+                            Apri profilo
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    {/* Discreet Corner Actions: Compare (Top-Left) & Shortlist (Top-Right) */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleCompare(m.id);
+                      }}
+                      aria-label={isComparing ? `Rimuovi ${m.name} dal confronto` : `Aggiungi ${m.name} al confronto`}
+                      title="Compare"
+                      className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-md flex items-center justify-center transition-all ${
+                        isComparing
+                          ? 'bg-[#111111] text-white opacity-100'
+                          : 'bg-white/85 text-[#111111] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-white'
+                      }`}
+                    >
+                      {isComparing ? (
+                        <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      ) : (
+                        <Columns3 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSubmitFeedback(
+                          recipientId,
+                          m.id,
+                          fb?.state === 'shortlist' ? 'none' : 'shortlist',
+                          fb?.comment ?? '',
+                        );
+                      }}
+                      aria-label={isShortlisted ? `Rimuovi ${m.name} dalla shortlist` : `Aggiungi ${m.name} alla shortlist`}
+                      title="Shortlist"
+                      className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-md flex items-center justify-center transition-all ${
+                        isShortlisted
+                          ? 'bg-[#111111] text-white opacity-100'
+                          : 'bg-white/85 text-[#111111] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-white'
+                      }`}
+                    >
+                      <Heart className={`w-3.5 h-3.5 ${isShortlisted ? 'fill-current' : ''}`} />
+                    </button>
+                  </div>
+
+                  {/* Clean Caption: Strictly Model Name */}
+                  <button
+                    type="button"
+                    onClick={() => openModelPage(m.id)}
+                    className="pt-3 text-left min-w-0"
+                  >
+                    <p className="text-base md:text-lg font-medium tracking-wide text-[#111111] truncate group-hover:underline underline-offset-4">
+                      {m.name}
+                    </p>
+                  </button>
+                </article>
+              );
+            })}
           </div>
         )}
-
-        {/* Grouped Editorial Grid */}
-        {groupedByRole.map(([role, items]) => (
-          <section key={role} className="space-y-4">
-            <div className="flex items-center gap-3">
-              <h2 className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#111111]">{role}</h2>
-              <span className="flex-1 h-px bg-[#E5E5E5]" />
-              <span className="text-[11px] text-[#8A8A8A]">{items.length}</span>
-            </div>
-
-            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {items.map((item) => {
-                const m = modelMap.get(item.modelId);
-                if (!m) return null;
-                const fb = feedbackFor(m.id);
-                const cover = item.selectedPhotos[0] || m.cover;
-                const isComparing = compareIds.includes(m.id);
-                const isHighlighted = highlightedSet.has(m.id);
-
-                return (
-                  <div
-                    key={m.id}
-                    className={`group rounded-2xl bg-white overflow-hidden transition-all ${
-                      isHighlighted
-                        ? 'border-2 border-[#111111] shadow-lg ring-2 ring-[#111111]/10'
-                        : isComparing
-                          ? 'border-2 border-sky-600 shadow-md'
-                          : 'border border-[#E5E5E5] hover:shadow-lg'
-                    }`}
-                  >
-                    <div className="relative">
-                      {/* Compare Checkbox */}
-                      <button
-                        onClick={() => toggleCompare(m.id)}
-                        className={`absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10.5px] font-bold uppercase tracking-wider backdrop-blur transition-colors ${
-                          isComparing
-                            ? 'bg-sky-600 text-white shadow'
-                            : 'bg-white/90 text-[#111111] border border-[#E5E5E5] hover:bg-white'
-                        }`}
-                      >
-                        <span
-                          className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
-                            isComparing ? 'bg-white border-white text-sky-700' : 'border-[#B0B0B0]'
-                          }`}
-                        >
-                          {isComparing && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                        </span>
-                        Compare
-                      </button>
-
-                      {isHighlighted && (
-                        <span className="absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#111111] text-white text-[10px] font-bold uppercase tracking-wider shadow">
-                          <Sparkles className="w-3 h-3" /> AI Match
-                        </span>
-                      )}
-
-                      <button onClick={() => openSpread(m.id)} className="block w-full text-left">
-                        <div className="relative aspect-[3/4] bg-[#F0F0EF] overflow-hidden">
-                          <img
-                            src={cover}
-                            alt={m.name}
-                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                          />
-                          {item.note && (
-                            <span className="absolute bottom-2.5 left-2.5 right-2.5 px-2.5 py-1.5 rounded-lg bg-black/75 text-white text-[10.5px] leading-snug backdrop-blur">
-                              {item.note}
-                            </span>
-                          )}
-                        </div>
-                        <div className="px-4 pt-3.5 pb-2">
-                          <p className="text-[15px] font-semibold text-[#111111] tracking-tight">{m.name}</p>
-                          <p className="text-[11.5px] text-[#8A8A8A] mt-0.5">
-                            {m.heightCm} cm · {m.bust}–{m.waist}–{m.hips} · Scarpa {m.shoe}
-                          </p>
-                          {item.aiMicroNote && (
-                            <p className="text-[11px] text-[#6B6B6B] mt-1.5 leading-snug">{item.aiMicroNote}</p>
-                          )}
-                        </div>
-                      </button>
-                    </div>
-
-                    <div className="px-4 pb-3.5 pt-2 flex items-center gap-2 border-t border-[#F4F4F2]">
-                      <button
-                        onClick={() =>
-                          onSubmitFeedback(
-                            recipientId,
-                            m.id,
-                            fb?.state === 'shortlist' ? 'none' : 'shortlist',
-                            fb?.comment ?? '',
-                          )
-                        }
-                        className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
-                          fb?.state === 'shortlist'
-                            ? 'bg-[#111111] border-[#111111] text-white'
-                            : 'border-[#E5E5E5] text-[#6B6B6B] hover:border-[#111111] hover:text-[#111111]'
-                        }`}
-                      >
-                        <Heart className={`w-3.5 h-3.5 ${fb?.state === 'shortlist' ? 'fill-current' : ''}`} />
-                        Shortlist
-                      </button>
-                      <button
-                        onClick={() => setBookingDrawerModelIds([m.id])}
-                        className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
-                          fb?.state === 'request_option'
-                            ? 'bg-amber-500 border-amber-500 text-white'
-                            : 'border-[#E5E5E5] text-[#6B6B6B] hover:border-amber-500 hover:text-amber-700'
-                        }`}
-                      >
-                        <CalendarPlus className="w-3.5 h-3.5" />
-                        Request Option / Book
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ))}
       </main>
 
       {/* Floating Comparison Bar */}
       {compareIds.length > 0 && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-2xl bg-[#111111] text-white shadow-2xl flex items-center gap-3 border border-white/10 max-w-[95vw]">
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-xl bg-[#111111] text-white shadow-2xl flex items-center gap-3 max-w-[95vw]">
           <div className="flex items-center -space-x-2">
             {compareModels.map((m) => (
               <img
                 key={m.id}
                 src={m.cover}
                 alt={m.name}
-                className="w-8 h-8 rounded-full object-cover border-2 border-[#111111]"
+                referrerPolicy="no-referrer"
+                className="w-7 h-7 rounded-full object-cover border-2 border-[#111111]"
               />
             ))}
           </div>
-          <span className="text-[12.5px] font-semibold whitespace-nowrap">
-            Confronta Selezionate ({compareIds.length}/3)
+          <span className="text-[12px] font-medium whitespace-nowrap tabular-nums">
+            Confronto ({compareIds.length}/3)
           </span>
           <button
+            type="button"
             onClick={() => setCompareOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white text-[#111111] text-[12px] font-bold hover:bg-neutral-100 whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white text-[#111111] text-[12px] font-semibold hover:bg-neutral-100 whitespace-nowrap"
           >
-            <Columns3 className="w-3.5 h-3.5" /> Apri Studio
+            <Columns3 className="w-3.5 h-3.5" /> Apri
           </button>
           <button
+            type="button"
             onClick={() => setCompareIds([])}
-            className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10"
-            title="Svuota confronto"
+            className="p-1 rounded-md text-white/60 hover:text-white"
+            aria-label="Svuota confronto"
           >
             <X className="w-4 h-4" />
           </button>
@@ -583,223 +1199,6 @@ export default function ClientPortalView({
           onClose={() => setBookingDrawerModelIds(null)}
         />
       )}
-
-      {/* Double-Spread Viewer */}
-      {activeModel && activeItem && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="relative w-full max-w-6xl h-[90vh] bg-white rounded-2xl shadow-2xl overflow-hidden flex">
-            {/* Side index to jump between models */}
-            <aside className="hidden md:flex w-52 shrink-0 border-r border-[#E5E5E5] bg-[#FAFAF9] flex-col overflow-y-auto p-3 space-y-1">
-              <p className="px-2 py-1 text-[9.5px] font-bold uppercase tracking-widest text-[#8A8A8A]">
-                Indice Talenti
-              </p>
-              {orderedItems.map((it) => {
-                const mm = modelMap.get(it.modelId);
-                if (!mm) return null;
-                const active = it.modelId === activeModel.id;
-                const fb = feedbackFor(mm.id);
-                return (
-                  <button
-                    key={mm.id}
-                    onClick={() => openSpread(mm.id)}
-                    className={`w-full flex items-center gap-2 p-2 rounded-lg text-left transition-colors ${
-                      active ? 'bg-[#111111] text-white' : 'hover:bg-white text-[#111111]'
-                    }`}
-                  >
-                    <img src={mm.cover} alt="" className="w-7 h-9 rounded object-cover shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[11.5px] font-semibold truncate">{mm.name}</p>
-                      <p className={`text-[9.5px] uppercase ${active ? 'text-white/60' : 'text-[#8A8A8A]'}`}>{it.role}</p>
-                    </div>
-                    {fb?.state === 'shortlist' && <Heart className="w-3 h-3 fill-current shrink-0" />}
-                    {fb?.state === 'request_option' && <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />}
-                  </button>
-                );
-              })}
-            </aside>
-
-            {/* Spread Content */}
-            <div className="flex-1 flex flex-col overflow-hidden">
-              {/* Measurements Header */}
-              <div className="px-6 py-3.5 border-b border-[#E5E5E5] flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-[18px] font-semibold text-[#111111] tracking-tight">{activeModel.name}</h3>
-                    <span className="px-2 py-0.5 rounded bg-[#F8F8F7] border border-[#E5E5E5] text-[9.5px] font-bold uppercase tracking-wider text-[#6B6B6B]">
-                      {activeItem.role}
-                    </span>
-                  </div>
-                  <p className="text-[11.5px] text-[#8A8A8A] mt-0.5">
-                    {activeModel.heightCm} cm · {activeModel.bust}–{activeModel.waist}–{activeModel.hips} · Scarpa {activeModel.shoe} · Occhi {activeModel.eyes} · Capelli {activeModel.hair}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {/* Switcher Portfolio / Digitals / Video */}
-                  <div className="flex rounded-lg bg-[#F8F8F7] p-0.5 border border-[#E5E5E5]">
-                    {activeItem.books.portfolio && (
-                      <button
-                        onClick={() => switchSpreadTab('portfolio')}
-                        className={`px-3 py-1 rounded-md text-[11px] font-semibold ${
-                          spreadTab === 'portfolio' ? 'bg-white text-[#111111] shadow-sm' : 'text-[#8A8A8A]'
-                        }`}
-                      >
-                        Portfolio
-                      </button>
-                    )}
-                    {activeItem.books.digitals && (
-                      <button
-                        onClick={() => switchSpreadTab('digitals')}
-                        className={`px-3 py-1 rounded-md text-[11px] font-semibold ${
-                          spreadTab === 'digitals' ? 'bg-white text-[#111111] shadow-sm' : 'text-[#8A8A8A]'
-                        }`}
-                      >
-                        Digitals
-                      </button>
-                    )}
-                    {activeItem.books.video && (
-                      <button
-                        onClick={() => switchSpreadTab('video')}
-                        className={`px-3 py-1 rounded-md text-[11px] font-semibold ${
-                          spreadTab === 'video' ? 'bg-white text-[#111111] shadow-sm' : 'text-[#8A8A8A]'
-                        }`}
-                      >
-                        Video
-                      </button>
-                    )}
-                  </div>
-                  <button onClick={() => setViewerModelId(null)} className="p-1.5 hover:bg-[#F8F8F7] rounded-md" aria-label="Chiudi">
-                    <X className="w-5 h-5 text-[#6B6B6B]" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Double-spread stage */}
-              <div className="flex-1 overflow-y-auto p-6 bg-[#F8F8F7] flex flex-col justify-center">
-                {activeItem.note && (
-                  <div className="mb-4 px-3.5 py-2 rounded-xl bg-white border border-[#E5E5E5] text-[12px] text-[#111111] self-start">
-                    <strong className="text-[10px] uppercase tracking-wider text-[#8A8A8A] mr-2">Nota Booker:</strong>
-                    {activeItem.note}
-                  </div>
-                )}
-
-                {spreadTab === 'video' ? (
-                  <div className="max-w-3xl w-full mx-auto rounded-2xl overflow-hidden bg-black shadow-lg aspect-video">
-                    <video src={activeModel.videoUrl} controls className="w-full h-full object-cover" />
-                  </div>
-                ) : (
-                  <div className="relative flex-1 grid grid-cols-1 md:grid-cols-2 gap-4 items-center min-h-[320px]">
-                    {[0, 1].map((offset) => {
-                      const img = spreadImages[(photoIdx + offset) % Math.max(1, spreadImages.length)];
-                      if (!img) return null;
-                      return (
-                        <div key={`${offset}-${img}`} className="h-[52vh] rounded-2xl overflow-hidden bg-white border border-[#E5E5E5] shadow-sm">
-                          <img src={img} alt={activeModel.name} className="w-full h-full object-cover" />
-                        </div>
-                      );
-                    })}
-                    {spreadImages.length > 2 && (
-                      <>
-                        <button
-                          onClick={() => setPhotoIdx((p) => (p - 2 + spreadImages.length) % spreadImages.length)}
-                          className="absolute left-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 border border-[#E5E5E5] shadow flex items-center justify-center hover:bg-white"
-                          aria-label="Foto precedenti"
-                        >
-                          <ChevronLeft className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => setPhotoIdx((p) => (p + 2) % spreadImages.length)}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 border border-[#E5E5E5] shadow flex items-center justify-center hover:bg-white"
-                          aria-label="Foto successive"
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Footer: Client Feedback + Booking + Prev/Next model */}
-              <div className="px-6 py-3.5 border-t border-[#E5E5E5] bg-white flex flex-wrap items-center gap-3 shrink-0">
-                <button
-                  onClick={() =>
-                    onSubmitFeedback(
-                      recipientId,
-                      activeModel.id,
-                      activeFeedback?.state === 'shortlist' ? 'none' : 'shortlist',
-                      commentDraft,
-                    )
-                  }
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-semibold transition-colors ${
-                    activeFeedback?.state === 'shortlist'
-                      ? 'bg-[#111111] border-[#111111] text-white'
-                      : 'border-[#E5E5E5] text-[#111111]'
-                  }`}
-                >
-                  <Heart className={`w-3.5 h-3.5 ${activeFeedback?.state === 'shortlist' ? 'fill-current' : ''}`} />
-                  Shortlist
-                </button>
-                <button
-                  onClick={() => setBookingDrawerModelIds([activeModel.id])}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-white text-[12px] font-semibold hover:bg-amber-600 transition-colors"
-                >
-                  <CalendarPlus className="w-3.5 h-3.5" />
-                  Request Option
-                </button>
-
-                <input
-                  value={commentDraft}
-                  onChange={(e) => setCommentDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      onSubmitFeedback(
-                        recipientId,
-                        activeModel.id,
-                        activeFeedback?.state ?? 'shortlist',
-                        commentDraft,
-                      );
-                    }
-                  }}
-                  placeholder="Commento cliente su questa modella…"
-                  className="flex-1 min-w-[180px] px-3 py-1.5 text-[12px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5]"
-                />
-                <button
-                  onClick={() =>
-                    onSubmitFeedback(
-                      recipientId,
-                      activeModel.id,
-                      activeFeedback?.state ?? 'shortlist',
-                      commentDraft,
-                    )
-                  }
-                  className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A]"
-                >
-                  Salva nota
-                </button>
-
-                <div className="flex items-center gap-1 ml-auto">
-                  <button
-                    onClick={goPrevModel}
-                    className="p-1.5 rounded-lg border border-[#E5E5E5] hover:bg-[#F8F8F7]"
-                    aria-label="Modella precedente"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={goNextModel}
-                    className="p-1.5 rounded-lg border border-[#E5E5E5] hover:bg-[#F8F8F7]"
-                    aria-label="Modella successiva"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
-

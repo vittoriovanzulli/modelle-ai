@@ -5,7 +5,10 @@ const UPDATED = ['2026-12-22', '2026-12-19', '2026-12-15', '2026-12-10', '2026-1
 const WEIGHTS = [55, 58, 54, 50, 57, 62, 49, 59, 74, 78, 72, 76];
 const CUPS = [1, 1, 2, 0, 1, 1, 0, 2, 0, 0, 1, 0]; // index into ['A','B','C','D']
 const CUP_NAMES = ['A', 'B', 'C', 'D'];
-const HAIR_LEN: Model['hairLength'][] = ['Lunghe', 'Lunghe', 'Lunghe', 'Medi', 'Lunghe', 'Lunghe', 'Lunghe', 'Lunghe', 'Medi', 'Corti', 'Corti', 'Medi'];
+const HAIRSTYLES_SEED: Model['hairstyle'][] = [
+  'Lunghi', 'Lunghi', 'Treccine', 'Medi', 'Lunghi', 'Medi',
+  'Lunghi', 'Lunghi', 'Corti', 'Afro', 'Corti', 'Rasati',
+];
 const TRAITS: Model['traits'][] = [
   { tattoos: true, piercings: false, scars: false, freckles: false, teeth: true, sport: true },
   { tattoos: false, piercings: false, scars: false, freckles: false, teeth: true, sport: true },
@@ -28,7 +31,7 @@ export function decorate(model: Model, index: number): Model {
     lastUpdated: UPDATED[index % UPDATED.length],
     weightKg: WEIGHTS[index % WEIGHTS.length],
     cup: CUP_NAMES[CUPS[index % CUPS.length]],
-    hairLength: HAIR_LEN[index % HAIR_LEN.length],
+    hairstyle: HAIRSTYLES_SEED[index % HAIRSTYLES_SEED.length],
     traits: TRAITS[index % TRAITS.length],
   };
 }
@@ -76,7 +79,7 @@ export interface RawVisionAnalysis {
     colorIt: string;
     style: string;
     styleIt: string;
-    length: 'Corti' | 'Medi' | 'Lunghe';
+    hairstyle: Model['hairstyle'];
   };
   eyes: {
     color: string;
@@ -137,8 +140,8 @@ export const LOOKALIKE_PRESETS: LookalikePreset[] = [
       let s = 58;
       if (m.tags.includes('Editorial')) s += 22;
       if (m.tags.includes('Runway')) s += 12;
-      if (m.hairLength === 'Corti' || m.hairLength === 'Medi') s += 8;
-      if (['Neri', 'Castano scuro', 'Grigi'].includes(m.eyes)) s += 6;
+      if (['Corti', 'Medi', 'Rasati'].includes(m.hairstyle)) s += 8;
+      if (['Neri', 'Grigi'].includes(m.eyes)) s += 6;
       return Math.min(98, s);
     },
     whyFor: (m) =>
@@ -149,8 +152,8 @@ export const LOOKALIKE_PRESETS: LookalikePreset[] = [
     emoji: '●',
     scoreFor: (m) => {
       let s = 55;
-      if (['Marroni', 'Neri'].includes(m.eyes)) s += 20;
-      if (['Castano', 'Castano scuro', 'Nero'].some((h) => m.hair.startsWith(h))) s += 15;
+      if (['Marroni', 'Neri', 'Hazel'].includes(m.eyes)) s += 20;
+      if (['Castano chiaro', 'Castano scuro', 'Neri'].includes(m.hair)) s += 15;
       if (m.tags.includes('Beauty')) s += 12;
       return Math.min(98, s);
     },
@@ -212,10 +215,10 @@ export function buildEditableTraits(raw: RawVisionAnalysis): EditableVisualTrait
       weight: 1,
     },
     {
-      id: 'hair-length',
+      id: 'hairstyle',
       category: 'hair',
-      label: 'Lunghezza',
-      value: raw.hair.length,
+      label: 'Hairstyle',
+      value: raw.hair.hairstyle,
       enabled: true,
       weight: 1,
     },
@@ -284,8 +287,8 @@ export function presetToVisualAnalysis(preset: LookalikePreset): VisualAnalysisR
     const raw: RawVisionAnalysis = {
       skinTone: { bucket: 'fair', label: 'Chiara / Porcellana', undertone: 'Neutro-freddo', freckles: false },
       ethnicity: 'European / White',
-      hair: { color: 'Black', colorIt: 'Castano scuro / Nero', style: 'Pixie/Short', styleIt: 'Corto o scalato', length: 'Corti' },
-      eyes: { color: 'Dark', colorIt: 'Scuri / Grigi', shape: 'Intensi e allungati' },
+      hair: { color: 'Black', colorIt: 'Neri', style: 'Short / Sharp', styleIt: 'Corto o scalato', hairstyle: 'Corti' },
+      eyes: { color: 'Grey', colorIt: 'Grigi', shape: 'Intensi e allungati' },
       facialFeatures: {
         faceShape: 'Angular/Square',
         faceShapeIt: 'Angoloso',
@@ -308,8 +311,8 @@ export function presetToVisualAnalysis(preset: LookalikePreset): VisualAnalysisR
     const raw: RawVisionAnalysis = {
       skinTone: { bucket: 'olive', label: 'Oliva / Mediterranea', undertone: 'Caldo', freckles: false },
       ethnicity: 'European / White',
-      hair: { color: 'Brunette', colorIt: 'Castano scuro', style: 'Wavy', styleIt: 'Mosso naturale', length: 'Lunghe' },
-      eyes: { color: 'Brown', colorIt: 'Marroni scuri', shape: 'A mandorla' },
+      hair: { color: 'Dark Brown', colorIt: 'Castano scuro', style: 'Wavy', styleIt: 'Mosso naturale', hairstyle: 'Lunghi' },
+      eyes: { color: 'Brown', colorIt: 'Marroni', shape: 'A mandorla' },
       facialFeatures: {
         faceShape: 'Oval',
         faceShapeIt: 'Ovale',
@@ -331,8 +334,8 @@ export function presetToVisualAnalysis(preset: LookalikePreset): VisualAnalysisR
   const raw: RawVisionAnalysis = {
     skinTone: { bucket: 'fair', label: 'Chiara / Luminosa', undertone: 'Caldo', freckles: true },
     ethnicity: 'European / White',
-    hair: { color: 'Blonde', colorIt: 'Biondo / Castano chiaro', style: 'Wavy', styleIt: 'Naturale mosso', length: 'Medi' },
-    eyes: { color: 'Hazel', colorIt: 'Nocciola / Verdi', shape: 'Aperti e luminosi' },
+    hair: { color: 'Blonde', colorIt: 'Biondo', style: 'Wavy', styleIt: 'Naturale mosso', hairstyle: 'Medi' },
+    eyes: { color: 'Hazel', colorIt: 'Hazel', shape: 'Aperti e luminosi' },
     facialFeatures: {
       faceShape: 'Heart',
       faceShapeIt: 'A cuore',
@@ -418,19 +421,22 @@ function normalizeText(s: string): string {
 }
 
 const HAIR_SYNONYMS: Array<{ keys: string[]; modelKeys: string[]; label: string }> = [
-  { keys: ['biond', 'blonde', 'platinum', 'platino', 'mie', 'dorat'], modelKeys: ['biond', 'blonde'], label: 'Capelli biondi' },
-  { keys: ['nero', 'black', 'corvin'], modelKeys: ['ner', 'black', 'castano scur'], label: 'Capelli scuri' },
-  { keys: ['castano scuro', 'dark brown', 'brunette', 'mora'], modelKeys: ['castano', 'brune', 'ner'], label: 'Capelli castani' },
-  { keys: ['castano', 'brown', 'cioccolat', 'nocciol'], modelKeys: ['castano', 'brown'], label: 'Capelli castani' },
-  { keys: ['ross', 'red', 'auburn', 'ramat', 'ginger'], modelKeys: ['ross', 'red', 'ramat', 'auburn'], label: 'Capelli ramati' },
+  { keys: ['platino', 'platinum'], modelKeys: ['platino', 'biondo'], label: 'Capelli platino' },
+  { keys: ['cenere', 'ash'], modelKeys: ['cenere', 'biondo'], label: 'Capelli cenere' },
+  { keys: ['biondo scuro', 'dark blonde'], modelKeys: ['biondo scuro', 'biondo'], label: 'Capelli biondo scuro' },
+  { keys: ['biond', 'blonde', 'mie', 'dorat'], modelKeys: ['biondo', 'platino', 'cenere'], label: 'Capelli biondi' },
+  { keys: ['neri', 'nero', 'black', 'corvin'], modelKeys: ['neri', 'castano scuro'], label: 'Capelli neri' },
+  { keys: ['castano scuro', 'dark brown', 'brunette', 'mora'], modelKeys: ['castano scuro', 'neri'], label: 'Capelli castano scuro' },
+  { keys: ['castano chiaro', 'light brown', 'castano', 'brown', 'cioccolat'], modelKeys: ['castano chiaro', 'castano scuro'], label: 'Capelli castano chiaro' },
 ];
 
 const EYE_SYNONYMS: Array<{ keys: string[]; modelKeys: string[]; label: string }> = [
-  { keys: ['azzurr', 'blue', 'celest', 'ghiacc'], modelKeys: ['azzurr', 'blu', 'grig'], label: 'Occhi azzurri' },
-  { keys: ['verd', 'green', 'smerald'], modelKeys: ['verd', 'green', 'nocciol'], label: 'Occhi verdi' },
-  { keys: ['nocciol', 'hazel', 'ambra'], modelKeys: ['nocciol', 'hazel', 'marron', 'verd'], label: 'Occhi nocciola' },
-  { keys: ['marron', 'brown', 'scur', 'dark', 'ner'], modelKeys: ['marron', 'ner', 'castan'], label: 'Occhi scuri' },
-  { keys: ['grig', 'grey', 'gray'], modelKeys: ['grig', 'azzurr'], label: 'Occhi grigi' },
+  { keys: ['azzurr', 'blue', 'celest', 'ghiacc'], modelKeys: ['azzurri', 'grigi'], label: 'Occhi azzurri' },
+  { keys: ['verd', 'green', 'smerald'], modelKeys: ['verdi', 'hazel'], label: 'Occhi verdi' },
+  { keys: ['hazel', 'nocciol', 'ambra'], modelKeys: ['hazel', 'marroni', 'verdi'], label: 'Occhi Hazel' },
+  { keys: ['neri', 'nero', 'black'], modelKeys: ['neri', 'marroni'], label: 'Occhi neri' },
+  { keys: ['marron', 'brown', 'scur', 'dark'], modelKeys: ['marroni', 'neri', 'hazel'], label: 'Occhi marroni' },
+  { keys: ['grig', 'grey', 'gray'], modelKeys: ['grigi', 'azzurri'], label: 'Occhi grigi' },
 ];
 
 export function computeWeightedTraitMatch(
@@ -443,7 +449,7 @@ export function computeWeightedTraitMatch(
   const skinTrait = activeTraits.find((t) => t.id === 'skin-tone');
   const ethnicityTrait = activeTraits.find((t) => t.id === 'ethnicity');
   const hairColorTrait = activeTraits.find((t) => t.id === 'hair-color');
-  const hairLenTrait = activeTraits.find((t) => t.id === 'hair-length');
+  const hairstyleTrait = activeTraits.find((t) => t.id === 'hairstyle');
   const eyesTrait = activeTraits.find((t) => t.id === 'eyes');
   const faceTraits = activeTraits.filter((t) => t.category === 'face');
   const vibeTraits = activeTraits.filter((t) => t.category === 'vibe');
@@ -532,17 +538,25 @@ export function computeWeightedTraitMatch(
       }
     }
 
-    // Hair length
-    if (hairLenTrait) {
-      const w = 9 * hairLenTrait.weight;
+    // Hairstyle
+    if (hairstyleTrait) {
+      const w = 10 * hairstyleTrait.weight;
       maxBonus += w;
-      const targetLen = normalizeText(hairLenTrait.value);
-      const modelLen = normalizeText(m.hairLength);
-      if (targetLen.includes(modelLen) || modelLen.includes(targetLen)) {
+      const targetStyle = normalizeText(hairstyleTrait.value);
+      const modelStyle = normalizeText(m.hairstyle);
+      if (targetStyle && modelStyle && (targetStyle === modelStyle || targetStyle.includes(modelStyle) || modelStyle.includes(targetStyle))) {
         earned += w;
-        matchedTraits.push(`Taglio ${m.hairLength.toLowerCase()}`);
-      } else if (modelLen === 'medi') {
-        earned += w * 0.5;
+        matchedTraits.push(`Hairstyle: ${m.hairstyle}`);
+      } else if (
+        (targetStyle === 'corti' && modelStyle === 'rasati') ||
+        (targetStyle === 'rasati' && modelStyle === 'corti') ||
+        (targetStyle === 'afro' && modelStyle === 'treccine') ||
+        (targetStyle === 'treccine' && modelStyle === 'afro')
+      ) {
+        earned += w * 0.65;
+        matchedTraits.push(`Hairstyle affine: ${m.hairstyle}`);
+      } else if (modelStyle === 'medi') {
+        earned += w * 0.35;
       }
     }
 
@@ -678,7 +692,7 @@ export async function callGeminiLookalikeRank(params: {
         ethnicity: m.ethnicity,
         eyes: m.eyes,
         hair: m.hair,
-        hairLength: m.hairLength,
+        hairstyle: m.hairstyle,
         heightCm: m.heightCm,
         tags: m.tags,
         description: m.description,

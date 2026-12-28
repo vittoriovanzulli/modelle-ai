@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { SlidersHorizontal, X, RotateCcw } from 'lucide-react';
 import {
-  DEFAULT_FILTERS, DIVISIONS, STATUSES, ALL_TAGS, EYE_COLORS, ETHNICITIES,
-  STATUS_LABELS, type FilterState, type Division, type Status,
+  DEFAULT_FILTERS, BOARDS, ROSTER_DEPARTMENTS, STATUSES, ALL_TAGS, EYE_COLORS, HAIR_COLORS, HAIRSTYLES, ETHNICITIES,
+  STATUS_LABELS, type FilterState, type Board, type RosterDepartment, type Status,
 } from '../lib/types';
 
 interface Props {
@@ -10,8 +10,6 @@ interface Props {
   onChange: (f: FilterState) => void;
   resultCount: number;
 }
-
-const HAIR_COLORS = ['Castano', 'Biondo', 'Nero', 'Rossi', 'Castano scuro', 'Biondo cenere'];
 
 function RangeFilter({
   label, unit, min, max, absMin, absMax,
@@ -66,8 +64,8 @@ export default function FilterPanel({ filters, onChange, resultCount }: Props) {
     arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v];
 
   const activeCount =
-    filters.divisions.length + filters.statuses.length + filters.eyes.length +
-    filters.hair.length + (filters.ethnicities?.length ?? 0) + filters.tags.length +
+    filters.divisions.length + (filters.departments?.length ?? 0) + filters.statuses.length + filters.eyes.length +
+    filters.hair.length + (filters.hairstyles?.length ?? 0) + (filters.ethnicities?.length ?? 0) + filters.tags.length +
     (filters.heightMin !== DEFAULT_FILTERS.heightMin || filters.heightMax !== DEFAULT_FILTERS.heightMax ? 1 : 0) +
     (filters.bustMin !== DEFAULT_FILTERS.bustMin || filters.bustMax !== DEFAULT_FILTERS.bustMax ? 1 : 0) +
     (filters.waistMin !== DEFAULT_FILTERS.waistMin || filters.waistMax !== DEFAULT_FILTERS.waistMax ? 1 : 0) +
@@ -101,15 +99,32 @@ export default function FilterPanel({ filters, onChange, resultCount }: Props) {
             </div>
 
             <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5">Divisione</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {DIVISIONS.map((d) => (
-                    <Chip key={d} active={filters.divisions.includes(d)}
-                      onClick={() => onChange({ ...filters, divisions: toggle<Division>(filters.divisions, d) })}>
-                      {d}
-                    </Chip>
-                  ))}
+              <div className="space-y-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Board &amp; Departments</p>
+                <div>
+                  <p className="text-[10px] font-medium uppercase tracking-wider text-[#B0B0B0] mb-1.5">Board</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {BOARDS.map((b) => (
+                      <Chip key={b} active={filters.divisions.includes(b)}
+                        onClick={() => onChange({ ...filters, divisions: toggle<Board>(filters.divisions, b) })}>
+                        {b}
+                      </Chip>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <p className="text-[10px] font-medium uppercase tracking-wider text-[#B0B0B0] mb-1.5">Department</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ROSTER_DEPARTMENTS.map((dept) => {
+                      const selected = filters.departments ?? [];
+                      return (
+                        <Chip key={dept} active={selected.includes(dept)}
+                          onClick={() => onChange({ ...filters, departments: toggle<RosterDepartment>(selected, dept) })}>
+                          {dept}
+                        </Chip>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -147,7 +162,7 @@ export default function FilterPanel({ filters, onChange, resultCount }: Props) {
                 onMax={(v) => onChange({ ...filters, shoeMax: v })} />
 
               <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5">Occhi</p>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5">Colore Occhi</p>
                 <div className="flex flex-wrap gap-1.5">
                   {EYE_COLORS.map((c) => (
                     <Chip key={c} active={filters.eyes.includes(c)}
@@ -159,12 +174,24 @@ export default function FilterPanel({ filters, onChange, resultCount }: Props) {
               </div>
 
               <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5">Capelli</p>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5">Colore Capelli</p>
                 <div className="flex flex-wrap gap-1.5">
                   {HAIR_COLORS.map((c) => (
                     <Chip key={c} active={filters.hair.includes(c)}
                       onClick={() => onChange({ ...filters, hair: toggle(filters.hair, c) })}>
                       {c}
+                    </Chip>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5">Hairstyle</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {HAIRSTYLES.map((h) => (
+                    <Chip key={h} active={(filters.hairstyles ?? []).includes(h)}
+                      onClick={() => onChange({ ...filters, hairstyles: toggle(filters.hairstyles ?? [], h) })}>
+                      {h}
                     </Chip>
                   ))}
                 </div>

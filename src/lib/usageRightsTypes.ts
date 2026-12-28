@@ -1,18 +1,14 @@
 import type { Model } from './types';
+import { getTodayIso } from './bookingTypes';
+import { isSeedDisabled } from './seedControl';
 
 export const USAGE_RIGHTS_STORAGE_KEY = 'maison_nova_usage_rights_v1';
-export const RIGHTS_TODAY = '2026-12-24';
+export const RIGHTS_TODAY = getTodayIso();
 
 export type RightsDuration = '3m' | '6m' | '12m' | '24m' | 'buyout';
-export type RightsChannel = 'Social/Web' | 'E-commerce' | 'Print' | 'TV' | 'Billboard';
+export type RightsChannel = string;
 export type RightsTerritory = 'Italia' | 'Europa' | 'Worldwide';
-export type ProductCategory =
-  | 'Cosmetica / Skincare'
-  | 'Eyewear'
-  | 'Luxury Fashion'
-  | 'Gioielleria'
-  | 'Automotive'
-  | 'Beverage';
+export type ProductCategory = string;
 
 export const RIGHTS_DURATION_OPTIONS: Array<{ id: RightsDuration; label: string; months: number | null }> = [
   { id: '3m', label: '3 Mesi', months: 3 },
@@ -23,11 +19,13 @@ export const RIGHTS_DURATION_OPTIONS: Array<{ id: RightsDuration; label: string;
 ];
 
 export const ALL_RIGHTS_CHANNELS: RightsChannel[] = [
-  'Social/Web',
+  'Social & Organic',
+  'Paid Digital Ads',
   'E-commerce',
-  'Print',
-  'TV',
-  'Billboard',
+  'Print / Magazine',
+  'Billboard / OOH',
+  'TV / Cinema',
+  'All Media / Buyout',
 ];
 
 export const ALL_RIGHTS_TERRITORIES: RightsTerritory[] = ['Italia', 'Europa', 'Worldwide'];
@@ -64,6 +62,7 @@ export interface UsageRightsContract {
   exclusivityCategory?: ProductCategory;
   estimatedValueEur: number;
   notes?: string;
+  status?: 'active' | 'renewal_sent' | 'dismissed';
   renewalProposal?: RenewalProposalRecord;
   reminderDismissed?: boolean;
   createdAt: string;
@@ -200,13 +199,26 @@ export function checkExclusivityConflict(params: {
   return null;
 }
 
+function getCurrentRightsTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function getExpiringRightsAlerts(
   contracts: UsageRightsContract[],
   windowDays = 30,
-  todayIso = RIGHTS_TODAY,
+  todayIso = getCurrentRightsTodayIso(),
 ): Array<{ contract: UsageRightsContract; daysRemaining: number }> {
   return contracts
-    .filter((contract) => !contract.reminderDismissed)
+    .filter((contract) => {
+      if (contract.reminderDismissed) return false;
+      if (contract.renewalProposal) return false;
+      if (contract.status === 'renewal_sent' || contract.status === 'dismissed') return false;
+      return true;
+    })
     .map((contract) => {
       const daysRemaining = getDaysUntilExpiration(contract, todayIso);
       return { contract, daysRemaining };
@@ -333,11 +345,11 @@ export function createInitialUsageRights(): UsageRightsContract[] {
 export function loadUsageRights(): UsageRightsContract[] {
   try {
     const raw = localStorage.getItem(USAGE_RIGHTS_STORAGE_KEY);
-    if (!raw) return createInitialUsageRights();
+    if (!raw) return isSeedDisabled() ? [] : createInitialUsageRights();
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : createInitialUsageRights();
+    return Array.isArray(parsed) ? parsed : isSeedDisabled() ? [] : createInitialUsageRights();
   } catch {
-    return createInitialUsageRights();
+    return isSeedDisabled() ? [] : createInitialUsageRights();
   }
 }
 

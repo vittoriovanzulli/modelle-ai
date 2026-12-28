@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Eye, Globe, Lock, Plus, Sparkles, X,
+  ArrowDown, ArrowUp, Eye, Globe, Lock, Sparkles, X,
 } from 'lucide-react';
-import type { AgencySettings, Model } from '../../lib/types';
+import { BOARDS, type AgencySettings, type Board, type Model } from '../../lib/types';
 import type { BookingState } from '../../lib/bookingTypes';
 import type { PermissionLevel, WebsiteDivision } from '../../lib/managementTypes';
 import { optimizeWebsiteOrder } from '../../lib/managementAi';
+import AdaptiveCoverImg from '../AdaptiveCoverImg';
 
 interface Props {
   divisions: WebsiteDivision[];
@@ -27,42 +28,20 @@ export default function WebsiteManagementView({
   onToast,
 }: Props) {
   const [selectedDivId, setSelectedDivId] = useState<string>(divisions[0]?.id ?? '');
-  const [newDivName, setNewDivName] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const canEdit = editPermission !== 'NO_ACCESS';
   const activeDiv = divisions.find((d) => d.id === selectedDivId) ?? divisions[0];
   const modelMap = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
 
-  const addDivision = () => {
-    const clean = newDivName.trim();
-    if (!clean || !canEdit) return;
-    const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const created: WebsiteDivision = {
-      id: `web-${Date.now()}`,
-      name: clean,
-      slug,
-      published: true,
-      modelIds: [],
-      coverBook: 'portfolio',
-      tagline: `Selezione editoriale ${clean}.`,
-    };
-    onUpdateDivisions([...divisions, created]);
-    setSelectedDivId(created.id);
-    setNewDivName('');
-    onToast(`Divisione web "${clean}" creata`);
-  };
-
-  const moveDivision = (id: string, dir: -1 | 1) => {
-    if (!canEdit) return;
-    const idx = divisions.findIndex((d) => d.id === id);
-    const target = idx + dir;
-    if (idx < 0 || target < 0 || target >= divisions.length) return;
-    const next = [...divisions];
-    const [item] = next.splice(idx, 1);
-    next.splice(target, 0, item);
-    onUpdateDivisions(next);
-  };
+  const groupedByBoard = useMemo(
+    () =>
+      BOARDS.map((board) => ({
+        board,
+        items: divisions.filter((d) => d.board === board),
+      })),
+    [divisions],
+  );
 
   const togglePublished = (id: string) => {
     if (!canEdit) return;
@@ -106,12 +85,22 @@ export default function WebsiteManagementView({
     onToast(res.summary);
   };
 
+  const rosterCandidates = useMemo(() => {
+    if (!activeDiv?.board) return models;
+    return models.filter((m) => m.division === activeDiv.board);
+  }, [models, activeDiv]);
+
+  const divDisplayTitle = (div: WebsiteDivision) =>
+    div.board ? `${div.board} — ${div.name}` : div.name;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-[18px] font-semibold text-[#111111]">Website Management (CMS)</h2>
-          <p className="text-[12.5px] text-[#8A8A8A]">Gestisci le divisioni pubbliche, l&apos;ordine dei talenti e le copertine online.</p>
+          <p className="text-[12.5px] text-[#8A8A8A]">
+            Struttura gerarchica ufficiale del sito: <strong>Women</strong> e <strong>Men</strong> divisi in Image, Main e New Faces.
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -137,70 +126,54 @@ export default function WebsiteManagementView({
       )}
 
       <div className="grid lg:grid-cols-[290px_1fr] gap-5 items-start">
-        {/* Division Tree */}
+        {/* Hierarchical Board -> Department Tree */}
         <div className="rounded-xl border border-[#E5E5E5] bg-white overflow-hidden">
           <div className="px-4 py-3 border-b border-[#E5E5E5] bg-[#FAFAF9]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">Albero Divisioni</p>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">Albero Board &amp; Dipartimenti</p>
           </div>
-          <div className="divide-y divide-[#EFEFED]">
-            {divisions.map((div, idx) => {
-              const active = activeDiv?.id === div.id;
-              return (
-                <div
-                  key={div.id}
-                  onClick={() => setSelectedDivId(div.id)}
-                  className={`px-3.5 py-3 flex items-center gap-2 cursor-pointer transition-colors ${
-                    active ? 'bg-[#111111] text-white' : 'hover:bg-[#FAFAF9]'
-                  }`}
-                >
-                  <Globe className={`w-3.5 h-3.5 shrink-0 ${div.published ? (active ? 'text-emerald-300' : 'text-emerald-600') : 'text-[#B0B0B0]'}`} />
-                  <div className="min-w-0 flex-1">
-                    <p className={`text-[12.5px] font-semibold truncate ${active ? 'text-white' : 'text-[#111111]'}`}>
-                      {div.name}
-                    </p>
-                    <p className={`text-[10.5px] ${active ? 'text-white/60' : 'text-[#8A8A8A]'}`}>
-                      {div.modelIds.length} online · {div.published ? 'Pubblica' : 'Nascosta'}
-                    </p>
-                  </div>
-                  <div className="flex flex-col gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      disabled={!canEdit || idx === 0}
-                      onClick={() => moveDivision(div.id, -1)}
-                      className="p-0.5 disabled:opacity-30"
-                      aria-label="Sposta su"
-                    >
-                      <ArrowUp className="w-3 h-3" />
-                    </button>
-                    <button
-                      disabled={!canEdit || idx === divisions.length - 1}
-                      onClick={() => moveDivision(div.id, 1)}
-                      className="p-0.5 disabled:opacity-30"
-                      aria-label="Sposta giù"
-                    >
-                      <ArrowDown className="w-3 h-3" />
-                    </button>
-                  </div>
+          <div>
+            {groupedByBoard.map(({ board, items }) => (
+              <div key={board} className="border-b border-[#EFEFED] last:border-b-0">
+                <div className="px-4 py-2 bg-[#F8F8F7] flex items-center justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-widest text-[#111111]">
+                    {board}
+                  </span>
+                  <span className="text-[10px] font-semibold text-[#8A8A8A]">
+                    {items.reduce((sum, d) => sum + d.modelIds.length, 0)} online
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-          <div className="p-3 border-t border-[#E5E5E5] bg-[#FAFAF9] flex gap-1.5">
-            <input
-              value={newDivName}
-              onChange={(e) => setNewDivName(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && addDivision()}
-              disabled={!canEdit}
-              placeholder="Nuova divisione…"
-              className="flex-1 px-2.5 py-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none"
-            />
-            <button
-              onClick={addDivision}
-              disabled={!canEdit || !newDivName.trim()}
-              className="px-2.5 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] disabled:opacity-40"
-              aria-label="Aggiungi divisione"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
+                <div className="divide-y divide-[#EFEFED]">
+                  {items.map((div) => {
+                    const active = activeDiv?.id === div.id;
+                    return (
+                      <div
+                        key={div.id}
+                        onClick={() => setSelectedDivId(div.id)}
+                        className={`pl-6 pr-3.5 py-2.5 flex items-center gap-2 cursor-pointer transition-colors ${
+                          active ? 'bg-[#111111] text-white' : 'hover:bg-[#FAFAF9]'
+                        }`}
+                      >
+                        <Globe
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            div.published
+                              ? active ? 'text-emerald-300' : 'text-emerald-600'
+                              : 'text-[#B0B0B0]'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className={`text-[12.5px] font-semibold truncate ${active ? 'text-white' : 'text-[#111111]'}`}>
+                            {div.name}
+                          </p>
+                          <p className={`text-[10.5px] ${active ? 'text-white/60' : 'text-[#8A8A8A]'}`}>
+                            {div.modelIds.length} online · {div.published ? 'Pubblica' : 'Nascosta'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
 
@@ -209,7 +182,7 @@ export default function WebsiteManagementView({
           <div className="rounded-xl border border-[#E5E5E5] bg-white p-5 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E5E5E5]">
               <div>
-                <h3 className="text-[16px] font-semibold text-[#111111]">{activeDiv.name}</h3>
+                <h3 className="text-[16px] font-semibold text-[#111111]">{divDisplayTitle(activeDiv)}</h3>
                 <p className="text-[11.5px] text-[#8A8A8A]">/{activeDiv.slug}</p>
               </div>
               <div className="flex items-center gap-2">
@@ -250,7 +223,7 @@ export default function WebsiteManagementView({
                 Talenti Pubblicati in ordine di uscita ({activeDiv.modelIds.length})
               </p>
               {activeDiv.modelIds.length === 0 ? (
-                <p className="text-[12px] text-[#8A8A8A] py-4">Nessuna modella pubblicata. Aggiungi dal roster qui sotto.</p>
+                <p className="text-[12px] text-[#8A8A8A] py-4">Nessuna modella pubblicata in questa sezione. Aggiungi dal board qui sotto.</p>
               ) : (
                 <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
                   {activeDiv.modelIds.map((id, idx) => {
@@ -263,7 +236,7 @@ export default function WebsiteManagementView({
                         <img src={thumb} alt={m.name} className="w-10 h-13 rounded object-cover border border-[#E5E5E5] shrink-0" />
                         <div className="min-w-0 flex-1">
                           <p className="text-[12px] font-semibold text-[#111111] truncate">{m.name}</p>
-                          <p className="text-[10px] text-[#8A8A8A]">{m.heightCm} cm</p>
+                          <p className="text-[10px] text-[#8A8A8A]">{m.heightCm > 0 ? `${m.heightCm} cm` : '—'}</p>
                         </div>
                         <div className="flex flex-col gap-0.5 shrink-0">
                           <button
@@ -296,30 +269,34 @@ export default function WebsiteManagementView({
               )}
             </div>
 
-            {/* Add/Remove Roster Pills */}
+            {/* Add/Remove Roster Pills matching this Board */}
             <div className="pt-4 border-t border-[#E5E5E5]">
               <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-2">
-                Aggiungi o rimuovi modelle dal sito
+                Aggiungi o rimuovi talenti ({activeDiv.board ?? 'Roster'})
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {models.map((m) => {
-                  const inc = activeDiv.modelIds.includes(m.id);
-                  return (
-                    <button
-                      key={m.id}
-                      disabled={!canEdit}
-                      onClick={() => toggleModelInDiv(activeDiv.id, m.id)}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
-                        inc
-                          ? 'bg-[#111111] text-white border-[#111111]'
-                          : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111]'
-                      }`}
-                    >
-                      {inc ? '✓ ' : '+ '}{m.name}
-                    </button>
-                  );
-                })}
-              </div>
+              {rosterCandidates.length === 0 ? (
+                <p className="text-[12px] text-[#8A8A8A]">Nessun talento presente nel board {activeDiv.board}.</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {rosterCandidates.map((m) => {
+                    const inc = activeDiv.modelIds.includes(m.id);
+                    return (
+                      <button
+                        key={m.id}
+                        disabled={!canEdit}
+                        onClick={() => toggleModelInDiv(activeDiv.id, m.id)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                          inc
+                            ? 'bg-[#111111] text-white border-[#111111]'
+                            : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#111111]'
+                        }`}
+                      >
+                        {inc ? '✓ ' : '+ '}{m.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -345,8 +322,8 @@ export default function WebsiteManagementView({
               </div>
             </div>
             <div className="hidden md:flex items-center gap-6 text-[11px] font-semibold uppercase tracking-widest text-[#6B6B6B]">
-              {divisions.filter((d) => d.published).map((d) => (
-                <span key={d.id}>{d.name}</span>
+              {BOARDS.map((b: Board) => (
+                <span key={b}>{b}</span>
               ))}
             </div>
             <button
@@ -356,33 +333,48 @@ export default function WebsiteManagementView({
               <X className="w-3.5 h-3.5" /> Chiudi Preview
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto px-8 py-10 space-y-12 max-w-[1380px] mx-auto w-full">
-            {divisions.filter((d) => d.published).map((div) => (
-              <section key={div.id} className="space-y-5">
-                <div className="border-b border-[#111111] pb-2 flex items-end justify-between">
-                  <h3 className="text-[26px] font-light tracking-tight text-[#111111]">{div.name}</h3>
-                  <p className="text-[12px] text-[#8A8A8A]">{div.tagline}</p>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
-                  {div.modelIds.map((id) => {
-                    const m = modelMap.get(id);
-                    if (!m) return null;
-                    const img = div.coverBook === 'digitals' && m.polaroids[0] ? m.polaroids[0] : m.cover;
-                    return (
-                      <div key={id} className="space-y-2">
-                        <div className="aspect-[3/4] overflow-hidden bg-[#F8F8F7]">
-                          <img src={img} alt={m.name} className="w-full h-full object-cover" />
-                        </div>
-                        <p className="text-[12px] font-medium uppercase tracking-wider text-[#111111]">{m.name}</p>
-                        <p className="text-[10.5px] text-[#8A8A8A]">
-                          {m.heightCm} cm · {m.bust}-{m.waist}-{m.hips}
-                        </p>
+          <div className="flex-1 overflow-y-auto px-8 py-10 space-y-14 max-w-[1380px] mx-auto w-full">
+            {groupedByBoard.map(({ board, items }) => {
+              const visibleItems = items.filter((d) => d.published);
+              if (visibleItems.length === 0) return null;
+              return (
+                <div key={board} className="space-y-10">
+                  <div className="border-b-2 border-[#111111] pb-2">
+                    <h2 className="text-[32px] font-light tracking-tight uppercase text-[#111111]">{board}</h2>
+                  </div>
+                  {visibleItems.map((div) => (
+                    <section key={div.id} className="space-y-5">
+                      <div className="border-b border-[#E5E5E5] pb-2 flex items-end justify-between">
+                        <h3 className="text-[20px] font-medium tracking-wide text-[#111111]">{div.name}</h3>
+                        <p className="text-[12px] text-[#8A8A8A]">{div.tagline}</p>
                       </div>
-                    );
-                  })}
+                      {div.modelIds.length === 0 ? (
+                        <p className="text-[12px] text-[#8A8A8A]">Nessun talento pubblicato in {board} — {div.name}.</p>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
+                          {div.modelIds.map((id) => {
+                            const m = modelMap.get(id);
+                            if (!m) return null;
+                            const img = div.coverBook === 'digitals' && m.polaroids[0] ? m.polaroids[0] : m.cover;
+                            return (
+                              <div key={id} className="space-y-2">
+                                <div className="aspect-[3/4] overflow-hidden bg-[#F8F8F7]">
+                                  <AdaptiveCoverImg src={img} alt={m.name} className="w-full h-full" />
+                                </div>
+                                <p className="text-[12px] font-medium uppercase tracking-wider text-[#111111]">{m.name}</p>
+                                <p className="text-[10.5px] text-[#8A8A8A]">
+                                  {m.heightCm > 0 ? `${m.heightCm} cm` : '—'} · {m.bust}-{m.waist}-{m.hips}
+                                </p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  ))}
                 </div>
-              </section>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

@@ -50,8 +50,8 @@ function buildMicroNoteForBrand(model: Model, client: string, brief = ''): strin
   if (model.tags.includes('Beauty') && (b.includes('beauty') || b.includes('eyewear'))) {
     bits.push(`primo piano ideale (occhi ${model.eyes.toLowerCase()})`);
   }
-  if (model.hairLength === 'Corti' || model.hairLength === 'Medi') {
-    bits.push(`taglio ${model.hairLength.toLowerCase()} contemporaneo`);
+  if (model.hairstyle && model.hairstyle !== 'Lunghi') {
+    bits.push(`hairstyle ${model.hairstyle.toLowerCase()}`);
   }
   if (model.status === 'in-town') {
     bits.push(`già in town a ${model.city}`);
@@ -106,7 +106,7 @@ export function buildPackageFromBrief(
       if (wantsRunway && m.tags.includes('Runway')) s += 20;
       if (wantsCommercial && m.tags.includes('Commercial')) s += 20;
       if (wantsBeauty && m.tags.includes('Beauty')) s += 20;
-      if (wantsShortHair && (m.hairLength === 'Corti' || m.hairLength === 'Medi')) s += 22;
+      if (wantsShortHair && ['Corti', 'Medi', 'Rasati'].includes(m.hairstyle)) s += 22;
       if (wantsInTown && m.status === 'in-town') s += 14;
       if (wantsTall && m.heightCm >= 178) s += 12;
       if (m.city === 'Milano') s += 6;
@@ -117,8 +117,8 @@ export function buildPackageFromBrief(
   const selected = scored.slice(0, count).map((x) => x.model);
 
   // Guarantee at least one short/medium hair if explicitly requested
-  if (wantsShortHair && !selected.some((m) => m.hairLength === 'Corti' || m.hairLength === 'Medi')) {
-    const fallback = scored.find((x) => x.model.hairLength === 'Corti' || x.model.hairLength === 'Medi')?.model;
+  if (wantsShortHair && !selected.some((m) => ['Corti', 'Medi', 'Rasati'].includes(m.hairstyle))) {
+    const fallback = scored.find((x) => ['Corti', 'Medi', 'Rasati'].includes(x.model.hairstyle))?.model;
     if (fallback) selected[selected.length - 1] = fallback;
   }
 
@@ -126,10 +126,10 @@ export function buildPackageFromBrief(
     let role = 'MODELS';
     if (wantsCommercial && (m.tags.includes('Commercial') || m.tags.includes('Swimwear')) && idx >= 1) {
       role = 'INFLUENCERS';
-    } else if (m.division === 'New Faces') {
+    } else if ((m.departments ?? []).includes('New Faces')) {
       role = 'NEW FACES';
-    } else if (m.division === 'Direct' && idx === selected.length - 1 && selected.length >= 3) {
-      role = 'ACTRESS';
+    } else if ((m.departments ?? []).includes('Image') && idx === selected.length - 1 && selected.length >= 3) {
+      role = 'IMAGE';
     }
     return {
       modelId: m.id,

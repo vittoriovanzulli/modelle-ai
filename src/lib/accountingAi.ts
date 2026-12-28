@@ -16,8 +16,8 @@ import { ACCOUNTING_TODAY } from './accountingSeed';
 
 export const SAMPLE_RECEIPT_NOTES = [
   'Taxi da Linate a Fondazione Prada per Alessia Moretti, 54,50 euro, 24/12/2026',
-  'Pranzo shooting Vogue Italia con Yuki Tanaka, €68.00 ieri',
-  'Hair & Make-up extra Dior Parigi Camila Reyes 380 EUR',
+  'Hotel Parigi Dior per Camila Reyes, €280.00 ieri',
+  'Manicure mani shooting Prada Alessia Moretti 65 EUR',
 ];
 
 export interface ParsedExpenseResult {
@@ -35,7 +35,12 @@ export function parseExpenseInput(
   rawText: string,
   models: Model[],
   projects: BookingProject[],
-  options?: { defaultProjectId?: string; defaultModelId?: string; receiptFileName?: string },
+  options?: {
+    defaultProjectId?: string;
+    defaultModelId?: string;
+    receiptFileName?: string;
+    expenseCategories?: string[];
+  },
 ): ParsedExpenseResult {
   const combined = `${rawText} ${options?.receiptFileName ?? ''}`.trim();
   const lower = combined.toLowerCase();
@@ -81,17 +86,43 @@ export function parseExpenseInput(
     rationale.push(`Riferimento "oggi" convertito in ${ACCOUNTING_TODAY}`);
   }
 
-  // 3. Category detection
-  let category: TransactionCategory = 'expense';
-  if (/taxi|uber|ncc|volo|flight|treno|train|linate|malpensa|cdg|aeroporto|car service|transfer/.test(lower)) {
-    category = 'travel';
-    rationale.push('Categoria assegnata: Travel / Taxi');
-  } else if (/hair|make[\s-]?up|trucco|parrucch|mua|styling|grooming/.test(lower)) {
-    category = 'hair_makeup';
-    rationale.push('Categoria assegnata: Hair & Make up');
+  // 3. Category detection (matches custom dynamic agency categories first, then 6 exact defaults)
+  const knownExpenseCats = options?.expenseCategories?.length
+    ? options.expenseCategories
+    : ['Travel', 'Taxi', 'Manicure', 'Lunch', 'Hotel', 'Others'];
+  const pickExpense = (wanted: string): string => {
+    const exact = knownExpenseCats.find((c) => c.toLowerCase() === wanted.toLowerCase());
+    if (exact) return exact;
+    const fallback = knownExpenseCats.find((c) => c.toLowerCase() === 'others' || c.toLowerCase() === 'other');
+    return fallback ?? knownExpenseCats[0] ?? wanted;
+  };
+
+  let category: TransactionCategory = pickExpense('Others');
+  const customMatch = knownExpenseCats.find(
+    (c) =>
+      !['travel', 'taxi', 'manicure', 'lunch', 'hotel', 'others'].includes(c.toLowerCase()) &&
+      c.trim().length >= 3 &&
+      lower.includes(c.trim().toLowerCase()),
+  );
+
+  if (customMatch) {
+    category = customMatch;
+    rationale.push(`Categoria personalizzata rilevata: ${customMatch}`);
+  } else if (/taxi|uber|cab|radiotaxi|ncc/.test(lower)) {
+    category = pickExpense('Taxi');
+    rationale.push(`Categoria assegnata: ${category}`);
+  } else if (/hotel|albergo|b&b|camera|suite|alloggio|pernott|accommodation/.test(lower)) {
+    category = pickExpense('Hotel');
+    rationale.push(`Categoria assegnata: ${category}`);
+  } else if (/manicur|unghie|smalto|nails/.test(lower)) {
+    category = pickExpense('Manicure');
+    rationale.push(`Categoria assegnata: ${category}`);
+  } else if (/volo|flight|treno|train|frecciarossa|italo|linate|malpensa|cdg|aeroporto|car service|transfer|viaggio|travel/.test(lower)) {
+    category = pickExpense('Travel');
+    rationale.push(`Categoria assegnata: ${category}`);
   } else if (/pranzo|lunch|cena|dinner|catering|coffee|colazione|ristorante|bar/.test(lower)) {
-    category = 'lunch';
-    rationale.push('Categoria assegnata: Lunch');
+    category = pickExpense('Lunch');
+    rationale.push(`Categoria assegnata: ${category}`);
   } else if (/buyout|usage|diritti|rights|licenza/.test(lower)) {
     category = 'buyout';
     rationale.push('Categoria assegnata: Usage / Buyout');
@@ -101,6 +132,8 @@ export function parseExpenseInput(
   } else if (/commission|agency fee|agenzia/.test(lower)) {
     category = 'work_day';
     rationale.push('Categoria assegnata: Compenso Lavoro (imposta Agency Fee % inline)');
+  } else {
+    rationale.push(`Categoria assegnata: ${category}`);
   }
 
   // 4. Match Model
@@ -134,7 +167,7 @@ export function parseExpenseInput(
 
   let confidence = 62;
   if (amount > 0) confidence += 14;
-  if (category !== 'expense') confidence += 10;
+  if (category.toLowerCase() !== 'others' && category !== 'expense') confidence += 10;
   if (matchedModel && lower.includes(matchedModel.name.split(' ')[0].toLowerCase())) confidence += 8;
   if (matchedProject && lower.includes(matchedProject.client.toLowerCase())) confidence += 6;
 
@@ -201,33 +234,16 @@ export function computeCashflowForecast(
   expected30d += unbilledBillableTotal * 0.55;
   expected60d += unbilledBillableTotal;
 
-  // Confirmed jobs on calendar not yet invoiced (rough net projection)
-  const invoicedProjectIds = new Set(accounting.invoices.flatMap((i) => i.projectIds));
-  const unbilledConfirmedCalendarEstimate = round2(
-    booking.projects
-      .filter((p) => !invoicedProjectIds.has(p.id))
-      .filter((p) =>
-        booking.events.some(
-          (e) =>
-            e.projectId === p.id &&
-            !e.canceled &&
-            e.assignments.some((a) => Object.values(a.dayStatuses).includes('confirmed')),
-        ),
-      )
-      .reduce((s, p) => s + p.estimatedFee * 0.25, 0),
-  );
+  // No synthetic budget estimate — rely exclusively on real recorded transactions
+  const unbilledConfirmedCalendarEstimate = 0;
 
-  expected60d += unbilledConfirmedCalendarEstimate;
-
-  // Agency net margin from issued invoices + unbilled
+  // Agency net margin from issued invoices + unbilled real transactions
   const issuedAgencyComm = accounting.transactions
     .filter((t) => t.invoiced && !t.clientPaid)
     .reduce((s, t) => s + getTransactionAgencyProfit(t), 0);
 
   const projectedAgencyMargin30d = round2(issuedAgencyComm + unbilledAgencyMargin * 0.55);
-  const projectedAgencyMargin60d = round2(
-    issuedAgencyComm + unbilledAgencyMargin + unbilledConfirmedCalendarEstimate * 0.2,
-  );
+  const projectedAgencyMargin60d = round2(issuedAgencyComm + unbilledAgencyMargin);
 
   const headlineInsight =
     severeOverdueCount > 0
@@ -262,7 +278,11 @@ export function generatePaymentReminder(
   const daysOverdue = getInvoiceDaysOverdue(invoice, ACCOUNTING_TODAY);
   const projectTitles = projects
     .filter((p) => invoice.projectIds.includes(p.id))
-    .map((p) => `${p.client} — ${p.title}`)
+    .map((p) =>
+      p.client.trim().toLowerCase() !== invoice.client.trim().toLowerCase()
+        ? `${p.client} — ${p.title}`
+        : p.title,
+    )
     .join(', ');
 
   const statusPhrase =

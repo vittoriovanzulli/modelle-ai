@@ -1,24 +1,47 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus, MapPin, Building2, Trash2, Info, Edit3 } from 'lucide-react';
-import {
-  makePhysical, makeLocations, makeAgencies,
-  type LocationPeriod,
-} from '../../lib/modelDetail';
+import type { LocationPeriod } from '../../lib/modelDetail';
+import { MODEL_LOCATIONS_STORAGE_KEY } from '../../lib/seedControl';
 import type { Model } from '../../lib/types';
 import type { FullEditorTab } from '../ModelFullEditorModal';
+import SocialLinksBar from '../SocialLinksBar';
+import { buildSocialLinks } from '../../lib/socialLinks';
+
+function loadModelLocations(modelId: string): LocationPeriod[] {
+  try {
+    const raw = localStorage.getItem(MODEL_LOCATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, LocationPeriod[]>;
+    return Array.isArray(parsed?.[modelId]) ? parsed[modelId] : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveModelLocations(modelId: string, periods: LocationPeriod[]): void {
+  try {
+    const raw = localStorage.getItem(MODEL_LOCATIONS_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, LocationPeriod[]>) : {};
+    const next = { ...(parsed && typeof parsed === 'object' ? parsed : {}), [modelId]: periods };
+    localStorage.setItem(MODEL_LOCATIONS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function conv(cm: number) {
-  return { inches: (cm / 2.54).toFixed(1), us: '' };
+  return { inches: (cm / 2.54).toFixed(1) };
 }
 
 function MeasureRow({ label, cm, unit = 'cm' }: { label: string; cm: number; unit?: string }) {
   const [system, setSystem] = useState<'eu' | 'us'>('eu');
-  const val = system === 'eu' ? `${cm} ${unit}` : `${conv(cm).inches} in`;
+  const hasValue = Number.isFinite(cm) && cm > 0;
+  const val = !hasValue ? '—' : system === 'eu' ? `${cm} ${unit}` : `${conv(cm).inches} in`;
   return (
     <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
       <div className="flex items-center justify-between">
         <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">{label}</p>
-        {unit === 'cm' && (
+        {unit === 'cm' && hasValue && (
           <div className="flex rounded border border-[#E5E5E5] overflow-hidden">
             {(['eu', 'us'] as const).map((s) => (
               <button
@@ -55,43 +78,72 @@ export default function DetailsTab({
   onToast: (m: string) => void;
   onEditSection?: (tab: FullEditorTab) => void;
 }) {
-  const phys = useMemo(() => makePhysical(), []);
-  const [locations, setLocations] = useState<LocationPeriod[]>(() => makeLocations(model));
-  const agencies = useMemo(() => makeAgencies(model), [model]);
+  const [locations, setLocations] = useState<LocationPeriod[]>(() => loadModelLocations(model.id));
   const [addOpen, setAddOpen] = useState(false);
   const [newCity, setNewCity] = useState('');
   const [newFrom, setNewFrom] = useState('');
   const [newTo, setNewTo] = useState('');
 
+  useEffect(() => {
+    setLocations(loadModelLocations(model.id));
+  }, [model.id]);
+
   const addPeriod = () => {
     if (!newCity.trim() || !newFrom) return;
-    setLocations((prev) => [
-      { id: `l${Date.now()}`, city: newCity.trim(), from: newFrom, to: newTo || null, kind: 'upcoming' },
-      ...prev,
-    ]);
+    const today = new Date().toISOString().slice(0, 10);
+    const kind: LocationPeriod['kind'] =
+      newFrom <= today && (!newTo || newTo >= today)
+        ? 'current'
+        : newTo && newTo < today
+          ? 'past'
+          : 'upcoming';
+    const next: LocationPeriod[] = [
+      { id: `l${Date.now()}`, city: newCity.trim(), from: newFrom, to: newTo || null, kind },
+      ...locations,
+    ];
+    setLocations(next);
+    saveModelLocations(model.id, next);
     setAddOpen(false);
     setNewCity(''); setNewFrom(''); setNewTo('');
     onToast('Periodo di location aggiunto');
   };
 
-  const removePeriod = (id: string) => setLocations((prev) => prev.filter((l) => l.id !== id));
+  const removePeriod = (id: string) => {
+    const next = locations.filter((l) => l.id !== id);
+    setLocations(next);
+    saveModelLocations(model.id, next);
+  };
+
+  const shoeNum = parseInt(model.shoe, 10);
+  const shoeLabel = !model.shoe?.trim()
+    ? '—'
+    : Number.isFinite(shoeNum) && shoeNum > 0
+      ? `${model.shoe} EU · ${shoeNum - 33} US · ${(shoeNum - 3.5).toFixed(1).replace(/\.0$/, '')} UK`
+      : `${model.shoe} EU`;
+
+  const sizeParts = [model.sizes?.it, model.sizes?.us, model.sizes?.uk].filter(Boolean);
+  const sizesValue = sizeParts.length > 0
+    ? `${model.sizes?.it || '—'} / ${model.sizes?.us || '—'} / ${model.sizes?.uk || '—'}${model.cup ? ` · Coppa ${model.cup}` : ''}`
+    : (model.cup ? `Coppa ${model.cup}` : '—');
 
   const details: [string, string][] = [
-    ['Ethnicity / Etnia', model.ethnicity || 'Non specificata'],
-    ['Lunghezza capelli', model.hairLength || phys.hairLength],
-    ['Tono pelle', model.skinTone || phys.skin],
-    ['Taglie (IT / US / UK)', `${model.sizes.it} / ${model.sizes.us} / ${model.sizes.uk} · Coppa ${model.cup}`],
-    ['Peso', `${model.weightKg} kg`],
-    ['Denti', model.teethDesc || (model.traits.teeth ? 'Denti perfetti / sorriso regolare' : phys.teeth)],
-    ['Piercing', model.traits.piercings ? 'Sì' : 'No'],
-    ['Tatuaggi', model.traits.tattoos ? (model.tattoosDesc || 'Sì') : 'No'],
-    ['Lentiggini', model.traits.freckles ? 'Sì' : 'No'],
-    ['Cicatrici', model.traits.scars ? 'Sì' : 'No'],
-    ['Sport / Skill', model.sportDesc || (model.skills?.length ? model.skills.join(', ') : phys.sports)],
+    ['Ethnicity / Etnia', model.ethnicity || '—'],
+    ['Hairstyle', model.hairstyle || '—'],
+    ['Tono pelle', model.skinTone || '—'],
+    ['Taglie (IT / US / UK)', sizesValue],
+    ['Peso', model.weightKg > 0 ? `${model.weightKg} kg` : '—'],
+    ['Denti', model.teethDesc || (model.traits?.teeth ? 'Denti perfetti / sorriso regolare' : '—')],
+    ['Piercing', model.traits?.piercings ? 'Sì' : 'No'],
+    ['Tatuaggi', model.traits?.tattoos ? (model.tattoosDesc || 'Sì') : 'No'],
+    ['Lentiggini', model.traits?.freckles ? 'Sì' : 'No'],
+    ['Cicatrici', model.traits?.scars ? 'Sì' : 'No'],
+    ['Sport / Skill', model.sportDesc || (model.skills?.length ? model.skills.join(', ') : '—')],
     ['Lingue', model.languages?.length ? model.languages.join(', ') : '—'],
   ];
 
-  const hasSavedReps = Array.isArray(model.representations) && model.representations.length > 0;
+  const hasMotherAgency = Boolean((model.motherAgencyDetails?.name || model.motherAgency || '').trim());
+  const savedReps = Array.isArray(model.representations) ? model.representations : [];
+  const hasAnyAgency = hasMotherAgency || savedReps.length > 0;
 
   return (
     <div className="space-y-6">
@@ -114,13 +166,13 @@ export default function DetailsTab({
           <MeasureRow label="Fianchi" cm={model.hips} />
           <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
             <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">Scarpa</p>
-            <p className="text-[13px] font-semibold text-[#111111] mt-0.5">
-              {model.shoe} EU · {parseInt(model.shoe, 10) - 33} US · {parseInt(model.shoe, 10) - 3.5} UK
-            </p>
+            <p className="text-[13px] font-semibold text-[#111111] mt-0.5">{shoeLabel}</p>
           </div>
           <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
             <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">Occhi / Capelli</p>
-            <p className="text-[13px] font-semibold text-[#111111] mt-0.5">{model.eyes} · {model.hair}</p>
+            <p className="text-[13px] font-semibold text-[#111111] mt-0.5">
+              {model.eyes || model.hair ? `${model.eyes || '—'} · ${model.hair || '—'}` : '—'}
+            </p>
           </div>
         </div>
         <div className="mt-2 space-y-1.5">
@@ -135,6 +187,37 @@ export default function DetailsTab({
 
       <div>
         <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+            Social Media &amp; Digital Presence
+          </h3>
+          {onEditSection && (
+            <button
+              onClick={() => onEditSection('anagrafica')}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E5E5E5] text-[11px] font-medium text-[#111111] hover:bg-[#F8F8F7]"
+            >
+              <Edit3 className="w-3 h-3" /> Modifica Social
+            </button>
+          )}
+        </div>
+        {buildSocialLinks(model).length > 0 ? (
+          <SocialLinksBar model={model} variant="list" />
+        ) : (
+          <div className="px-3.5 py-3 rounded-lg border border-dashed border-[#D4D4D4] text-[12px] text-[#8A8A8A]">
+            Nessun canale social configurato.
+          </div>
+        )}
+        {model.socialNotes?.trim() && (
+          <div className="mt-2 px-3.5 py-2.5 rounded-lg bg-[#FAFAF9] border border-[#E5E5E5]">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-0.5">
+              Engagement / Note Social
+            </p>
+            <p className="text-[12px] text-[#111111] leading-relaxed">{model.socialNotes}</p>
+          </div>
+        )}
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between mb-2.5">
           <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Location & Viaggi</h3>
           <button
             onClick={() => setAddOpen(true)}
@@ -143,30 +226,42 @@ export default function DetailsTab({
             <Plus className="w-3 h-3" /> Aggiungi Periodo
           </button>
         </div>
-        <div className="relative pl-4 space-y-3 border-l border-[#E5E5E5] ml-2">
-          {locations.map((l) => (
-            <div key={l.id} className="relative group">
-              <span className={`absolute -left-[21px] top-2.5 w-2.5 h-2.5 rounded-full border-2 border-white ${
-                l.kind === 'current' ? 'bg-emerald-500' : l.kind === 'upcoming' ? 'bg-sky-500' : 'bg-[#D4D4D4]'
-              }`} />
-              <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-[#E5E5E5] bg-white">
-                <MapPin className="w-3.5 h-3.5 text-[#8A8A8A] shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-[12.5px] font-semibold text-[#111111]">{l.city}</p>
-                  <p className="text-[11px] text-[#8A8A8A]">
-                    {new Date(l.from).toLocaleDateString('it-IT')} → {l.to ? new Date(l.to).toLocaleDateString('it-IT') : 'in corso'}
-                  </p>
-                </div>
-                <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${LOC_CHIP[l.kind]}`}>{LOC_LABEL[l.kind]}</span>
-                {l.kind !== 'current' && (
-                  <button onClick={() => removePeriod(l.id)} className="p-1 opacity-0 group-hover:opacity-100 transition-opacity" aria-label="Rimuovi periodo">
+        {locations.length === 0 ? (
+          <div className="py-6 px-4 text-center rounded-xl border border-dashed border-[#D4D4D4] bg-[#FAFAF9] space-y-2">
+            <MapPin className="w-5 h-5 text-[#B0B0B0] mx-auto" />
+            <p className="text-[12.5px] font-medium text-[#111111]">Nessuna location o viaggio registrato</p>
+            <button
+              type="button"
+              onClick={() => setAddOpen(true)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] transition-colors"
+            >
+              <Plus className="w-3 h-3" /> Aggiungi Periodo
+            </button>
+          </div>
+        ) : (
+          <div className="relative pl-4 space-y-3 border-l border-[#E5E5E5] ml-2">
+            {locations.map((l) => (
+              <div key={l.id} className="relative group">
+                <span className={`absolute -left-[21px] top-2.5 w-2.5 h-2.5 rounded-full border-2 border-white ${
+                  l.kind === 'current' ? 'bg-emerald-500' : l.kind === 'upcoming' ? 'bg-sky-500' : 'bg-[#D4D4D4]'
+                }`} />
+                <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-[#E5E5E5] bg-white">
+                  <MapPin className="w-3.5 h-3.5 text-[#8A8A8A] shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[12.5px] font-semibold text-[#111111]">{l.city}</p>
+                    <p className="text-[11px] text-[#8A8A8A]">
+                      {new Date(l.from).toLocaleDateString('it-IT')} → {l.to ? new Date(l.to).toLocaleDateString('it-IT') : 'in corso'}
+                    </p>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${LOC_CHIP[l.kind]}`}>{LOC_LABEL[l.kind]}</span>
+                  <button onClick={() => removePeriod(l.id)} className="p-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity" aria-label="Rimuovi periodo">
                     <Trash2 className="w-3 h-3 text-[#B0B0B0] hover:text-red-500" />
                   </button>
-                )}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div>
@@ -181,66 +276,65 @@ export default function DetailsTab({
             </button>
           )}
         </div>
-        <div className="space-y-2">
-          {(model.motherAgencyDetails?.name || model.motherAgency) && (
-            <div className="flex items-center gap-3 px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
-              <div className="w-9 h-9 rounded-lg bg-[#F8F8F7] flex items-center justify-center shrink-0">
-                <Building2 className="w-4 h-4 text-[#6B6B6B]" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[12.5px] font-semibold text-[#111111]">
-                  {model.motherAgencyDetails?.name || model.motherAgency}
-                </p>
-                <p className="text-[11px] text-[#8A8A8A]">
-                  {model.motherAgencyDetails?.contactName ? `${model.motherAgencyDetails.contactName} · ` : ''}
-                  {model.motherAgencyDetails?.email ? `${model.motherAgencyDetails.email} · ` : ''}
-                  Split {model.motherAgencyDetails?.commissionPct ?? 10}%
-                </p>
-              </div>
-              <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0 bg-[#111111] text-white border-[#111111]">
-                Mother Agency
-              </span>
-            </div>
-          )}
-          {hasSavedReps
-            ? model.representations!.map((rep) => (
-                <div key={rep.id} className="flex items-center gap-3 px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
-                  <div className="w-9 h-9 rounded-lg bg-[#F8F8F7] flex items-center justify-center shrink-0">
-                    <Building2 className="w-4 h-4 text-[#6B6B6B]" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[12.5px] font-semibold text-[#111111]">
-                      {rep.agencyName || 'Agenzia Partner'} · {rep.cityMarket || 'Mercato'}
-                    </p>
-                    <p className="text-[11px] text-[#8A8A8A]">
-                      {rep.startDate ? new Date(rep.startDate).toLocaleDateString('it-IT') : '—'} —{' '}
-                      {rep.endDate ? new Date(rep.endDate).toLocaleDateString('it-IT') : 'in corso'} · Split {rep.commissionSplitPct}%
-                    </p>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0 bg-[#F8F8F7] text-[#525252] border-[#E5E5E5]">
-                    {rep.status}
-                  </span>
+        {!hasAnyAgency ? (
+          <div className="py-6 px-4 text-center rounded-xl border border-dashed border-[#D4D4D4] bg-[#FAFAF9] space-y-2">
+            <Building2 className="w-5 h-5 text-[#B0B0B0] mx-auto" />
+            <p className="text-[12.5px] font-medium text-[#111111]">Nessuna rappresentanza estera registrata</p>
+            {onEditSection && (
+              <button
+                type="button"
+                onClick={() => onEditSection('rappresentanze')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] transition-colors"
+              >
+                <Plus className="w-3 h-3" /> Aggiungi Agenzia
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {hasMotherAgency && (
+              <div className="flex items-center gap-3 px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
+                <div className="w-9 h-9 rounded-lg bg-[#F8F8F7] flex items-center justify-center shrink-0">
+                  <Building2 className="w-4 h-4 text-[#6B6B6B]" />
                 </div>
-              ))
-            : agencies
-                .filter((a) => a.role !== 'mother')
-                .map((a) => (
-                  <div key={a.id} className="flex items-center gap-3 px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
-                    <div className="w-9 h-9 rounded-lg bg-[#F8F8F7] flex items-center justify-center shrink-0">
-                      <Building2 className="w-4 h-4 text-[#6B6B6B]" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[12.5px] font-semibold text-[#111111]">{a.name}</p>
-                      <p className="text-[11px] text-[#8A8A8A]">
-                        {new Date(a.contractFrom).toLocaleDateString('it-IT')} — {new Date(a.contractTo).toLocaleDateString('it-IT')} · {a.contact}
-                      </p>
-                    </div>
-                    <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0 bg-[#F8F8F7] text-[#6B6B6B] border-[#E5E5E5]">
-                      Placement
-                    </span>
-                  </div>
-                ))}
-        </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-[12.5px] font-semibold text-[#111111]">
+                    {model.motherAgencyDetails?.name || model.motherAgency}
+                  </p>
+                  <p className="text-[11px] text-[#8A8A8A]">
+                    {model.motherAgencyDetails?.contactName ? `${model.motherAgencyDetails.contactName} · ` : ''}
+                    {model.motherAgencyDetails?.email ? `${model.motherAgencyDetails.email} · ` : ''}
+                    {typeof model.motherAgencyDetails?.commissionPct === 'number'
+                      ? `Split ${model.motherAgencyDetails.commissionPct}%`
+                      : 'Split non indicato'}
+                  </p>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0 bg-[#111111] text-white border-[#111111]">
+                  Mother Agency
+                </span>
+              </div>
+            )}
+            {savedReps.map((rep) => (
+              <div key={rep.id} className="flex items-center gap-3 px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
+                <div className="w-9 h-9 rounded-lg bg-[#F8F8F7] flex items-center justify-center shrink-0">
+                  <Building2 className="w-4 h-4 text-[#6B6B6B]" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-[12.5px] font-semibold text-[#111111]">
+                    {rep.agencyName || 'Agenzia Partner'} · {rep.cityMarket || 'Mercato'}
+                  </p>
+                  <p className="text-[11px] text-[#8A8A8A]">
+                    {rep.startDate ? new Date(rep.startDate).toLocaleDateString('it-IT') : '—'} —{' '}
+                    {rep.endDate ? new Date(rep.endDate).toLocaleDateString('it-IT') : 'in corso'} · Split {rep.commissionSplitPct}%
+                  </p>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0 bg-[#F8F8F7] text-[#525252] border-[#E5E5E5]">
+                  {rep.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
         <p className="text-[11px] text-[#B0B0B0] mt-2 flex items-center gap-1">
           <Info className="w-3 h-3" /> I contratti in scadenza entro 60 giorni generano un alert automatico in cima alla scheda.
         </p>

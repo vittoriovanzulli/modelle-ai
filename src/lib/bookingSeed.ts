@@ -1,7 +1,8 @@
-import { DEFAULT_SUBTYPES, type BookingState } from './bookingTypes';
+import { DEFAULT_SUBTYPES, getTodayIso, type BookingProject, type BookingState } from './bookingTypes';
+import { isSeedDisabled } from './seedControl';
 
 export const BOOKING_STORAGE_KEY = 'maison_nova_booking_v1';
-export const DEFAULT_ANCHOR_DATE = '2026-12-24';
+export const DEFAULT_ANCHOR_DATE = getTodayIso();
 
 export function createInitialBookingState(): BookingState {
   return {
@@ -12,8 +13,8 @@ export function createInitialBookingState(): BookingState {
         client: 'Prada',
         title: 'Sfilata & Fitting FW27',
         category: 'Shows',
+        department: 'Women',
         booker: 'Giulia Sartori',
-        estimatedFee: 48000,
         commissionPct: 20,
         expenses: [
           { id: 'exp-1', label: 'Car service fitting & show', amount: 1400, category: 'Travel' },
@@ -30,8 +31,8 @@ export function createInitialBookingState(): BookingState {
         client: 'Dior',
         title: 'Campagna Croisière',
         category: 'Campaign',
+        department: 'Women',
         booker: 'Marco Bellini',
-        estimatedFee: 32000,
         commissionPct: 20,
         expenses: [
           { id: 'exp-4', label: 'Voli A/R Parigi', amount: 1180, category: 'Travel' },
@@ -47,8 +48,8 @@ export function createInitialBookingState(): BookingState {
         client: 'Vogue Italia',
         title: 'Editoriale Inverno',
         category: 'Editorial Shoot',
+        department: 'Women',
         booker: 'Giulia Sartori',
-        estimatedFee: 14500,
         commissionPct: 20,
         expenses: [
           { id: 'exp-6', label: 'Styling kit & steamer', amount: 420, category: 'Styling' },
@@ -63,8 +64,8 @@ export function createInitialBookingState(): BookingState {
         client: 'Max Mara',
         title: 'Showroom Press Days',
         category: 'Showroom',
+        department: 'Women',
         booker: 'Elena Vitale',
-        estimatedFee: 19000,
         commissionPct: 20,
         expenses: [
           { id: 'exp-7', label: 'Pranzi team showroom', amount: 560, category: 'Catering' },
@@ -79,8 +80,8 @@ export function createInitialBookingState(): BookingState {
         client: 'Ferragamo',
         title: 'Paid Test & Lookbook',
         category: 'Paid Test',
+        department: 'Men',
         booker: 'Tommaso Riva',
-        estimatedFee: 9800,
         commissionPct: 20,
         expenses: [],
         recipients: ['lookbook@ferragamo.com'],
@@ -340,18 +341,36 @@ export function createInitialBookingState(): BookingState {
   };
 }
 
+export function createEmptyBookingState(): BookingState {
+  return {
+    subtypes: DEFAULT_SUBTYPES.map((s) => ({ ...s })),
+    projects: [],
+    events: [],
+  };
+}
+
 export function loadBookingState(): BookingState {
   try {
     const raw = localStorage.getItem(BOOKING_STORAGE_KEY);
-    if (!raw) return createInitialBookingState();
+    if (!raw) return isSeedDisabled() ? createEmptyBookingState() : createInitialBookingState();
     const parsed = JSON.parse(raw) as BookingState;
     if (parsed && Array.isArray(parsed.projects) && Array.isArray(parsed.events) && Array.isArray(parsed.subtypes)) {
-      return parsed;
+      return {
+        ...parsed,
+        projects: parsed.projects.map((p) => {
+          const { estimatedFee: _legacy, ...rest } = p as BookingProject & { estimatedFee?: number };
+          void _legacy;
+          return {
+            ...rest,
+            billingClient: rest.billingClient?.trim() || rest.client,
+          };
+        }),
+      };
     }
   } catch {
-    // Fallback to initial seed state
+    // Fallback to initial seed or clean state
   }
-  return createInitialBookingState();
+  return isSeedDisabled() ? createEmptyBookingState() : createInitialBookingState();
 }
 
 export function saveBookingState(state: BookingState): void {

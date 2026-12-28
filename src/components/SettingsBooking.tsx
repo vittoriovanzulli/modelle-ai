@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { Check, Database, Download, ImagePlus, RotateCcw, SlidersHorizontal, Sparkle, Trash2, Upload } from 'lucide-react';
+import { Check, Copy, Database, Download, ImagePlus, RotateCcw, SlidersHorizontal, Sparkle, Trash2, Upload } from 'lucide-react';
 import type { AgencySettings } from '../lib/types';
 import type { BookingSubtype } from '../lib/bookingTypes';
 import { compressLogoFileToDataUrl } from '../lib/imageUtils';
+import { isSeedDisabled } from '../lib/seedControl';
 
 const ACCENTS = ['#111111', '#1D4ED8', '#047857', '#B45309', '#BE123C'];
 
@@ -32,8 +33,11 @@ export function SettingsView({
   const [logoDragging, setLogoDragging] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
+  const [copiedCleanLink, setCopiedCleanLink] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const cleanModeActive = isSeedDisabled();
+  const cleanStartUrl = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}?clean=1` : '?clean=1';
 
   useEffect(() => setDraft(settings), [settings]);
 
@@ -280,10 +284,21 @@ export function SettingsView({
               <div className="w-9 h-9 rounded-lg bg-[#111111] text-white flex items-center justify-center shrink-0">
                 <Database className="w-4 h-4" />
               </div>
-              <div>
-                <h2 className="text-[14.5px] font-semibold text-[#111111]">Database &amp; Backup</h2>
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-[14.5px] font-semibold text-[#111111]">Database &amp; Backup</h2>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                      cleanModeActive
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-[#F8F8F7] text-[#6B6B6B] border-[#E5E5E5]'
+                    }`}
+                  >
+                    {cleanModeActive ? 'Modalità pulita attiva' : 'Dati demo attivi'}
+                  </span>
+                </div>
                 <p className="text-[12px] text-[#8A8A8A] mt-0.5">
-                  Esporta l’intero archivio dell’agenzia (modelle, clienti, booking, packages, fatture, diritti) in formato JSON, oppure riparti da zero pulendo i dati demo.
+                  I dati sono salvati in questo browser: usa <strong>Export JSON</strong> per scaricare un backup e <strong>Import JSON</strong> per trasferire i tuoi dati reali su un altro browser o sul link pubblicato.
                 </p>
               </div>
             </div>
@@ -318,6 +333,25 @@ export function SettingsView({
                   />
                 </>
               )}
+            </div>
+
+            <div className="rounded-lg border border-[#E5E5E5] bg-[#FAFAF9] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold text-[#111111]">Link di avvio pulito (`?clean=1`)</p>
+                <p className="text-[11px] text-[#8A8A8A] truncate">{cleanStartUrl}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(cleanStartUrl).catch(() => {});
+                  setCopiedCleanLink(true);
+                  setTimeout(() => setCopiedCleanLink(false), 2000);
+                }}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-semibold text-[#111111] hover:border-[#111111] transition-colors"
+              >
+                {copiedCleanLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedCleanLink ? 'Copiato' : 'Copia link'}
+              </button>
             </div>
 
             <div className="pt-3 border-t border-[#EFEFED] space-y-2.5">

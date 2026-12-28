@@ -28,13 +28,17 @@ interface Props {
   initialChannels?: RightsChannel[];
   initialTerritory?: RightsTerritory;
   initialNotes?: string;
-  onConfirm: (contracts: UsageRightsContract[]) => void;
+  editingContract?: UsageRightsContract;
+  usageTypes?: string[];
+  exclusivitySectors?: string[];
+  onConfirm?: (contracts: UsageRightsContract[]) => void;
+  onUpdate?: (contract: UsageRightsContract) => void;
   onSkip?: () => void;
   onClose: () => void;
 }
 
 export default function UsageRightsModal({
-  title = 'Usage Rights & Exclusivity Terms',
+  title,
   client,
   campaignTitle,
   projectId,
@@ -45,23 +49,56 @@ export default function UsageRightsModal({
   initialChannels,
   initialTerritory,
   initialNotes,
+  editingContract,
+  usageTypes = [],
+  exclusivitySectors = [],
   onConfirm,
+  onUpdate,
   onSkip,
   onClose,
 }: Props) {
-  const [matchShootDate, setMatchShootDate] = useState(true);
-  const [startDate, setStartDate] = useState(shootingDate);
-  const [duration, setDuration] = useState<RightsDuration>(initialDuration ?? '12m');
+  const isEditing = Boolean(editingContract);
+  const resolvedTitle = title ?? (isEditing ? 'Modifica Diritti d’Uso & Esclusiva' : 'Usage Rights & Exclusivity Terms');
+
+  const availableChannels = useMemo(() => {
+    const base = usageTypes.length > 0 ? usageTypes : ALL_RIGHTS_CHANNELS;
+    const set = new Set<string>(base);
+    for (const ch of editingContract?.channels ?? []) set.add(ch);
+    for (const ch of initialChannels ?? []) set.add(ch);
+    return Array.from(set);
+  }, [usageTypes, editingContract, initialChannels]);
+
+  const availableSectors = useMemo(() => {
+    const base = exclusivitySectors.length > 0 ? exclusivitySectors : ALL_PRODUCT_CATEGORIES;
+    const set = new Set<string>(base);
+    if (editingContract?.exclusivityCategory) set.add(editingContract.exclusivityCategory);
+    return Array.from(set);
+  }, [exclusivitySectors, editingContract]);
+
+  const [matchShootDate, setMatchShootDate] = useState(
+    editingContract ? editingContract.rightsStartDate === editingContract.shootingDate : true,
+  );
+  const [startDate, setStartDate] = useState(editingContract?.rightsStartDate ?? shootingDate);
+  const [duration, setDuration] = useState<RightsDuration>(editingContract?.duration ?? initialDuration ?? '12m');
   const [channels, setChannels] = useState<RightsChannel[]>(
-    initialChannels?.length ? initialChannels : ['Social/Web', 'E-commerce', 'Print'],
+    editingContract?.channels?.length
+      ? editingContract.channels
+      : initialChannels?.length
+        ? initialChannels
+        : availableChannels.slice(0, Math.min(3, availableChannels.length)),
   );
-  const [territory, setTerritory] = useState<RightsTerritory>(initialTerritory ?? 'Europa');
-  const [exclusivityEnabled, setExclusivityEnabled] = useState(true);
+  const [territory, setTerritory] = useState<RightsTerritory>(editingContract?.territory ?? initialTerritory ?? 'Europa');
+  const [exclusivityEnabled, setExclusivityEnabled] = useState(editingContract ? editingContract.exclusivityEnabled : true);
   const [exclusivityCategory, setExclusivityCategory] = useState<ProductCategory>(
-    () => inferClientCategory(`${client} ${campaignTitle}`) ?? 'Luxury Fashion',
+    () =>
+      editingContract?.exclusivityCategory ??
+      inferClientCategory(`${client} ${campaignTitle}`) ??
+      availableSectors.find((s) => s === 'Luxury Fashion') ??
+      availableSectors[0] ??
+      'Luxury Fashion',
   );
-  const [valueEur, setValueEur] = useState(estimatedFeeEur);
-  const [notes, setNotes] = useState(initialNotes ?? '');
+  const [valueEur, setValueEur] = useState(editingContract?.estimatedValueEur ?? estimatedFeeEur);
+  const [notes, setNotes] = useState(editingContract?.notes ?? initialNotes ?? '');
 
   const effectiveStartDate = matchShootDate ? shootingDate : startDate;
   const expirationDate = useMemo(
@@ -76,6 +113,21 @@ export default function UsageRightsModal({
   };
 
   const handleConfirm = () => {
+    if (editingContract && onUpdate) {
+      onUpdate({
+        ...editingContract,
+        rightsStartDate: effectiveStartDate,
+        duration,
+        expirationDate,
+        channels,
+        territory,
+        exclusivityEnabled,
+        exclusivityCategory: exclusivityEnabled ? exclusivityCategory : undefined,
+        estimatedValueEur: Math.max(0, Math.round(valueEur)),
+        notes: notes.trim() || undefined,
+      });
+      return;
+    }
     const now = new Date().toISOString();
     const perModelValue = Math.max(1000, Math.round(valueEur / Math.max(1, models.length)));
     const contracts: UsageRightsContract[] = models.map((m) => ({
@@ -96,7 +148,7 @@ export default function UsageRightsModal({
       notes: notes.trim() || undefined,
       createdAt: now,
     }));
-    onConfirm(contracts);
+    onConfirm?.(contracts);
   };
 
   return (
@@ -110,9 +162,9 @@ export default function UsageRightsModal({
             </span>
             <div>
               <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A]">
-                Conferma Job · {client}
+                {isEditing ? `Modifica Contratto · ${client}` : `Conferma Job · ${client}`}
               </p>
-              <h2 className="text-[16.5px] font-semibold text-[#111111] tracking-tight">{title}</h2>
+              <h2 className="text-[16.5px] font-semibold text-[#111111] tracking-tight">{resolvedTitle}</h2>
             </div>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-[#F8F8F7] text-[#6B6B6B]">
@@ -203,7 +255,7 @@ export default function UsageRightsModal({
                 Canali Autorizzati
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {ALL_RIGHTS_CHANNELS.map((ch) => {
+                {availableChannels.map((ch) => {
                   const active = channels.includes(ch);
                   return (
                     <button
@@ -285,7 +337,7 @@ export default function UsageRightsModal({
                   onChange={(e) => setExclusivityCategory(e.target.value as ProductCategory)}
                   className="w-full px-3 py-2 rounded-lg bg-white border border-[#E5E5E5] text-[12.5px] font-medium outline-none focus:border-[#111111]"
                 >
-                  {ALL_PRODUCT_CATEGORIES.map((cat) => (
+                  {Array.from(new Set([...availableSectors, exclusivityCategory].filter(Boolean))).map((cat) => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
                 </select>
@@ -322,7 +374,7 @@ export default function UsageRightsModal({
 
         {/* Footer */}
         <div className="px-6 py-4 border-t border-[#E5E5E5] bg-[#FAFAF9] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          {onSkip ? (
+          {onSkip && !isEditing ? (
             <button
               onClick={onSkip}
               className="px-3.5 py-2 text-[12px] font-medium text-[#6B6B6B] hover:text-[#111111]"
@@ -341,10 +393,10 @@ export default function UsageRightsModal({
             </button>
             <button
               onClick={handleConfirm}
-              disabled={models.length === 0}
+              disabled={!isEditing && models.length === 0}
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40"
             >
-              <CheckCircle2 className="w-4 h-4" /> Conferma Job &amp; Salva Diritti
+              <CheckCircle2 className="w-4 h-4" /> {isEditing ? 'Salva Modifiche' : 'Conferma Job & Salva Diritti'}
             </button>
           </div>
         </div>

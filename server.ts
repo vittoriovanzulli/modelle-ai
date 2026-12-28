@@ -209,6 +209,34 @@ const ETHNICITY_OPTIONS = [
   'Mixed / Multiracial',
 ] as const;
 
+const HAIR_COLOR_OPTIONS = [
+  'Neri',
+  'Castano scuro',
+  'Castano chiaro',
+  'Biondo scuro',
+  'Biondo',
+  'Cenere',
+  'Platino',
+] as const;
+
+const EYE_COLOR_OPTIONS = [
+  'Neri',
+  'Marroni',
+  'Verdi',
+  'Azzurri',
+  'Grigi',
+  'Hazel',
+] as const;
+
+const HAIRSTYLE_OPTIONS = [
+  'Lunghi',
+  'Medi',
+  'Corti',
+  'Rasati',
+  'Treccine',
+  'Afro',
+] as const;
+
 interface RankModelInput {
   id: string;
   name: string;
@@ -216,7 +244,7 @@ interface RankModelInput {
   ethnicity?: string;
   eyes: string;
   hair: string;
-  hairLength: string;
+  hairstyle: string;
   heightCm: number;
   tags: string[];
   description: string;
@@ -289,8 +317,14 @@ app.post('/api/gemini/lookalike-analyze', async (req: Request, res: Response) =>
             '2. ETHNICITY (macro-categoria di casting per il matching nel roster): scegli ESATTAMENTE una delle seguenti opzioni in base all\'aspetto visivo generale: ' +
             ETHNICITY_OPTIONS.join(' | ') +
             '.\n' +
-            '3. CAPELLI (Colore & Taglio): colore reale (Platinum Blonde, Golden Blonde, Light Brown, Dark Brown, Black, Red/Ginger), colorIt in italiano, style/texture (Pixie/Buzzcut, Bob/Carré, Shoulder-length, Long Straight, Wavy, Curly/Afro), styleIt in italiano, lunghezza (Corti | Medi | Lunghe).\n' +
-            '4. OCCHI: colore (Blue, Green, Hazel, Light Brown, Dark Brown), colorIt in italiano, taglio/forma (Almond, Deep-set, Large/Round, Hooded descritti in italiano).\n' +
+            '3. CAPELLI (Colore & Hairstyle): colore reale descrittivo in inglese (color), colorIt scegliendo ESATTAMENTE una delle opzioni: ' +
+            HAIR_COLOR_OPTIONS.join(' | ') +
+            ', style/texture descrittivo (style / styleIt in italiano), e hairstyle scegliendo ESATTAMENTE una delle opzioni: ' +
+            HAIRSTYLE_OPTIONS.join(' | ') +
+            '.\n' +
+            '4. OCCHI: colore reale descrittivo in inglese (color), colorIt scegliendo ESATTAMENTE una delle opzioni: ' +
+            EYE_COLOR_OPTIONS.join(' | ') +
+            ', e taglio/forma (Almond, Deep-set, Large/Round, Hooded descritti in italiano).\n' +
             '5. STRUTTURA OSSEA & TRATTI SOMATICI: forma del viso (Oval, Angular/Square, Heart, Diamond, Round), faceShapeIt in italiano, prominenza zigomi, linea mandibolare, spessore sopracciglia, pienezza labbra e 3-5 summaryTags brevi in italiano.\n' +
             '6. VIBE / ARCHETIPO MODA: aesthetic scegliendo tra (High-Fashion Editorial, Androgynous/Edgy, Classic Commercial, Natural/Girl-Next-Door, Sensual/Glamour), moodIt in italiano, e 2-4 suggestedTags compatibili da: ' +
             AGENCY_TAGS.join(', ') +
@@ -323,18 +357,18 @@ app.post('/api/gemini/lookalike-analyze', async (req: Request, res: Response) =>
               type: 'object',
               properties: {
                 color: { type: 'string' },
-                colorIt: { type: 'string' },
+                colorIt: { type: 'string', enum: [...HAIR_COLOR_OPTIONS] },
                 style: { type: 'string' },
                 styleIt: { type: 'string' },
-                length: { type: 'string', enum: ['Corti', 'Medi', 'Lunghe'] },
+                hairstyle: { type: 'string', enum: [...HAIRSTYLE_OPTIONS] },
               },
-              required: ['color', 'colorIt', 'style', 'styleIt', 'length'],
+              required: ['color', 'colorIt', 'style', 'styleIt', 'hairstyle'],
             },
             eyes: {
               type: 'object',
               properties: {
                 color: { type: 'string' },
-                colorIt: { type: 'string' },
+                colorIt: { type: 'string', enum: [...EYE_COLOR_OPTIONS] },
                 shape: { type: 'string' },
               },
               required: ['color', 'colorIt', 'shape'],
@@ -442,8 +476,8 @@ app.post('/api/gemini/lookalike-rank', async (req: Request, res: Response) => {
         `TRATTI CHIAVE SELEZIONATI DAL BOOKER (massima priorità):\n${activeTraits || body.referenceTraitsText || 'Valutazione visiva globale.'}\n\n` +
         'Confronta direttamente la foto di riferimento con ogni modella del roster qui sotto (usando sia la loro foto portfolio allegata sia i metadati strutturati).\n' +
         'Per OGNI modelId restituisci:\n' +
-        '- pct: punteggio intero 0-100 realistico e ben differenziato in base a ethnicity, incarnato, colore/lunghezza capelli, occhi, struttura viso (zigomi/mandibola/sopracciglia) e vibe editoriale.\n' +
-        '- matchedTraits: 2-3 tratti somatici/stilistici realmente in comune in italiano (includi ethnicity se coincide).\n' +
+        '- pct: punteggio intero 0-100 realistico e ben differenziato in base a ethnicity, incarnato, colore capelli, hairstyle, occhi, struttura viso (zigomi/mandibola/sopracciglia) e vibe editoriale.\n' +
+        '- matchedTraits: 2-3 tratti somatici/stilistici realmente in comune in italiano (includi ethnicity o hairstyle se coincidono).\n' +
         '- why: una frase sintetica e specifica basata sui tratti reali.\n' +
         '- visualConfidence: "vision" se la foto è allegata, altrimenti "metadata".',
     });
@@ -451,7 +485,7 @@ app.post('/api/gemini/lookalike-rank', async (req: Request, res: Response) => {
     for (const m of models) {
       const img = imageMap.get(m.id);
       const meta =
-        `[MODEL_ID=${m.id}] ${m.name} | Div: ${m.division} | Ethnicity: ${m.ethnicity || 'N/D'} | Altezza: ${m.heightCm} cm | Occhi: ${m.eyes} | Capelli: ${m.hair} (${m.hairLength}) | ` +
+        `[MODEL_ID=${m.id}] ${m.name} | Div: ${m.division} | Ethnicity: ${m.ethnicity || 'N/D'} | Altezza: ${m.heightCm} cm | Occhi: ${m.eyes} | Capelli: ${m.hair} (Hairstyle: ${m.hairstyle}) | ` +
         `Lentiggini: ${m.freckles ? 'Sì' : 'No'} | Tag: ${m.tags.join(', ')} | Note: ${m.description.slice(0, 140)} | ` +
         `Foto allegata: ${img ? 'Sì' : 'No'}`;
       contentBlocks.push({ type: 'text', text: meta });
@@ -536,7 +570,8 @@ interface CommandRequestBody {
       heightCm: number;
       eyes: string;
       hair: string;
-      hairLength: string;
+      hairstyle: string;
+      ethnicity?: string;
       tags: string[];
       motherAgency: string;
       booker: string;

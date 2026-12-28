@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CalendarPlus, Check, Heart, X } from 'lucide-react';
 import type { Model } from '../../lib/types';
 import type { ClientFeedbackState, PackageModelItem } from '../../lib/packageTypes';
+import AdaptiveCoverImg from '../AdaptiveCoverImg';
 
 interface Props {
   models: Model[];
@@ -26,6 +27,7 @@ const COMPARE_ROWS: CompareRow[] = [
   { label: 'Scarpe', getValue: (m) => m.shoe },
   { label: 'Occhi', getValue: (m) => m.eyes },
   { label: 'Capelli', getValue: (m) => m.hair },
+  { label: 'Hairstyle', getValue: (m) => m.hairstyle },
 ];
 
 export default function ComparisonStudioModal({
@@ -127,7 +129,7 @@ export default function ComparisonStudioModal({
                     className="rounded-2xl bg-white border border-[#E5E5E5] overflow-hidden shadow-sm flex flex-col"
                   >
                     <div className="relative aspect-[3/4] bg-[#F0F0EF]">
-                      <img src={img} alt={m.name} className="w-full h-full object-cover" />
+                      <AdaptiveCoverImg src={img} alt={m.name} className="w-full h-full" />
                       <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/70 text-white text-[9.5px] font-bold uppercase tracking-wider">
                         {globalTab === 'digitals' ? 'Digital' : item?.role || 'MODEL'}
                       </span>

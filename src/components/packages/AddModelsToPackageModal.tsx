@@ -1,10 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark, Check, RotateCcw, Search, SlidersHorizontal, X,
 } from 'lucide-react';
 import FilterSidebar, { type SmartListId } from '../FilterSidebar';
 import {
-  DEFAULT_FILTERS,
   STATUS_LABELS,
   type FilterState,
   type Model,
@@ -13,10 +12,14 @@ import {
   type Status,
 } from '../../lib/types';
 import {
+  areBoundsEqual,
+  buildDefaultFilters,
+  computeMeasurementBounds,
   countActiveFilters,
   filterModels,
   getSmartListCounts,
   getWorkingTodayIds,
+  syncFiltersWithBounds,
 } from '../../lib/modelFilter';
 import {
   DEFAULT_PACKAGE_ROLES,
@@ -58,7 +61,9 @@ export default function AddModelsToPackageModal({
   onSave,
   onClose,
 }: Props) {
-  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const measurementBounds = useMemo(() => computeMeasurementBounds(models), [models]);
+  const prevBoundsRef = useRef(measurementBounds);
+  const [filters, setFilters] = useState<FilterState>(() => buildDefaultFilters(measurementBounds));
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeSetId, setActiveSetId] = useState<string | null>(null);
   const [activeSmartList, setActiveSmartList] = useState<SmartListId | null>(null);
@@ -67,6 +72,13 @@ export default function AddModelsToPackageModal({
   const [draft, setDraft] = useState<PackageModelItem[]>(() =>
     existingItems.map((i) => ({ ...i, books: { ...i.books }, selectedPhotos: [...i.selectedPhotos] })),
   );
+
+  useEffect(() => {
+    const prev = prevBoundsRef.current;
+    if (areBoundsEqual(prev, measurementBounds)) return;
+    setFilters((f) => syncFiltersWithBounds(f, prev, measurementBounds));
+    prevBoundsRef.current = measurementBounds;
+  }, [measurementBounds]);
 
   const roles = useMemo(() => {
     const s = new Set<string>([...DEFAULT_PACKAGE_ROLES, ...(availableRoles ?? [])]);
@@ -83,14 +95,15 @@ export default function AddModelsToPackageModal({
       activeSetId,
       activeSmartList,
       workingTodayIds,
+      bounds: measurementBounds,
     });
     if (!onlySelected) return matched;
     const ids = new Set(draft.map((i) => i.modelId));
     return matched.filter((m) => ids.has(m.id));
-  }, [models, filters, sets, activeSetId, activeSmartList, workingTodayIds, onlySelected, draft]);
+  }, [models, filters, sets, activeSetId, activeSmartList, workingTodayIds, measurementBounds, onlySelected, draft]);
 
   const activeFilterCount =
-    countActiveFilters(filters) + (activeSetId ? 1 : 0) + (activeSmartList ? 1 : 0);
+    countActiveFilters(filters, measurementBounds) + (activeSetId ? 1 : 0) + (activeSmartList ? 1 : 0);
 
   const draftMap = useMemo(() => new Map(draft.map((i) => [i.modelId, i])), [draft]);
 
@@ -140,7 +153,7 @@ export default function AddModelsToPackageModal({
   };
 
   const resetAllFilters = () => {
-    setFilters({ ...DEFAULT_FILTERS });
+    setFilters(buildDefaultFilters(measurementBounds));
     setActiveSetId(null);
     setActiveSmartList(null);
     setOnlySelected(false);
@@ -253,6 +266,7 @@ export default function AddModelsToPackageModal({
               setActiveSetId(null);
             }}
             smartListCounts={smartListCounts}
+            bounds={measurementBounds}
           />
 
           <div className="flex-1 overflow-y-auto p-5 bg-[#F8F8F7] min-w-0">
@@ -351,7 +365,7 @@ export default function AddModelsToPackageModal({
                             {m.heightCm} cm · {m.bust}-{m.waist}-{m.hips} · {m.shoe}
                           </p>
                           <p className="text-[10px] text-[#8A8A8A] truncate">
-                            {m.eyes} · {m.hair} ({m.hairLength}){m.ethnicity ? ` · ${m.ethnicity}` : ''} · IT {m.sizes.it}
+                            {m.eyes} · {m.hair} · {m.hairstyle}{m.ethnicity ? ` · ${m.ethnicity}` : ''} · IT {m.sizes.it}
                           </p>
                           <p className="text-[10px] text-[#B0B0B0] truncate">{m.tags.join(' · ')}</p>
                         </div>

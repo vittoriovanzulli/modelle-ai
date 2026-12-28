@@ -1,10 +1,23 @@
 import { BOOKING_STORAGE_KEY } from './bookingSeed';
 import { PACKAGES_STORAGE_KEY } from './packageSeed';
-import { ACCOUNTING_STORAGE_KEY } from './accountingSeed';
+import { ACCOUNTING_SCHEMA_VERSION, ACCOUNTING_STORAGE_KEY } from './accountingSeed';
 import { MANAGEMENT_STORAGE_KEY } from './managementSeed';
 import { CLIENT_REQUESTS_STORAGE_KEY } from './clientRequestsTypes';
 import { USAGE_RIGHTS_STORAGE_KEY } from './usageRightsTypes';
 import { CONTACTS_STORAGE_KEY, createEmptyContactsState } from './contactsTypes';
+import { TODOS_STORAGE_KEY, createEmptyTodosState, type TodosState } from './todosStore';
+import {
+  DISMISSED_INSIGHTS_STORAGE_KEY,
+  DISMISSED_URGENT_STORAGE_KEY,
+  MODEL_LOCATIONS_STORAGE_KEY,
+  MODELS_LOCAL_KEY,
+  SETTINGS_LOCAL_KEY,
+  LEGACY_PACKAGES_KEY,
+  LEGACY_VOTES_KEY,
+  SAVED_SEARCHES_STORAGE_KEY,
+  SETS_STORAGE_KEY_REF,
+  setSeedDisabled,
+} from './seedControl';
 import type { AgencySettings, Model, ModelSet, SavedSearch } from './types';
 import type { BookingState } from './bookingTypes';
 import type { CuratedPackage } from './packageTypes';
@@ -14,12 +27,14 @@ import type { ClientRequest } from './clientRequestsTypes';
 import type { UsageRightsContract } from './usageRightsTypes';
 import type { ContactsState } from './contactsTypes';
 
-export const MODELS_LOCAL_KEY = 'maison_nova_local_db_v1_models';
-export const SETTINGS_LOCAL_KEY = 'maison_nova_local_db_v1_agency_settings';
-export const LEGACY_PACKAGES_KEY = 'maison_nova_local_db_v1_packages';
-export const LEGACY_VOTES_KEY = 'maison_nova_local_db_v1_package_votes';
-export const SAVED_SEARCHES_STORAGE_KEY = 'maison_nova_saved_searches_v1';
-export const SETS_STORAGE_KEY_REF = 'maison_nova_sets_v1';
+export {
+  MODELS_LOCAL_KEY,
+  SETTINGS_LOCAL_KEY,
+  LEGACY_PACKAGES_KEY,
+  LEGACY_VOTES_KEY,
+  SAVED_SEARCHES_STORAGE_KEY,
+  SETS_STORAGE_KEY_REF,
+};
 
 export interface FullDatabaseBackup {
   app: 'maison-nova';
@@ -34,6 +49,7 @@ export interface FullDatabaseBackup {
   contacts: ContactsState;
   clientRequests: ClientRequest[];
   usageRights: UsageRightsContract[];
+  todos?: TodosState;
   savedSearches: SavedSearch[];
   sets: ModelSet[];
 }
@@ -48,6 +64,7 @@ export function buildDatabaseBackupPayload(params: {
   contacts: ContactsState;
   clientRequests: ClientRequest[];
   usageRights: UsageRightsContract[];
+  todos: TodosState;
   savedSearches: SavedSearch[];
   sets: ModelSet[];
 }): FullDatabaseBackup {
@@ -103,7 +120,11 @@ export function parseDatabaseBackupJson(rawText: string): FullDatabaseBackup {
         tags: [],
         checklistItems: [],
         projectCategories: [],
+        expenseCategories: [],
         usageTypes: [],
+        paymentTerms: [],
+        exclusivitySectors: [],
+        clientTypes: [],
         callsheetRoles: [],
         featureSets: { models: [], talent: [] },
       },
@@ -113,6 +134,14 @@ export function parseDatabaseBackupJson(rawText: string): FullDatabaseBackup {
     contacts: parsed.contacts ?? createEmptyContactsState(),
     clientRequests: Array.isArray(parsed.clientRequests) ? parsed.clientRequests : [],
     usageRights: Array.isArray(parsed.usageRights) ? parsed.usageRights : [],
+    todos:
+      parsed.todos && typeof parsed.todos === 'object'
+        ? {
+            byModel: parsed.todos.byModel ?? {},
+            byProject: parsed.todos.byProject ?? {},
+            agency: Array.isArray(parsed.todos.agency) ? parsed.todos.agency : [],
+          }
+        : createEmptyTodosState(),
     savedSearches: Array.isArray(parsed.savedSearches) ? parsed.savedSearches : [],
     sets: Array.isArray(parsed.sets) ? parsed.sets : [],
   };
@@ -126,9 +155,12 @@ export function clearDemoStorageKeepSettings(params: {
   booking: BookingState;
   accounting: AccountingState;
   management: ManagementState;
+  todos: TodosState;
 } {
   try {
-    // Persist empty array explicitly so reload does NOT re-seed demo models!
+    // Explicit flag prevents demo re-seeding on any reload or fresh tab
+    setSeedDisabled(true);
+
     localStorage.setItem(MODELS_LOCAL_KEY, JSON.stringify([]));
     localStorage.setItem(LEGACY_PACKAGES_KEY, JSON.stringify([]));
     localStorage.setItem(LEGACY_VOTES_KEY, JSON.stringify([]));
@@ -138,6 +170,9 @@ export function clearDemoStorageKeepSettings(params: {
     localStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(createEmptyContactsState()));
     localStorage.setItem(SAVED_SEARCHES_STORAGE_KEY, JSON.stringify([]));
     localStorage.setItem(SETS_STORAGE_KEY_REF, JSON.stringify([{ id: 'set-default', name: 'My List', modelIds: [] }]));
+    localStorage.setItem(MODEL_LOCATIONS_STORAGE_KEY, JSON.stringify({}));
+    localStorage.removeItem(DISMISSED_URGENT_STORAGE_KEY);
+    localStorage.removeItem(DISMISSED_INSIGHTS_STORAGE_KEY);
 
     const cleanBooking: BookingState = {
       projects: [],
@@ -145,6 +180,7 @@ export function clearDemoStorageKeepSettings(params: {
       subtypes: params.booking.subtypes,
     };
     const cleanAccounting: AccountingState = {
+      schemaVersion: ACCOUNTING_SCHEMA_VERSION,
       transactions: [],
       invoices: [],
       modelPayments: [],
@@ -155,18 +191,21 @@ export function clearDemoStorageKeepSettings(params: {
       modelGovernance: {},
       websiteDivisions: params.management.websiteDivisions.map((d) => ({ ...d, modelIds: [] })),
     };
+    const cleanTodos = createEmptyTodosState();
 
     localStorage.setItem(BOOKING_STORAGE_KEY, JSON.stringify(cleanBooking));
     localStorage.setItem(ACCOUNTING_STORAGE_KEY, JSON.stringify(cleanAccounting));
     localStorage.setItem(MANAGEMENT_STORAGE_KEY, JSON.stringify(cleanManagement));
+    localStorage.setItem(TODOS_STORAGE_KEY, JSON.stringify(cleanTodos));
 
-    return { booking: cleanBooking, accounting: cleanAccounting, management: cleanManagement };
+    return { booking: cleanBooking, accounting: cleanAccounting, management: cleanManagement, todos: cleanTodos };
   } catch {
-    return params;
+    return { ...params, todos: createEmptyTodosState() };
   }
 }
 
 export function resetAllStorageToDemoSeeds(): void {
+  setSeedDisabled(false);
   const keys = [
     MODELS_LOCAL_KEY,
     LEGACY_PACKAGES_KEY,
@@ -175,11 +214,15 @@ export function resetAllStorageToDemoSeeds(): void {
     PACKAGES_STORAGE_KEY,
     ACCOUNTING_STORAGE_KEY,
     MANAGEMENT_STORAGE_KEY,
+    TODOS_STORAGE_KEY,
     CLIENT_REQUESTS_STORAGE_KEY,
     USAGE_RIGHTS_STORAGE_KEY,
     CONTACTS_STORAGE_KEY,
     SAVED_SEARCHES_STORAGE_KEY,
     SETS_STORAGE_KEY_REF,
+    MODEL_LOCATIONS_STORAGE_KEY,
+    DISMISSED_URGENT_STORAGE_KEY,
+    DISMISSED_INSIGHTS_STORAGE_KEY,
   ];
   for (const k of keys) {
     try {

@@ -1,4 +1,5 @@
 import {
+  getTodayIso,
   type BookingEvent,
   type BookingEventType,
   type ModelDayStatus,
@@ -7,6 +8,7 @@ import {
 import type { PackageModelItem } from './packageTypes';
 import type { Model } from './types';
 import type { RightsChannel, RightsDuration, RightsTerritory } from './usageRightsTypes';
+import { isSeedDisabled } from './seedControl';
 
 export type ClientRequestKind = 'booking_option';
 export type ClientOptionType = '1st Option' | '2nd Option' | 'Direct Booking' | 'Casting Request';
@@ -47,7 +49,7 @@ export const OPTION_TYPE_LABELS: Record<ClientOptionType, string> = {
 };
 
 export const CLIENT_REQUESTS_STORAGE_KEY = 'maison_nova_client_requests_v1';
-export const CASTING_ROOM_ANCHOR_DATE = '2026-12-24';
+export const CASTING_ROOM_ANCHOR_DATE = getTodayIso();
 
 export interface ClientRequest {
   id: string;
@@ -282,7 +284,7 @@ export function runClientCastingCopilot(
       score += 3;
       reasons.push('Disponibile / In Town');
     }
-    if (/(new face|nuov|giovan|fresh)/.test(q) && (m.division === 'New Faces' || m.tags.includes('New Faces'))) {
+    if (/(new face|nuov|giovan|fresh)/.test(q) && (m.departments ?? []).includes('New Faces')) {
       score += 3;
       reasons.push('New Face');
     }
@@ -377,9 +379,9 @@ export function createInitialClientRequests(): ClientRequest[] {
 export function loadClientRequests(): ClientRequest[] {
   try {
     const raw = localStorage.getItem(CLIENT_REQUESTS_STORAGE_KEY);
-    if (!raw) return createInitialClientRequests();
+    if (!raw) return isSeedDisabled() ? [] : createInitialClientRequests();
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return createInitialClientRequests();
+    if (!Array.isArray(parsed)) return isSeedDisabled() ? [] : createInitialClientRequests();
     // Migrate legacy budget_quote entries safely without exposing quote breakdowns
     return parsed
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
@@ -403,7 +405,7 @@ export function loadClientRequests(): ClientRequest[] {
         };
       });
   } catch {
-    return createInitialClientRequests();
+    return isSeedDisabled() ? [] : createInitialClientRequests();
   }
 }
 

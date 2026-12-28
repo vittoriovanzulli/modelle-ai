@@ -1,22 +1,34 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle, ArrowUpRight, Ban, Calendar, Clock, MapPin, Package as PackageIcon,
-  RotateCcw, Sparkles, Trash2, Users, X,
+  Pencil, Plus, RotateCcw, Sparkles, Trash2, Users, X,
 } from 'lucide-react';
 import type { Model } from '../../lib/types';
+import type { UsageRightsContract } from '../../lib/usageRightsTypes';
+import type { AccountingTransaction, Invoice } from '../../lib/accountingTypes';
+import type { CuratedPackage } from '../../lib/packageTypes';
+import type { ClientBrand } from '../../lib/contactsTypes';
 import {
   DAY_STATUS_LABELS,
   DAY_STATUS_SHORT,
   EVENT_TYPE_LABELS,
+  PRIMARY_EVENT_TYPES,
+  defaultDayStatusForType,
   getDateRange,
+  getProjectBillingClient,
   type BookingEvent,
   type BookingEventType,
   type BookingProject,
   type BookingSubtype,
   type EventModelAssignment,
+  type ModelDayStatus,
 } from '../../lib/bookingTypes';
 import { hasConflictOnDay } from '../../lib/bookingAi';
 import AddModelsOptionModal from './AddModelsOptionModal';
+import AddModelsToProjectModal from './AddModelsToProjectModal';
+import RemoveModelFromProjectModal from './RemoveModelFromProjectModal';
+import DeleteProjectModal from './DeleteProjectModal';
+import EditProjectModal from './EditProjectModal';
 
 interface Props {
   project: BookingProject;
@@ -32,6 +44,26 @@ interface Props {
   onOpenCallSheet: (event: BookingEvent) => void;
   onOpenConflicts: () => void;
   onConfirmJobWithRights?: (event: BookingEvent) => void;
+  usageRights?: UsageRightsContract[];
+  accountingTransactions?: AccountingTransaction[];
+  onAddModelsToProject?: (
+    projectId: string,
+    modelIds: string[],
+    options: { eventIds: string[]; initialStatus: ModelDayStatus },
+  ) => void;
+  onRemoveModelFromProject?: (
+    projectId: string,
+    modelId: string,
+    options: { deleteUninvoicedTxIds: string[] },
+  ) => void;
+  accountingInvoices?: Invoice[];
+  curatedPackages?: CuratedPackage[];
+  clients?: ClientBrand[];
+  projectCategories?: string[];
+  exclusivitySectors?: string[];
+  onUpdateProject?: (projectId: string, patch: Partial<BookingProject>) => void;
+  onAddEvent?: (projectId: string) => void;
+  onDeleteProject?: (projectId: string, options: { deletePackages: boolean }) => void;
   onClose: () => void;
 }
 
@@ -40,7 +72,7 @@ export default function ProjectDrawer({
   projectEvents,
   activeEventId,
   allEvents,
-  subtypes,
+  subtypes: _subtypes,
   models,
   onSelectEvent,
   onUpdateEvent,
@@ -49,11 +81,42 @@ export default function ProjectDrawer({
   onOpenCallSheet,
   onOpenConflicts,
   onConfirmJobWithRights,
+  usageRights = [],
+  accountingTransactions = [],
+  onAddModelsToProject,
+  onRemoveModelFromProject,
+  accountingInvoices = [],
+  curatedPackages = [],
+  clients = [],
+  projectCategories = [],
+  exclusivitySectors = [],
+  onUpdateProject,
+  onAddEvent,
+  onDeleteProject,
   onClose,
 }: Props) {
   const [matrixOpen, setMatrixOpen] = useState(false);
+  const [addModelsOpen, setAddModelsOpen] = useState(false);
+  const [modelToRemove, setModelToRemove] = useState<Model | null>(null);
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [editProjectOpen, setEditProjectOpen] = useState(false);
 
   const event = projectEvents.find((e) => e.id === activeEventId) ?? projectEvents[0];
+  const billingClientName = getProjectBillingClient(project);
+  const hasDistinctBilling = billingClientName.toLowerCase() !== project.client.trim().toLowerCase();
+
+  const projectModelIds = useMemo(() => {
+    const ids = new Set<string>(project.modelIds ?? []);
+    for (const evt of projectEvents) {
+      for (const a of evt.assignments) ids.add(a.modelId);
+    }
+    return Array.from(ids);
+  }, [project.modelIds, projectEvents]);
+
+  const projectTransactions = useMemo(
+    () => accountingTransactions.filter((t) => t.projectId === project.id),
+    [accountingTransactions, project.id],
+  );
 
   const dates = useMemo(
     () => (event ? getDateRange(event.startDate, event.endDate) : []),
@@ -83,13 +146,32 @@ export default function ProjectDrawer({
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
-                {project.category} · Booker: {project.booker}
+                {project.category}
               </p>
               <h2 className="text-[17px] font-semibold text-[#111111] tracking-tight truncate mt-0.5">
                 {project.client} — {project.title}
               </h2>
+              <p className="text-[11.5px] text-[#6B6B6B] truncate mt-0.5">
+                Fatturazione: <span className="font-medium text-[#111111]">{billingClientName}</span>
+                {hasDistinctBilling && (
+                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[9.5px] font-semibold text-amber-800">
+                    Billing distinto
+                  </span>
+                )}
+              </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {onUpdateProject && (
+                <button
+                  type="button"
+                  onClick={() => setEditProjectOpen(true)}
+                  className="p-1.5 rounded-lg border border-[#E5E5E5] text-[#6B6B6B] hover:text-[#111111] hover:bg-[#F8F8F7] transition-colors"
+                  title="Modifica Progetto"
+                  aria-label="Modifica Progetto"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 onClick={() => onOpenProjectView('overview')}
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] text-[11.5px] font-semibold text-[#111111] hover:bg-[#F8F8F7] transition-colors"
@@ -122,6 +204,15 @@ export default function ProjectDrawer({
                 </button>
               );
             })}
+            {onAddEvent && (
+              <button
+                type="button"
+                onClick={() => onAddEvent(project.id)}
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border border-dashed border-[#D4D4D4] text-[#111111] hover:border-[#111111] transition-colors"
+              >
+                <Plus className="w-3 h-3" /> Evento
+              </button>
+            )}
             <button
               onClick={() => onOpenProjectView('packages')}
               className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border border-dashed border-[#D4D4D4] text-[#6B6B6B] hover:border-[#111111] hover:text-[#111111] transition-colors"
@@ -181,7 +272,7 @@ export default function ProjectDrawer({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Tipologia</label>
+                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Tipo Evento</label>
                 <select
                   value={event.type}
                   onChange={(e) => {
@@ -190,28 +281,63 @@ export default function ProjectDrawer({
                       onConfirmJobWithRights(event);
                       return;
                     }
-                    onUpdateEvent(event.id, { type: nextType });
+                    const nextStatus = defaultDayStatusForType(nextType);
+                    const nextAssignments: EventModelAssignment[] = event.assignments.map((a) => ({
+                      ...a,
+                      dayStatuses: Object.fromEntries(
+                        Object.keys(a.dayStatuses).map((d) => [d, a.dayStatuses[d] === 'canceled' ? 'canceled' : nextStatus]),
+                      ) as Record<string, ModelDayStatus>,
+                    }));
+                    onUpdateEvent(event.id, { type: nextType, assignments: nextAssignments });
                   }}
                   className="w-full px-3 py-2 text-[12.5px] text-[#111111] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
                 >
-                  {(Object.keys(EVENT_TYPE_LABELS) as BookingEventType[]).map((t) => (
+                  {PRIMARY_EVENT_TYPES.map((t) => (
                     <option key={t} value={t}>{EVENT_TYPE_LABELS[t]}</option>
                   ))}
+                  {!PRIMARY_EVENT_TYPES.includes(event.type) && (
+                    <option value={event.type}>{EVENT_TYPE_LABELS[event.type]} (legacy)</option>
+                  )}
                 </select>
               </div>
-              <div>
-                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Sottotipo</label>
-                <select
-                  value={event.subtypeId ?? ''}
-                  onChange={(e) => onUpdateEvent(event.id, { subtypeId: e.target.value || undefined })}
-                  className="w-full px-3 py-2 text-[12.5px] text-[#111111] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
-                >
-                  <option value="">Standard</option>
-                  {subtypes.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
+              {event.type === 'option' ? (
+                <div>
+                  <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Livello Opzione</label>
+                  <select
+                    value={(() => {
+                      const firstRank = event.assignments
+                        .flatMap((a) => Object.values(a.dayStatuses))
+                        .find((st) => st === 'option-1' || st === 'option-2' || st === 'option-3');
+                      return firstRank ?? 'option-1';
+                    })()}
+                    onChange={(e) => {
+                      const nextRank = e.target.value as 'option-1' | 'option-2' | 'option-3';
+                      const nextAssignments: EventModelAssignment[] = event.assignments.map((a) => ({
+                        ...a,
+                        dayStatuses: Object.fromEntries(
+                          Object.entries(a.dayStatuses).map(([d, st]) => [
+                            d,
+                            st === 'canceled' ? 'canceled' : nextRank,
+                          ]),
+                        ) as Record<string, ModelDayStatus>,
+                      }));
+                      onUpdateEvent(event.id, { assignments: nextAssignments });
+                    }}
+                    className="w-full px-3 py-2 text-[12.5px] text-[#111111] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                  >
+                    <option value="option-1">1ª Opzione</option>
+                    <option value="option-2">2ª Opzione</option>
+                    <option value="option-3">3ª Opzione</option>
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Stato</label>
+                  <div className="px-3 py-2 text-[12px] font-semibold text-[#111111] bg-white border border-[#E5E5E5] rounded-lg">
+                    {event.type === 'job' ? 'Job Confermato' : EVENT_TYPE_LABELS[event.type]}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -308,16 +434,26 @@ export default function ProjectDrawer({
 
           {/* Assigned Models Summary */}
           <div>
-            <div className="flex items-center justify-between mb-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5" /> Roster evento ({event.assignments.length})
               </p>
-              <button
-                onClick={() => setMatrixOpen(true)}
-                className="px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-semibold text-[#111111] hover:border-[#111111] transition-colors"
-              >
-                Add Models &amp; Option Matrix
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAddModelsOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Models
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMatrixOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-semibold text-[#111111] hover:border-[#111111] transition-colors"
+                >
+                  Option Matrix
+                </button>
+              </div>
             </div>
 
             {event.assignments.length === 0 ? (
@@ -369,6 +505,15 @@ export default function ProjectDrawer({
                           })}
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => setModelToRemove(m)}
+                        title={`Rimuovi ${m.name} dal progetto`}
+                        aria-label={`Rimuovi ${m.name} dal progetto`}
+                        className="p-1.5 rounded-lg text-[#B0B0B0] hover:text-red-600 hover:bg-red-50 transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   );
                 })}
@@ -378,20 +523,33 @@ export default function ProjectDrawer({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3.5 border-t border-[#E5E5E5] flex items-center justify-between shrink-0 bg-white">
-          <button
-            onClick={() => onUpdateEvent(event.id, { canceled: !event.canceled })}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] text-[12px] font-medium text-[#6B6B6B] hover:text-[#111111] hover:border-[#111111] transition-colors"
-          >
-            {event.canceled ? <RotateCcw className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
-            {event.canceled ? 'Ripristina evento' : 'Annulla evento'}
-          </button>
-          <button
-            onClick={() => onDeleteEvent(event.id)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-red-600 hover:bg-red-50 transition-colors"
-          >
-            <Trash2 className="w-3.5 h-3.5" /> Elimina
-          </button>
+        <div className="px-6 py-3 border-t border-[#E5E5E5] shrink-0 bg-white space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              onClick={() => onUpdateEvent(event.id, { canceled: !event.canceled })}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] text-[12px] font-medium text-[#6B6B6B] hover:text-[#111111] hover:border-[#111111] transition-colors"
+            >
+              {event.canceled ? <RotateCcw className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+              {event.canceled ? 'Ripristina evento' : 'Annulla evento'}
+            </button>
+            <button
+              onClick={() => onDeleteEvent(event.id)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-[#6B6B6B] hover:text-red-600 hover:bg-red-50 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Elimina evento
+            </button>
+          </div>
+          {onDeleteProject && (
+            <div className="pt-2 border-t border-[#EFEFED] flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setDeleteProjectOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium text-red-600 hover:bg-red-50 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Elimina Progetto
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -402,6 +560,82 @@ export default function ProjectDrawer({
           models={models}
           onSaveAssignments={handleSaveAssignments}
           onClose={() => setMatrixOpen(false)}
+        />
+      )}
+
+      {addModelsOpen && (
+        <AddModelsToProjectModal
+          project={project}
+          projectEvents={projectEvents}
+          allEvents={allEvents}
+          models={models}
+          existingModelIds={projectModelIds}
+          usageRights={usageRights}
+          defaultEventId={event.id}
+          onAddModels={(modelIds, options) => {
+            if (onAddModelsToProject) {
+              onAddModelsToProject(project.id, modelIds, options);
+            } else {
+              // Fallback: assign directly to active event
+              const nextAssignments = [...event.assignments];
+              const evtDates = getDateRange(event.startDate, event.endDate);
+              for (const mid of modelIds) {
+                if (nextAssignments.some((a) => a.modelId === mid)) continue;
+                const dayStatuses: Record<string, ModelDayStatus> = {};
+                for (const d of evtDates) dayStatuses[d] = options.initialStatus;
+                nextAssignments.push({ modelId: mid, dayStatuses });
+              }
+              onUpdateEvent(event.id, { assignments: nextAssignments });
+            }
+          }}
+          onClose={() => setAddModelsOpen(false)}
+        />
+      )}
+
+      {modelToRemove && (
+        <RemoveModelFromProjectModal
+          project={project}
+          model={modelToRemove}
+          projectEvents={projectEvents}
+          projectTransactions={projectTransactions}
+          onConfirm={(options) => {
+            if (onRemoveModelFromProject) {
+              onRemoveModelFromProject(project.id, modelToRemove.id, options);
+            } else {
+              onUpdateEvent(event.id, {
+                assignments: event.assignments.filter((a) => a.modelId !== modelToRemove.id),
+              });
+            }
+          }}
+          onClose={() => setModelToRemove(null)}
+        />
+      )}
+      {deleteProjectOpen && onDeleteProject && (
+        <DeleteProjectModal
+          project={project}
+          projectEvents={projectEvents}
+          projectTransactions={projectTransactions}
+          linkedInvoices={accountingInvoices.filter(
+            (inv) =>
+              inv.projectIds.includes(project.id) ||
+              inv.transactionIds.some((tid) => projectTransactions.some((t) => t.id === tid)),
+          )}
+          linkedRights={usageRights.filter((r) => r.projectId === project.id)}
+          linkedPackages={curatedPackages.filter(
+            (pkg) => pkg.projectId === project.id || (project.packageIds ?? []).includes(pkg.id),
+          )}
+          onConfirm={(options) => onDeleteProject(project.id, options)}
+          onClose={() => setDeleteProjectOpen(false)}
+        />
+      )}
+      {editProjectOpen && onUpdateProject && (
+        <EditProjectModal
+          project={project}
+          clients={clients}
+          projectCategories={projectCategories}
+          exclusivitySectors={exclusivitySectors}
+          onSave={(patch) => onUpdateProject(project.id, patch)}
+          onClose={() => setEditProjectOpen(false)}
         />
       )}
     </div>

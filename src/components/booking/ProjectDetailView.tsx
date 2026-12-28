@@ -1,15 +1,32 @@
 import { useMemo, useState } from 'react';
 import {
-  ChevronDown, ChevronLeft, Copy, Check, DollarSign, ExternalLink, Package as PackageIcon,
-  Plus, Sparkles, Trash2, Users, Calendar, MapPin, FileText,
+  ChevronDown, ChevronLeft, Copy, Check, ExternalLink,
+  Package as PackageIcon, Pencil, Plus, Sparkles, Trash2, Users, Calendar, MapPin, FileText, X,
 } from 'lucide-react';
-import type { Model, Package as SmartPkg } from '../../lib/types';
+import type { AgencySettings, Model, Package as SmartPkg } from '../../lib/types';
+import {
+  buildArchiveTogglePatch,
+  getPackageBucket,
+  type CuratedPackage,
+  type PackageBucket,
+} from '../../lib/packageTypes';
+import { generateCoverPitch } from '../../lib/packageAi';
+import type { UsageRightsContract } from '../../lib/usageRightsTypes';
+import ProjectPackageBuilderModal from './ProjectPackageBuilderModal';
+import AddModelsToProjectModal from './AddModelsToProjectModal';
+import RemoveModelFromProjectModal from './RemoveModelFromProjectModal';
+import DeleteProjectModal from './DeleteProjectModal';
+import EditProjectModal from './EditProjectModal';
+import AddRecipientsDrawer from '../packages/AddRecipientsDrawer';
+import PackageListCard, { PackageStatusTabs } from '../packages/PackageListCard';
+import type { ClientBrand } from '../../lib/contactsTypes';
 import {
   DAY_STATUS_LABELS,
   DAY_STATUS_SHORT,
   EVENT_TYPE_LABELS,
   formatShortDay,
   getDateRange,
+  getProjectBillingClient,
   type BookingEvent,
   type BookingProject,
   type ModelDayStatus,
@@ -20,15 +37,19 @@ import {
   EXPENSE_PAID_BY_BADGES,
   EXPENSE_PAID_BY_LABELS,
   formatMoney,
+  EXPENSE_CATEGORIES,
   getTransactionAgencyProfit,
+  getTransactionCategoryBadge,
+  getTransactionCategoryLabel,
   getTransactionClientAgencyFee,
   getTransactionModelNet,
   isExpenseCategory,
-  TRANSACTION_CATEGORY_BADGES,
-  TRANSACTION_CATEGORY_LABELS,
   type AccountingTransaction,
+  type Invoice,
 } from '../../lib/accountingTypes';
 import AddTransactionModal from '../accounting/AddTransactionModal';
+import type { TodoTask } from '../../lib/modelDetail';
+import PersistentTodoCard from '../PersistentTodoCard';
 
 export type ProjectDetailTab = 'overview' | 'matrix' | 'packages' | 'fees';
 
@@ -47,13 +68,45 @@ interface Props {
   onOpenConflicts: () => void;
   onCreatePackageFromModels: (title: string, note: string, modelIds: string[]) => Promise<void>;
   onOpenCasting: (pkg: SmartPkg) => void;
+  settings?: AgencySettings;
+  curatedPackages?: CuratedPackage[];
+  usageRights?: UsageRightsContract[];
+  onCreateCuratedPackage?: (projectId: string, pkg: CuratedPackage) => void;
+  onUpdateCuratedPackage?: (id: string, updater: (pkg: CuratedPackage) => CuratedPackage) => void;
+  onDeleteCuratedPackage?: (id: string) => void;
+  onOpenClientPortal?: (pkgId: string, recipientId?: string) => void;
+  onOpenPackageEditor?: (pkgId: string) => void;
+  onToast?: (msg: string) => void;
   allProjects?: BookingProject[];
   accountingTransactions?: AccountingTransaction[];
   onAddAccountingTx?: (tx: AccountingTransaction) => void;
+  onUpdateAccountingTx?: (tx: AccountingTransaction) => void;
   onToggleTxBillable?: (txId: string) => void;
   onSetAllProjectBillable?: (projectId: string) => void;
   onDeleteAccountingTx?: (txId: string) => void;
   onOpenAccounting?: () => void;
+  projectTodos?: TodoTask[];
+  onToggleProjectTodo?: (todoId: string) => void;
+  onAddProjectTodo?: (task: Omit<TodoTask, 'id'>) => void;
+  onDeleteProjectTodo?: (todoId: string) => void;
+  onUpdateProjectTodo?: (todoId: string, patch: Partial<Omit<TodoTask, 'id'>>) => void;
+  allEvents?: BookingEvent[];
+  onAddModelsToProject?: (
+    projectId: string,
+    modelIds: string[],
+    options: { eventIds: string[]; initialStatus: ModelDayStatus },
+  ) => void;
+  onRemoveModelFromProject?: (
+    projectId: string,
+    modelId: string,
+    options: { deleteUninvoicedTxIds: string[] },
+  ) => void;
+  accountingInvoices?: Invoice[];
+  clients?: ClientBrand[];
+  projectCategories?: string[];
+  exclusivitySectors?: string[];
+  expenseCategories?: string[];
+  onDeleteProject?: (projectId: string, options: { deletePackages: boolean }) => void;
 }
 
 const MATRIX_CYCLE: ModelDayStatus[] = ['option-1', 'option-2', 'option-3', 'option-4', 'confirmed', 'casting', 'canceled'];
@@ -100,22 +153,73 @@ export default function ProjectDetailView({
   onOpenConflicts,
   onCreatePackageFromModels,
   onOpenCasting,
+  settings,
+  curatedPackages = [],
+  usageRights = [],
+  onCreateCuratedPackage,
+  onUpdateCuratedPackage,
+  onDeleteCuratedPackage,
+  onOpenClientPortal,
+  onOpenPackageEditor,
+  onToast,
   allProjects,
   accountingTransactions = [],
   onAddAccountingTx,
+  onUpdateAccountingTx,
   onToggleTxBillable,
   onSetAllProjectBillable,
   onDeleteAccountingTx,
   onOpenAccounting,
+  projectTodos = [],
+  onToggleProjectTodo,
+  onAddProjectTodo,
+  onDeleteProjectTodo,
+  onUpdateProjectTodo,
+  allEvents,
+  onAddModelsToProject,
+  onRemoveModelFromProject,
+  accountingInvoices = [],
+  clients = [],
+  projectCategories = [],
+  exclusivitySectors = [],
+  expenseCategories = [],
+  onDeleteProject,
 }: Props) {
+  const dynamicExpenseCategories = useMemo(
+    () => (expenseCategories.length > 0 ? expenseCategories : EXPENSE_CATEGORIES),
+    [expenseCategories],
+  );
   const [tab, setTab] = useState<ProjectDetailTab>(initialTab);
+  const [addModelsOpen, setAddModelsOpen] = useState(false);
+  const [modelToRemove, setModelToRemove] = useState<Model | null>(null);
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [editProjectOpen, setEditProjectOpen] = useState(false);
+  const billingClientName = getProjectBillingClient(project);
+  const hasDistinctBilling = billingClientName.toLowerCase() !== project.client.trim().toLowerCase();
   const [newRecipient, setNewRecipient] = useState('');
   const [expLabel, setExpLabel] = useState('');
   const [expAmount, setExpAmount] = useState('');
-  const [expCat, setExpCat] = useState<ProjectExpense['category']>('Travel');
+  const [expCat, setExpCat] = useState<ProjectExpense['category']>(() => dynamicExpenseCategories[0] ?? 'Travel');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [pkgBuilderOpen, setPkgBuilderOpen] = useState(false);
+  const [recipientsPkgId, setRecipientsPkgId] = useState<string | null>(null);
+  const [pkgBucket, setPkgBucket] = useState<PackageBucket>(() => {
+    const mine = curatedPackages.filter((p) => p.projectId === project.id || project.packageIds.includes(p.id));
+    if (mine.some((p) => getPackageBucket(p) === 'sent')) return 'sent';
+    if (mine.some((p) => getPackageBucket(p) === 'draft')) return 'draft';
+    if (mine.some((p) => getPackageBucket(p) === 'archived')) return 'archived';
+    return 'draft';
+  });
   const [expandedTxId, setExpandedTxId] = useState<string | null>(null);
   const [addTxModal, setAddTxModal] = useState<{ mode: 'manual' | 'ai'; kind: 'work' | 'expense' } | null>(null);
+  const [editingTx, setEditingTx] = useState<AccountingTransaction | null>(null);
+  const [confirmDeleteTxId, setConfirmDeleteTxId] = useState<string | null>(null);
+  const [editingLegacyExpId, setEditingLegacyExpId] = useState<string | null>(null);
+  const [editLegacyDraft, setEditLegacyDraft] = useState<{
+    label: string;
+    amount: string;
+    category: ProjectExpense['category'];
+  }>({ label: '', amount: '', category: 'Travel' });
   const [showLegacyEstimate, setShowLegacyEstimate] = useState(false);
 
   const projectTxs = useMemo(
@@ -141,12 +245,12 @@ export default function ProjectDetailView({
   const unbilledNotBillableCount = projectTxs.filter((t) => !t.billable && !t.invoiced).length;
 
   const involvedModelIds = useMemo(() => {
-    const ids = new Set<string>();
+    const ids = new Set<string>(project.modelIds ?? []);
     for (const evt of projectEvents) {
       for (const a of evt.assignments) ids.add(a.modelId);
     }
     return Array.from(ids);
-  }, [projectEvents]);
+  }, [project.modelIds, projectEvents]);
 
   const involvedModels = useMemo(
     () => models.filter((m) => involvedModelIds.includes(m.id)),
@@ -166,9 +270,43 @@ export default function ProjectDetailView({
     [packages, project.packageIds, project.client],
   );
 
+  const projectCuratedPackages = useMemo(
+    () =>
+      curatedPackages
+        .filter((p) => p.projectId === project.id || project.packageIds.includes(p.id))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [curatedPackages, project.id, project.packageIds],
+  );
+
+  const pkgBucketCounts = useMemo<Record<PackageBucket, number>>(() => {
+    const counts: Record<PackageBucket, number> = { draft: 0, sent: 0, archived: 0 };
+    for (const p of projectCuratedPackages) counts[getPackageBucket(p)] += 1;
+    return counts;
+  }, [projectCuratedPackages]);
+
+  const visibleProjectCuratedPackages = useMemo(
+    () => projectCuratedPackages.filter((p) => getPackageBucket(p) === pkgBucket),
+    [projectCuratedPackages, pkgBucket],
+  );
+
+  const activeRecipientsPkg = recipientsPkgId
+    ? curatedPackages.find((p) => p.id === recipientsPkgId) ?? null
+    : null;
+
+  const toggleArchiveProjectPkg = (pkg: CuratedPackage) => {
+    if (!onUpdateCuratedPackage) return;
+    const wasArchived = getPackageBucket(pkg) === 'archived';
+    const patch = buildArchiveTogglePatch(pkg);
+    onUpdateCuratedPackage(pkg.id, (p) => ({ ...p, ...patch }));
+    setPkgBucket(wasArchived ? 'draft' : 'archived');
+    onToast?.(
+      wasArchived
+        ? `Package "${pkg.title}" ripristinato in Bozze`
+        : `Package "${pkg.title}" spostato in Archiviati`,
+    );
+  };
+
   const totalExpenses = project.expenses.reduce((sum, e) => sum + e.amount, 0);
-  const commissionAmount = Math.round((project.estimatedFee * project.commissionPct) / 100);
-  const netTalent = project.estimatedFee - commissionAmount;
 
   const primaryEvent = projectEvents.find((e) => !e.canceled) ?? projectEvents[0];
 
@@ -217,6 +355,25 @@ export default function ProjectDetailView({
     onUpdateProject(project.id, { expenses: project.expenses.filter((e) => e.id !== id) });
   };
 
+  const startEditLegacyExpense = (ex: ProjectExpense) => {
+    setEditingLegacyExpId(ex.id);
+    setEditLegacyDraft({ label: ex.label, amount: String(ex.amount), category: ex.category });
+  };
+
+  const saveEditLegacyExpense = () => {
+    if (!editingLegacyExpId) return;
+    const amount = parseFloat(editLegacyDraft.amount);
+    if (!editLegacyDraft.label.trim() || Number.isNaN(amount) || amount <= 0) return;
+    onUpdateProject(project.id, {
+      expenses: project.expenses.map((e) =>
+        e.id === editingLegacyExpId
+          ? { ...e, label: editLegacyDraft.label.trim(), amount, category: editLegacyDraft.category }
+          : e,
+      ),
+    });
+    setEditingLegacyExpId(null);
+  };
+
   return (
     <div className="flex h-full overflow-hidden bg-[#F8F8F7]">
       {/* Left Project Info Sidebar */}
@@ -229,47 +386,118 @@ export default function ProjectDetailView({
         </button>
 
         <div>
-          <span className="px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-semibold uppercase tracking-wider text-[#6B6B6B]">
-            {project.category}
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-semibold uppercase tracking-wider text-[#6B6B6B]">
+              {project.category}
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditProjectOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E5E5E5] text-[10.5px] font-semibold text-[#111111] hover:bg-[#F8F8F7] transition-colors shrink-0"
+              title="Modifica Progetto"
+            >
+              <Pencil className="w-3 h-3" /> Modifica
+            </button>
+          </div>
           <h1 className="text-[20px] font-semibold text-[#111111] tracking-tight mt-2">{project.client}</h1>
           <p className="text-[13px] text-[#6B6B6B]">{project.title}</p>
         </div>
 
-        <div className="space-y-3 pt-3 border-t border-[#E5E5E5] text-[12px]">
-          <div className="flex justify-between">
-            <span className="text-[#8A8A8A]">Booker</span>
-            <span className="font-semibold text-[#111111]">{project.booker}</span>
+        <div className="space-y-2.5 pt-3 border-t border-[#E5E5E5] text-[12px]">
+          <div>
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block">
+              Brand / Referente
+            </span>
+            <span className="font-semibold text-[#111111]">{project.client}</span>
           </div>
-          <div className="flex justify-between">
+          <div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+                Cliente Fatturazione
+              </span>
+              {hasDistinctBilling && (
+                <span className="px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-[9px] font-semibold text-amber-800">
+                  Distinto
+                </span>
+              )}
+            </div>
+            <span className="font-semibold text-[#111111]">{billingClientName}</span>
+          </div>
+          <div className="flex justify-between pt-1">
             <span className="text-[#8A8A8A]">Eventi</span>
             <span className="font-semibold text-[#111111]">{projectEvents.length}</span>
           </div>
+        </div>
+
+        <div className="space-y-2.5 pt-3 border-t border-[#E5E5E5] text-[12px]">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+            Riepilogo Economico Reale
+          </p>
           <div className="flex justify-between">
-            <span className="text-[#8A8A8A]">Estimated Fee</span>
-            <span className="font-semibold text-[#111111]">€{project.estimatedFee.toLocaleString('it-IT')}</span>
+            <span className="text-[#8A8A8A]">Fatturato Cliente</span>
+            <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(pillars.clientTotalBilled)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-[#8A8A8A]">Spese</span>
-            <span className="font-semibold text-[#111111]">€{totalExpenses.toLocaleString('it-IT')}</span>
+            <span className="text-[#8A8A8A]">Netto Modella</span>
+            <span className="font-semibold text-emerald-700 tabular-nums">{formatMoney(pillars.modelNetPayout)}</span>
           </div>
+          <div className="flex justify-between">
+            <span className="text-[#8A8A8A]">Spese Accessorie</span>
+            <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(pillars.passThroughExpenses)}</span>
+          </div>
+          <div className="flex justify-between pt-2 border-t border-[#EFEFED]">
+            <span className="text-[#8A8A8A]">Guadagno Agenzia</span>
+            <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(pillars.agencyNetProfit)}</span>
+          </div>
+          {projectTxs.length === 0 && (
+            <p className="text-[10.5px] text-[#8A8A8A]">
+              Nessun movimento inserito in Fees &amp; Expenses.
+            </p>
+          )}
         </div>
 
         <div className="pt-3 border-t border-[#E5E5E5]">
-          <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5 flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5" /> Roster coinvolto ({involvedModels.length})
-          </p>
-          <div className="space-y-2">
-            {involvedModels.map((m) => (
-              <div key={m.id} className="flex items-center gap-2.5">
-                <img src={m.cover} alt={m.name} className="w-7 h-9 rounded object-cover shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-[12px] font-semibold text-[#111111] truncate">{m.name}</p>
-                  <p className="text-[10px] text-[#8A8A8A]">{m.division} · {m.heightCm} cm</p>
-                </div>
-              </div>
-            ))}
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5" /> Models ({involvedModels.length})
+            </p>
+            <button
+              type="button"
+              onClick={() => setAddModelsOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#111111] text-white text-[10.5px] font-semibold hover:bg-[#2A2A2A] transition-colors shrink-0"
+            >
+              <Plus className="w-3 h-3" /> Add Models
+            </button>
           </div>
+          {involvedModels.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#D4D4D4] p-3 text-center">
+              <p className="text-[11px] text-[#8A8A8A]">Nessuna modella nel progetto.</p>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {involvedModels.map((m) => (
+                <div
+                  key={m.id}
+                  className="group flex items-center gap-2.5 p-1.5 -mx-1.5 rounded-lg hover:bg-[#F8F8F7] transition-colors"
+                >
+                  <img src={m.cover} alt={m.name} className="w-7 h-9 rounded object-cover shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[12px] font-semibold text-[#111111] truncate">{m.name}</p>
+                    <p className="text-[10px] text-[#8A8A8A]">{m.division} · {m.heightCm} cm</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setModelToRemove(m)}
+                    title={`Rimuovi ${m.name} dal progetto`}
+                    aria-label={`Rimuovi ${m.name} dal progetto`}
+                    className="p-1 rounded-md text-[#B0B0B0] hover:text-red-600 hover:bg-red-50 transition-colors shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="pt-3 border-t border-[#E5E5E5] space-y-2 mt-auto">
@@ -309,6 +537,17 @@ export default function ProjectDetailView({
               {label}
             </button>
           ))}
+          {onDeleteProject && (
+            <button
+              type="button"
+              onClick={() => setDeleteProjectOpen(true)}
+              className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-white text-[12px] font-medium text-red-600 hover:bg-red-50 transition-colors shrink-0"
+              title="Elimina Progetto"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Elimina Progetto</span>
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-6">
@@ -386,20 +625,58 @@ export default function ProjectDetailView({
                     className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5] resize-none"
                   />
                 </div>
+
+                {onToggleProjectTodo && onAddProjectTodo && onDeleteProjectTodo && (
+                  <PersistentTodoCard
+                    title="Checklist & To-Do Progetto"
+                    subtitle="Attività produzione, call sheet, logistica e follow-up per questo progetto."
+                    todos={projectTodos}
+                    onToggle={onToggleProjectTodo}
+                    onAdd={onAddProjectTodo}
+                    onDelete={onDeleteProjectTodo}
+                    onUpdate={onUpdateProjectTodo}
+                    placeholder="Es. Confermare location, inviare moodboard…"
+                    emptyText="Nessuna attività aggiunta a questo progetto."
+                  />
+                )}
               </div>
             )}
 
             {tab === 'matrix' && (
               <div className="space-y-4">
-                <div>
-                  <h2 className="text-[16px] font-semibold text-[#111111]">Models Availability Matrix</h2>
-                  <p className="text-[12.5px] text-[#8A8A8A]">Clicca una cella per aggiornare istantaneamente lo stato (1ª / 2ª / 3ª / 4ª / Confirmed).</p>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-[#111111]">Models Availability Matrix</h2>
+                    <p className="text-[12.5px] text-[#8A8A8A]">Clicca una cella per aggiornare istantaneamente lo stato (1ª / 2ª / 3ª / 4ª / Confirmed).</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAddModelsOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] transition-colors shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Models
+                  </button>
                 </div>
+                {involvedModels.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#D4D4D4] bg-white p-10 text-center space-y-3">
+                    <Users className="w-7 h-7 text-[#B0B0B0] mx-auto" />
+                    <p className="text-[13.5px] font-semibold text-[#111111]">
+                      Nessuna modella assegnata a questo progetto.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setAddModelsOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A]"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Models
+                    </button>
+                  </div>
+                ) : (
                 <div className="rounded-xl border border-[#E5E5E5] bg-white overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-[#F8F8F7] border-b border-[#E5E5E5]">
-                        <th className="px-4 py-3 text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] min-w-[200px]">
+                        <th className="px-4 py-3 text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] min-w-[230px]">
                           Modella
                         </th>
                         {projectDates.map((d) => {
@@ -411,18 +688,34 @@ export default function ProjectDetailView({
                             </th>
                           );
                         })}
+                        {projectDates.length === 0 && (
+                          <th className="px-4 py-3 text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+                            Date Evento
+                          </th>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
                       {involvedModels.map((m) => (
                         <tr key={m.id} className="border-t border-[#E5E5E5]">
                           <td className="px-4 py-3">
-                            <div className="flex items-center gap-2.5">
-                              <img src={m.cover} alt={m.name} className="w-8 h-10 rounded object-cover" />
-                              <div>
-                                <p className="text-[12.5px] font-semibold text-[#111111]">{m.name}</p>
-                                <p className="text-[10.5px] text-[#8A8A8A]">{m.heightCm} cm · IT {m.sizes.it}</p>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <img src={m.cover} alt={m.name} className="w-8 h-10 rounded object-cover shrink-0" />
+                                <div className="min-w-0">
+                                  <p className="text-[12.5px] font-semibold text-[#111111] truncate">{m.name}</p>
+                                  <p className="text-[10.5px] text-[#8A8A8A]">{m.heightCm} cm · IT {m.sizes.it}</p>
+                                </div>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => setModelToRemove(m)}
+                                title={`Rimuovi ${m.name} dal progetto`}
+                                aria-label={`Rimuovi ${m.name} dal progetto`}
+                                className="p-1.5 rounded-lg text-[#B0B0B0] hover:text-red-600 hover:bg-red-50 transition-colors shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           </td>
                           {projectDates.map((d) => {
@@ -448,39 +741,60 @@ export default function ProjectDetailView({
                               </td>
                             );
                           })}
+                          {projectDates.length === 0 && (
+                            <td className="px-4 py-3 text-[11.5px] text-[#8A8A8A]">
+                              In roster — crea un evento nella Timeline per assegnare le date.
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+                )}
               </div>
             )}
 
             {tab === 'packages' && (
               <div className="space-y-5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-[16px] font-semibold text-[#111111]">Smart Packages &amp; Destinatari</h2>
-                    <p className="text-[12.5px] text-[#8A8A8A]">Pacchetti inviati ai casting director per {project.client}.</p>
+                    <p className="text-[12.5px] text-[#8A8A8A]">
+                      Crea, personalizza e condividi pacchetti direttamente dentro {project.client} — {project.title}.
+                    </p>
                   </div>
-                  <button
-                    onClick={() =>
-                      onCreatePackageFromModels(
-                        `${project.client} — ${project.title}`,
-                        `Selezione modelle per ${project.client} (${project.category}).`,
-                        involvedModelIds,
-                      )
-                    }
-                    disabled={involvedModelIds.length === 0}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Crea Package dal Roster
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onCreateCuratedPackage ? (
+                      <button
+                        type="button"
+                        onClick={() => setPkgBuilderOpen(true)}
+                        className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] transition-colors shadow-sm"
+                        title="Create Package for this Project"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Crea Package
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() =>
+                          onCreatePackageFromModels(
+                            `${project.client} — ${project.title}`,
+                            `Selezione modelle per ${project.client} (${project.category}).`,
+                            involvedModelIds,
+                          )
+                        }
+                        disabled={involvedModelIds.length === 0}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Crea Package dal Roster
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="rounded-xl border border-[#E5E5E5] bg-white p-4">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2">
-                    Destinatari cliente
+                    Destinatari cliente (suggeriti automaticamente nei nuovi package)
                   </p>
                   <div className="flex flex-wrap gap-1.5 mb-3">
                     {project.recipients.map((email) => (
@@ -518,13 +832,86 @@ export default function ProjectDetailView({
                   </div>
                 </div>
 
-                {projectPackages.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[#D4D4D4] p-8 text-center">
-                    <PackageIcon className="w-6 h-6 text-[#B0B0B0] mx-auto mb-2" />
-                    <p className="text-[13px] text-[#6B6B6B]">Nessun Smart Package collegato a questo progetto.</p>
+                {projectCuratedPackages.length === 0 && projectPackages.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#D4D4D4] bg-white p-10 text-center space-y-3">
+                    <PackageIcon className="w-7 h-7 text-[#B0B0B0] mx-auto" />
+                    <div>
+                      <p className="text-[13.5px] font-semibold text-[#111111]">
+                        Nessun Smart Package collegato a questo progetto.
+                      </p>
+                      <p className="text-[12px] text-[#8A8A8A] mt-0.5">
+                        Crea un pacchetto pre-collegato con le modelle del progetto e il link tracciato cliente.
+                      </p>
+                    </div>
+                    {onCreateCuratedPackage && (
+                      <button
+                        type="button"
+                        onClick={() => setPkgBuilderOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A]"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Crea Package per {project.client}
+                      </button>
+                    )}
                   </div>
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className="space-y-4">
+                    {projectCuratedPackages.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <PackageStatusTabs
+                          activeBucket={pkgBucket}
+                          counts={pkgBucketCounts}
+                          onChange={setPkgBucket}
+                        />
+                        <p className="text-[12px] text-[#8A8A8A] tabular-nums">
+                          {visibleProjectCuratedPackages.length}{' '}
+                          {visibleProjectCuratedPackages.length === 1 ? 'pacchetto' : 'pacchetti'}
+                        </p>
+                      </div>
+                    )}
+
+                    {projectCuratedPackages.length > 0 && visibleProjectCuratedPackages.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-[#D4D4D4] bg-white py-10 px-4 text-center">
+                        <p className="text-[13px] font-semibold text-[#111111]">
+                          {pkgBucket === 'draft'
+                            ? 'Nessuna bozza per questo progetto'
+                            : pkgBucket === 'sent'
+                              ? 'Nessun package inviato per questo progetto'
+                              : 'Nessun package archiviato per questo progetto'}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {visibleProjectCuratedPackages.map((pkg) => (
+                          <PackageListCard
+                            key={pkg.id}
+                            pkg={pkg}
+                            models={models}
+                            project={project}
+                            hideProjectBadge
+                            onOpenEditor={
+                              onOpenPackageEditor ? () => onOpenPackageEditor(pkg.id) : undefined
+                            }
+                            onOpenClientPortal={
+                              onOpenClientPortal
+                                ? () => onOpenClientPortal(pkg.id, pkg.recipients[0]?.id)
+                                : undefined
+                            }
+                            onOpenRecipients={
+                              onUpdateCuratedPackage ? () => setRecipientsPkgId(pkg.id) : undefined
+                            }
+                            onToggleArchive={
+                              onUpdateCuratedPackage ? () => toggleArchiveProjectPkg(pkg) : undefined
+                            }
+                            onDelete={
+                              onDeleteCuratedPackage ? () => onDeleteCuratedPackage(pkg.id) : undefined
+                            }
+                            onToast={onToast}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Legacy casting links if any */}
                     {projectPackages.map((pkg) => (
                       <div key={pkg.id} className="rounded-xl border border-[#E5E5E5] bg-white p-4 flex items-center gap-4">
                         <div className="flex -space-x-2">
@@ -725,12 +1112,15 @@ export default function ProjectDetailView({
                                   </td>
                                   <td className="px-3 py-3 min-w-[200px]">
                                     <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${TRANSACTION_CATEGORY_BADGES[tx.category]}`}>
-                                        {TRANSACTION_CATEGORY_LABELS[tx.category]}
+                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${getTransactionCategoryBadge(tx.category)}`}>
+                                        {getTransactionCategoryLabel(tx.category)}
                                       </span>
                                       {m && <span className="font-semibold text-[#111111]">{m.name}</span>}
                                     </div>
                                     <p className="text-[11px] text-[#6B6B6B] mt-0.5">{tx.description}</p>
+                                    {tx.usageDetails && (
+                                      <p className="text-[10.5px] text-indigo-700 mt-0.5">{tx.usageDetails}</p>
+                                    )}
                                     {expanded && tx.notes && (
                                       <p className="text-[10.5px] text-[#8A8A8A] mt-1 italic">Note: {tx.notes}</p>
                                     )}
@@ -791,14 +1181,51 @@ export default function ProjectDetailView({
                                       >
                                         {tx.invoiced ? (tx.clientPaid ? 'Incassato' : 'Fatturato') : tx.billable ? 'To Bill' : 'Hold'}
                                       </span>
-                                      {onDeleteAccountingTx && !tx.invoiced && (
-                                        <button
-                                          onClick={() => onDeleteAccountingTx(tx.id)}
-                                          className="p-1 text-[#B0B0B0] hover:text-red-600"
-                                          aria-label="Elimina compenso"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
+                                      {confirmDeleteTxId === tx.id ? (
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-[10px]">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onDeleteAccountingTx?.(tx.id);
+                                              setConfirmDeleteTxId(null);
+                                            }}
+                                            className="px-1.5 py-0.5 rounded bg-red-600 text-white font-semibold"
+                                          >
+                                            Sì
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteTxId(null)}
+                                            className="px-1 py-0.5 rounded bg-white border border-red-200 text-red-800"
+                                          >
+                                            No
+                                          </button>
+                                        </span>
+                                      ) : (
+                                        <>
+                                          {onUpdateAccountingTx && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingTx(tx)}
+                                              className="p-1 text-[#8A8A8A] hover:text-[#111111] rounded hover:bg-[#F2F2F0]"
+                                              aria-label="Modifica compenso"
+                                              title="Modifica compenso"
+                                            >
+                                              <Pencil className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                          {onDeleteAccountingTx && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmDeleteTxId(tx.id)}
+                                              className="p-1 text-[#B0B0B0] hover:text-red-600 rounded hover:bg-red-50"
+                                              aria-label="Elimina compenso"
+                                              title={tx.invoiced ? 'Elimina e aggiorna fattura collegata' : 'Elimina compenso'}
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </>
                                       )}
                                     </div>
                                   </td>
@@ -861,8 +1288,8 @@ export default function ProjectDetailView({
                                   </td>
                                   <td className="px-3 py-3 min-w-[200px]">
                                     <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${TRANSACTION_CATEGORY_BADGES[tx.category]}`}>
-                                        {TRANSACTION_CATEGORY_LABELS[tx.category]}
+                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${getTransactionCategoryBadge(tx.category)}`}>
+                                        {getTransactionCategoryLabel(tx.category)}
                                       </span>
                                       <span className="text-[#111111] font-medium">{tx.description}</span>
                                     </div>
@@ -919,14 +1346,51 @@ export default function ProjectDetailView({
                                       >
                                         {tx.invoiced ? (tx.clientPaid ? 'Incassato' : 'Fatturato') : tx.billable ? 'To Bill' : 'Hold'}
                                       </span>
-                                      {onDeleteAccountingTx && !tx.invoiced && (
-                                        <button
-                                          onClick={() => onDeleteAccountingTx(tx.id)}
-                                          className="p-1 text-[#B0B0B0] hover:text-red-600"
-                                          aria-label="Elimina spesa"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
+                                      {confirmDeleteTxId === tx.id ? (
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-[10px]">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onDeleteAccountingTx?.(tx.id);
+                                              setConfirmDeleteTxId(null);
+                                            }}
+                                            className="px-1.5 py-0.5 rounded bg-red-600 text-white font-semibold"
+                                          >
+                                            Sì
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteTxId(null)}
+                                            className="px-1 py-0.5 rounded bg-white border border-red-200 text-red-800"
+                                          >
+                                            No
+                                          </button>
+                                        </span>
+                                      ) : (
+                                        <>
+                                          {onUpdateAccountingTx && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingTx(tx)}
+                                              className="p-1 text-[#8A8A8A] hover:text-[#111111] rounded hover:bg-[#F2F2F0]"
+                                              aria-label="Modifica spesa"
+                                              title="Modifica spesa"
+                                            >
+                                              <Pencil className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                          {onDeleteAccountingTx && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmDeleteTxId(tx.id)}
+                                              className="p-1 text-[#B0B0B0] hover:text-red-600 rounded hover:bg-red-50"
+                                              aria-label="Elimina spesa"
+                                              title={tx.invoiced ? 'Elimina e aggiorna fattura collegata' : 'Elimina spesa'}
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </>
                                       )}
                                     </div>
                                   </td>
@@ -940,78 +1404,102 @@ export default function ProjectDetailView({
                   </div>
                 )}
 
-                {/* Collapsible Initial Project Estimate & Quick Scratchpad */}
-                <div className="rounded-xl border border-[#E5E5E5] bg-white overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setShowLegacyEstimate((v) => !v)}
-                    className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[#FAFAF9]"
-                  >
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-                        Stima Iniziale Progetto &amp; Appunti Budget
-                      </p>
-                      <p className="text-[11px] text-[#8A8A8A]">
-                        Preventivo interno: {formatMoney(project.estimatedFee)} · Comm. default: {project.commissionPct}% · Spese appunti: {formatMoney(totalExpenses)}
-                      </p>
-                    </div>
-                    <ChevronDown className={`w-4 h-4 text-[#8A8A8A] transition-transform ${showLegacyEstimate ? 'rotate-180' : ''}`} />
-                  </button>
-                  {showLegacyEstimate && (
-                    <div className="border-t border-[#E5E5E5] p-4 space-y-4">
-                      <div className="grid sm:grid-cols-2 gap-4">
-                        <div>
-                          <label className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1.5">
-                            Estimated Fee (€)
-                          </label>
-                          <div className="relative">
-                            <DollarSign className="w-3.5 h-3.5 text-[#8A8A8A] absolute left-3 top-1/2 -translate-y-1/2" />
-                            <input
-                              type="number"
-                              value={project.estimatedFee}
-                              onChange={(e) => onUpdateProject(project.id, { estimatedFee: Math.max(0, Number(e.target.value) || 0) })}
-                              className="w-full pl-8 pr-3 py-2 text-[13px] font-medium bg-[#F8F8F7] rounded-lg border border-transparent outline-none focus:bg-white focus:border-[#E5E5E5]"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <label className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1.5">
-                            Trattenuta Modella Default (%)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={50}
-                            value={project.commissionPct}
-                            onChange={(e) => onUpdateProject(project.id, { commissionPct: Math.min(50, Math.max(0, Number(e.target.value) || 0)) })}
-                            className="w-full px-3 py-2 text-[13px] font-medium bg-[#F8F8F7] rounded-lg border border-transparent outline-none focus:bg-white focus:border-[#E5E5E5]"
-                          />
-                        </div>
+                {/* Legacy expense scratchpad — shown only if pre-existing notes exist */}
+                {project.expenses.length > 0 && (
+                  <div className="rounded-xl border border-[#E5E5E5] bg-white overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setShowLegacyEstimate((v) => !v)}
+                      className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[#FAFAF9]"
+                    >
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+                          Appunti Spese Archiviati ({project.expenses.length})
+                        </p>
+                        <p className="text-[11px] text-[#8A8A8A]">
+                          Totale note: {formatMoney(totalExpenses)} (non conteggiato nei totali reali sopra)
+                        </p>
                       </div>
-                      <p className="text-[11px] text-[#8A8A8A]">
-                        Anteprima stima iniziale: Comm. {formatMoney(commissionAmount)} · Netto talento stimato {formatMoney(netTalent)}.
-                      </p>
-                      <div className="rounded-xl border border-[#E5E5E5] overflow-hidden">
+                      <ChevronDown className={`w-4 h-4 text-[#8A8A8A] transition-transform ${showLegacyEstimate ? 'rotate-180' : ''}`} />
+                    </button>
+                    {showLegacyEstimate && (
+                      <div className="border-t border-[#E5E5E5] p-4 space-y-4">
+                        <div className="rounded-xl border border-[#E5E5E5] overflow-hidden">
                         <div className="divide-y divide-[#E5E5E5]">
                           {project.expenses.length === 0 ? (
                             <p className="px-4 py-4 text-[12px] text-[#8A8A8A] text-center">Nessun appunto spesa.</p>
                           ) : (
-                            project.expenses.map((ex) => (
-                              <div key={ex.id} className="px-4 py-2.5 flex items-center gap-3 text-[12px]">
-                                <span className="px-2 py-0.5 rounded bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-semibold text-[#6B6B6B]">
-                                  {ex.category}
-                                </span>
-                                <span className="flex-1 font-medium text-[#111111]">{ex.label}</span>
-                                <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(ex.amount)}</span>
-                                <button
-                                  onClick={() => removeExpense(ex.id)}
-                                  aria-label={`Elimina ${ex.label}`}
-                                  className="p-1 text-[#B0B0B0] hover:text-red-600"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ))
+                            project.expenses.map((ex) =>
+                              editingLegacyExpId === ex.id ? (
+                                <div key={ex.id} className="px-4 py-2.5 flex flex-wrap items-center gap-2 text-[12px] bg-[#FAFAF9]">
+                                  <select
+                                    value={editLegacyDraft.category}
+                                    onChange={(e) =>
+                                      setEditLegacyDraft((d) => ({
+                                        ...d,
+                                        category: e.target.value as ProjectExpense['category'],
+                                      }))
+                                    }
+                                    className="px-2 py-1 text-[11.5px] bg-white border border-[#E5E5E5] rounded-md outline-none"
+                                  >
+                                    {Array.from(new Set([...dynamicExpenseCategories, editLegacyDraft.category].filter(Boolean))).map((c) => (
+                                      <option key={c} value={c}>{c}</option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    value={editLegacyDraft.label}
+                                    onChange={(e) => setEditLegacyDraft((d) => ({ ...d, label: e.target.value }))}
+                                    className="flex-1 min-w-[140px] px-2.5 py-1 text-[12px] bg-white border border-[#E5E5E5] rounded-md outline-none"
+                                  />
+                                  <input
+                                    type="number"
+                                    value={editLegacyDraft.amount}
+                                    onChange={(e) => setEditLegacyDraft((d) => ({ ...d, amount: e.target.value }))}
+                                    className="w-24 px-2 py-1 text-[12px] bg-white border border-[#E5E5E5] rounded-md outline-none tabular-nums"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={saveEditLegacyExpense}
+                                    className="p-1.5 rounded-md bg-[#111111] text-white hover:bg-[#2A2A2A]"
+                                    aria-label="Salva appunto spesa"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingLegacyExpId(null)}
+                                    className="p-1.5 rounded-md border border-[#E5E5E5] bg-white text-[#6B6B6B] hover:text-[#111111]"
+                                    aria-label="Annulla modifica"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div key={ex.id} className="px-4 py-2.5 flex items-center gap-3 text-[12px]">
+                                  <span className="px-2 py-0.5 rounded bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-semibold text-[#6B6B6B]">
+                                    {ex.category}
+                                  </span>
+                                  <span className="flex-1 font-medium text-[#111111]">{ex.label}</span>
+                                  <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(ex.amount)}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditLegacyExpense(ex)}
+                                    aria-label={`Modifica ${ex.label}`}
+                                    className="p-1 text-[#8A8A8A] hover:text-[#111111]"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeExpense(ex.id)}
+                                    aria-label={`Elimina ${ex.label}`}
+                                    className="p-1 text-[#B0B0B0] hover:text-red-600"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ),
+                            )
                           )}
                         </div>
                         <div className="p-3 border-t border-[#E5E5E5] bg-[#FAFAF9] flex flex-wrap gap-2">
@@ -1020,7 +1508,7 @@ export default function ProjectDetailView({
                             onChange={(e) => setExpCat(e.target.value as ProjectExpense['category'])}
                             className="px-2.5 py-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none"
                           >
-                            {(['Travel', 'Accommodation', 'Styling', 'Catering', 'Other'] as const).map((c) => (
+                            {dynamicExpenseCategories.map((c) => (
                               <option key={c} value={c}>{c}</option>
                             ))}
                           </select>
@@ -1044,25 +1532,160 @@ export default function ProjectDetailView({
                             <Plus className="w-3.5 h-3.5" /> Aggiungi
                           </button>
                         </div>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
       </div>
 
-      {addTxModal && onAddAccountingTx && (
+      {(addTxModal || editingTx) && (onAddAccountingTx || onUpdateAccountingTx) && (
         <AddTransactionModal
           models={models}
           projects={allProjects ?? [project]}
           defaultProjectId={project.id}
-          initialMode={addTxModal.mode}
-          initialKind={addTxModal.kind}
-          onAdd={onAddAccountingTx}
-          onClose={() => setAddTxModal(null)}
+          priorityModelIds={involvedModelIds}
+          initialMode={editingTx ? 'manual' : (addTxModal?.mode ?? 'manual')}
+          initialKind={addTxModal?.kind ?? 'work'}
+          editingTransaction={editingTx ?? undefined}
+          expenseCategories={dynamicExpenseCategories}
+          onAdd={(tx) => onAddAccountingTx?.(tx)}
+          onSaveEdit={(tx) => {
+            onUpdateAccountingTx?.(tx);
+            setEditingTx(null);
+          }}
+          onClose={() => {
+            setAddTxModal(null);
+            setEditingTx(null);
+          }}
+        />
+      )}
+      {pkgBuilderOpen && onCreateCuratedPackage && (
+        <ProjectPackageBuilderModal
+          project={project}
+          projectModels={involvedModels}
+          allModels={models}
+          settings={settings}
+          onSave={(pkg) => {
+            onCreateCuratedPackage(project.id, pkg);
+            setPkgBucket(getPackageBucket(pkg));
+            setPkgBuilderOpen(false);
+          }}
+          onClose={() => setPkgBuilderOpen(false)}
+        />
+      )}
+
+      {activeRecipientsPkg && onUpdateCuratedPackage && (
+        <AddRecipientsDrawer
+          pkg={activeRecipientsPkg}
+          models={models}
+          usageRights={usageRights}
+          onRemoveModel={(modelId) => {
+            onUpdateCuratedPackage(activeRecipientsPkg.id, (p) => ({
+              ...p,
+              items: p.items.filter((i) => i.modelId !== modelId),
+            }));
+          }}
+          onSaveAndSend={(patch) => {
+            onUpdateCuratedPackage(activeRecipientsPkg.id, (p) => ({
+              ...p,
+              recipients: patch.recipients,
+              emailSubject: patch.emailSubject,
+              emailBody: patch.emailBody,
+              status: patch.status,
+            }));
+            if (patch.status === 'sent' || patch.status === 'active') {
+              setPkgBucket('sent');
+            }
+            onToast?.('Destinatari aggiornati e link tracciati pronti');
+          }}
+          onGeneratePitch={() => {
+            if (settings) {
+              const res = generateCoverPitch(activeRecipientsPkg, models, settings);
+              return { emailSubject: res.emailSubject, emailBody: res.emailBody };
+            }
+            return {
+              emailSubject: activeRecipientsPkg.emailSubject,
+              emailBody: activeRecipientsPkg.emailBody,
+            };
+          }}
+          onClose={() => setRecipientsPkgId(null)}
+        />
+      )}
+
+      {addModelsOpen && (
+        <AddModelsToProjectModal
+          project={project}
+          projectEvents={projectEvents}
+          allEvents={allEvents ?? projectEvents}
+          models={models}
+          existingModelIds={involvedModelIds}
+          usageRights={usageRights}
+          onAddModels={(modelIds, options) => {
+            if (onAddModelsToProject) {
+              onAddModelsToProject(project.id, modelIds, options);
+            } else {
+              onUpdateProject(project.id, {
+                modelIds: Array.from(new Set([...involvedModelIds, ...modelIds])),
+              });
+            }
+          }}
+          onClose={() => setAddModelsOpen(false)}
+        />
+      )}
+
+      {modelToRemove && (
+        <RemoveModelFromProjectModal
+          project={project}
+          model={modelToRemove}
+          projectEvents={projectEvents}
+          projectTransactions={projectTxs}
+          onConfirm={(options) => {
+            if (onRemoveModelFromProject) {
+              onRemoveModelFromProject(project.id, modelToRemove.id, options);
+            } else {
+              onUpdateProject(project.id, {
+                modelIds: involvedModelIds.filter((id) => id !== modelToRemove.id),
+              });
+            }
+          }}
+          onClose={() => setModelToRemove(null)}
+        />
+      )}
+      {deleteProjectOpen && onDeleteProject && (
+        <DeleteProjectModal
+          project={project}
+          projectEvents={projectEvents}
+          projectTransactions={projectTxs}
+          linkedInvoices={accountingInvoices.filter(
+            (inv) =>
+              inv.projectIds.includes(project.id) ||
+              inv.transactionIds.some((tid) => projectTxs.some((t) => t.id === tid)),
+          )}
+          linkedRights={usageRights.filter((r) => r.projectId === project.id)}
+          linkedPackages={curatedPackages.filter(
+            (pkg) => pkg.projectId === project.id || (project.packageIds ?? []).includes(pkg.id),
+          )}
+          todosCount={projectTodos.length}
+          onConfirm={(options) => onDeleteProject(project.id, options)}
+          onClose={() => setDeleteProjectOpen(false)}
+        />
+      )}
+      {editProjectOpen && (
+        <EditProjectModal
+          project={project}
+          clients={clients}
+          projectCategories={projectCategories}
+          exclusivitySectors={exclusivitySectors}
+          onSave={(patch) => {
+            onUpdateProject(project.id, patch);
+            onToast?.('Dettagli progetto aggiornati');
+          }}
+          onClose={() => setEditProjectOpen(false)}
         />
       )}
     </div>
