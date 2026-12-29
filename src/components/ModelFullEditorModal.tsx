@@ -22,8 +22,16 @@ import {
   Building2,
   Landmark,
   ExternalLink,
+  Sparkles,
 } from 'lucide-react';
 import SocialLinksBar from './SocialLinksBar';
+import {
+  CLOTHING_EU_OPTIONS,
+  SHOE_EU_OPTIONS,
+  convertClothingSize,
+  formatClothingSizeFull,
+  formatShoeSizeFull,
+} from '../lib/sizeCharts';
 import {
   ALL_TAGS,
   BOARDS,
@@ -31,25 +39,31 @@ import {
   ETHNICITIES,
   EYE_COLORS,
   formatBoardDepartmentBadge,
+  formatModelTaxRegimeLabel,
   HAIR_COLORS,
   HAIRSTYLES,
+  MODEL_TAX_REGIME_META,
   ROSTER_DEPARTMENTS,
   rosterDepartmentNameToId,
   STATUSES,
   STATUS_LABELS,
+  TAX_RESIDENCE_AREA_LABELS,
   type Board,
+  type ForeignWithholdingMode,
   type Hairstyle,
   type Model,
   type ModelDocumentRecord,
   type ModelDocumentStatus,
   type ModelDocumentType,
+  type ModelTaxRegimeCode,
   type RosterDepartment,
   type ModelRepresentation,
   type PreferredCurrency,
   type RepresentationStatus,
   type Status,
+  type TaxResidenceArea,
 } from '../lib/types';
-import type { MotherAgency } from '../lib/contactsTypes';
+import { inferFiscalAreaFromCountry, type MotherAgency } from '../lib/contactsTypes';
 import type { Department } from '../lib/managementTypes';
 import { compressImageFileToDataUrl, slugifyName } from '../lib/imageUtils';
 import { daysUntilDate } from '../lib/managementAi';
@@ -223,6 +237,8 @@ interface Props {
   initialDepartmentId?: string;
   initialDocExpiries?: { contract?: string | null; medical?: string | null };
   initialChecklist?: Record<string, boolean>;
+  initialDraft?: Partial<Model>;
+  onOpenImportFromUrl?: () => void;
   onSave: (payload: {
     model: Model;
     departmentId?: string;
@@ -252,9 +268,11 @@ export function createEmptyModel(): Model {
     statusNote: '',
     city: '',
     address: '',
+    inTownAddress: '',
     motherAgency: '',
     motherAgencyDetails: {
       name: '',
+      fiscalArea: 'IT',
       contactName: '',
       email: '',
       commissionPct: undefined,
@@ -294,6 +312,10 @@ export function createEmptyModel(): Model {
     visaExpiry: null,
     documentsList: [],
     taxBank: {
+      fiscalArea: 'IT',
+      regimeCode: undefined,
+      foreignWithholdingMode: '30%',
+      taxResidencyCertUploaded: false,
       taxId: '',
       vatNumber: '',
       taxRegime: '',
@@ -341,7 +363,7 @@ const DOC_TYPE_META: Record<ModelDocumentType, { label: string; short: string }>
 const DOC_TYPES_ORDER: ModelDocumentType[] = ['passport', 'id_card', 'visa', 'medical', 'contract'];
 const DOC_STATUSES: ModelDocumentStatus[] = ['Valido', 'Scaduto', 'Mancante'];
 const REP_STATUSES: RepresentationStatus[] = ['Placed', 'Presented', 'Pending', 'Exclusive'];
-const CURRENCIES: PreferredCurrency[] = ['EUR', 'USD', 'GBP'];
+const CURRENCIES: PreferredCurrency[] = ['EUR', 'USD', 'GBP', 'CHF'];
 const SKIN_TONES = [
   'Fair / Porcelain',
   'Light / Warm',
@@ -418,13 +440,38 @@ function createDraftFromModel(
   mode: 'edit' | 'create',
   initialDocExpiries?: { contract?: string | null; medical?: string | null },
   initialChecklist?: Record<string, boolean>,
+  initialDraft?: Partial<Model>,
 ): Model {
   if (mode === 'create') {
     const empty = createEmptyModel();
-    return {
+    const merged: Model = {
       ...empty,
+      ...(initialDraft ?? {}),
+      sizes: {
+        ...empty.sizes,
+        ...(initialDraft?.sizes ?? {}),
+      },
+      traits: {
+        ...empty.traits,
+        ...(initialDraft?.traits ?? {}),
+      },
+      taxBank: {
+        ...empty.taxBank,
+        ...(initialDraft?.taxBank ?? {}),
+      },
+      motherAgencyDetails: {
+        ...empty.motherAgencyDetails,
+        ...(initialDraft?.motherAgencyDetails ?? {}),
+      },
+      departments: Array.isArray(initialDraft?.departments) ? [...initialDraft.departments] : empty.departments,
+      photos: Array.isArray(initialDraft?.photos) ? [...initialDraft.photos] : empty.photos,
+      polaroids: Array.isArray(initialDraft?.polaroids) ? [...initialDraft.polaroids] : empty.polaroids,
       documentsList: buildInitialDocuments(empty),
     };
+    if (!merged.cover && (merged.photos[0] || merged.polaroids[0])) {
+      merged.cover = merged.photos[0] || merged.polaroids[0] || '';
+    }
+    return merged;
   }
   const parsed = splitFullName(model.name);
   const videos =
@@ -456,6 +503,7 @@ function createDraftFromModel(
     modelsComUrl: model.modelsComUrl ?? '',
     socialNotes: model.socialNotes ?? '',
     address: model.address ?? '',
+    inTownAddress: model.inTownAddress ?? '',
     city: model.city ?? '',
     notes: model.notes ?? '',
     description: model.description ?? '',
@@ -471,11 +519,15 @@ function createDraftFromModel(
     polaroids: Array.isArray(model.polaroids) ? [...model.polaroids] : [],
     polaroidCategories: model.polaroidCategories ? { ...model.polaroidCategories } : {},
     videos,
-    sizes: {
-      it: model.sizes?.it ?? '40',
-      us: model.sizes?.us ?? '4',
-      uk: model.sizes?.uk ?? '8',
-    },
+    sizes: (() => {
+      const euVal = model.sizes?.it ?? '40';
+      const conv = convertClothingSize(euVal, model.division);
+      return {
+        it: conv?.eu ?? euVal,
+        us: conv?.us ?? model.sizes?.us ?? '',
+        uk: conv?.uk ?? model.sizes?.uk ?? '',
+      };
+    })(),
     traits: {
       tattoos: Boolean(model.traits?.tattoos),
       piercings: Boolean(model.traits?.piercings),
@@ -485,6 +537,10 @@ function createDraftFromModel(
       sport: Boolean(model.traits?.sport),
     },
     taxBank: {
+      fiscalArea: model.taxBank?.fiscalArea ?? 'IT',
+      regimeCode: model.taxBank?.regimeCode,
+      foreignWithholdingMode: model.taxBank?.foreignWithholdingMode ?? '30%',
+      taxResidencyCertUploaded: Boolean(model.taxBank?.taxResidencyCertUploaded),
       taxId: model.taxBank?.taxId ?? '',
       vatNumber: model.taxBank?.vatNumber ?? '',
       taxRegime: model.taxBank?.taxRegime ?? '',
@@ -497,6 +553,7 @@ function createDraftFromModel(
     },
     motherAgencyDetails: {
       name: model.motherAgencyDetails?.name ?? model.motherAgency ?? '',
+      fiscalArea: model.motherAgencyDetails?.fiscalArea,
       contactName: model.motherAgencyDetails?.contactName ?? '',
       email: model.motherAgencyDetails?.email ?? '',
       commissionPct: model.motherAgencyDetails?.commissionPct,
@@ -528,6 +585,8 @@ export function ModelProfileEditor({
   initialDepartmentId,
   initialDocExpiries,
   initialChecklist,
+  initialDraft,
+  onOpenImportFromUrl,
   onSave,
   onClose,
   onToast,
@@ -542,7 +601,7 @@ export function ModelProfileEditor({
 
   const [tab, setTab] = useState<FullEditorTab>(initialTab);
   const [draft, setDraft] = useState<Model>(() =>
-    createDraftFromModel(effectiveModel, isCreate ? 'create' : 'edit', initialDocExpiries, initialChecklist),
+    createDraftFromModel(effectiveModel, isCreate ? 'create' : 'edit', initialDocExpiries, initialChecklist, initialDraft),
   );
   const [commissionPct, setCommissionPct] = useState<number | null>(resolvedInitialComm);
   const [departmentId, setDepartmentId] = useState<string>(resolvedInitialDept);
@@ -551,7 +610,7 @@ export function ModelProfileEditor({
   // Track baseline snapshot so isDirty resets cleanly if saved
   const baselineRef = useRef<string>(
     serializeSnapshot(
-      createDraftFromModel(effectiveModel, isCreate ? 'create' : 'edit', initialDocExpiries, initialChecklist),
+      createDraftFromModel(effectiveModel, isCreate ? 'create' : 'edit', initialDocExpiries, initialChecklist, initialDraft),
       resolvedInitialComm,
       resolvedInitialDept,
     ),
@@ -1209,7 +1268,7 @@ export function ModelProfileEditor({
               )}
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-[16px] sm:text-[18px] font-semibold text-[#111111] tracking-tight truncate">
+                  <h2 className="text-[16px] sm:text-[18px] font-semibold text-[#111111] tracking-tight whitespace-normal break-words leading-snug">
                     {isCreate
                       ? `${`Nuova Modella`}${`${draft.firstName ?? ''} ${draft.lastName ?? ''}`.trim() ? ` — ${`${draft.firstName ?? ''} ${draft.lastName ?? ''}`.trim()}` : ''}`
                       : `Edit Full Profile — ${`${draft.firstName ?? ''} ${draft.lastName ?? ''}`.trim() || draft.name}`}
@@ -1220,7 +1279,7 @@ export function ModelProfileEditor({
                     </span>
                   )}
                 </div>
-                <p className="text-[11.5px] text-[#8A8A8A] truncate">
+                <p className="text-[11.5px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
                   {formatBoardDepartmentBadge(draft)}
                   {' · '}
                   {draft.city || 'Città non indicata'}
@@ -1230,6 +1289,17 @@ export function ModelProfileEditor({
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {isCreate && onOpenImportFromUrl && (
+                <button
+                  type="button"
+                  onClick={onOpenImportFromUrl}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#111111] text-[12px] font-semibold hover:border-[#111111] hover:bg-[#F8F8F7] transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Importa da URL Sito</span>
+                  <span className="sm:hidden">URL</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSave}
@@ -1317,31 +1387,50 @@ export function ModelProfileEditor({
             {tab === 'anagrafica' && (
               <>
                 <section className="rounded-xl border border-[#E5E5E5] bg-white p-4 sm:p-5 space-y-4">
-                  <div className="flex items-center justify-between gap-2 border-b border-[#F0F0EF] pb-2.5">
-                    <h3 className="text-[12.5px] font-semibold uppercase tracking-wider text-[#111111] flex items-center gap-1.5">
-                      <User className="w-3.5 h-3.5" /> Anagrafica & Identità
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F0F0EF] pb-3">
+                    <h3 className="text-[12.5px] font-semibold uppercase tracking-wider text-[#111111] flex items-center gap-1.5 shrink-0">
+                      <User className="w-3.5 h-3.5" /> Anagrafica &amp; Identità
                     </h3>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        patchDraft({
-                          status: draft.status === 'in-town' ? 'available' : 'in-town',
-                        })
-                      }
-                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11.5px] font-semibold border transition-colors ${
-                        draft.status === 'in-town'
-                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                          : 'bg-[#F8F8F7] border-[#E5E5E5] text-[#6B6B6B]'
-                      }`}
-                    >
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          draft.status === 'in-town' ? 'bg-emerald-500' : 'bg-[#B0B0B0]'
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 sm:justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDraft({
+                            status: draft.status === 'in-town' ? 'available' : 'in-town',
+                          })
+                        }
+                        className={`inline-flex items-center justify-center gap-2 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border transition-colors shrink-0 ${
+                          draft.status === 'in-town'
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                            : 'bg-[#F8F8F7] border-[#E5E5E5] text-[#6B6B6B]'
                         }`}
-                      />
-                      In Town: {draft.status === 'in-town' ? 'ON' : 'OFF'}
-                    </button>
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            draft.status === 'in-town' ? 'bg-emerald-500' : 'bg-[#B0B0B0]'
+                          }`}
+                        />
+                        In Town: {draft.status === 'in-town' ? 'ON' : 'OFF'}
+                      </button>
+                      <div className="flex-1 min-w-[210px] max-w-md">
+                        <label className="sr-only">Indirizzo Alloggio in In Town</label>
+                        <input
+                          value={draft.inTownAddress ?? ''}
+                          onChange={(e) => patchDraft({ inTownAddress: e.target.value })}
+                          placeholder="Indirizzo Alloggio In Town (es. Via Tortona 31, Milano - Int. 4)"
+                          title="Usato esclusivamente per ritiri/driver e Call Sheet nei giorni In Town"
+                          className={`w-full px-3 py-1.5 text-[12px] rounded-lg border outline-none transition-colors placeholder:text-[#A3A3A3] ${
+                            draft.status === 'in-town'
+                              ? 'bg-emerald-50/40 border-emerald-200 focus:bg-white focus:border-emerald-500 text-[#111111]'
+                              : 'bg-[#F8F8F7] border-[#E5E5E5] focus:bg-white focus:border-[#111111] text-[#111111]'
+                          }`}
+                        />
+                      </div>
+                    </div>
                   </div>
+                  <p className="text-[11px] text-[#8A8A8A] -mt-2">
+                    <strong className="text-[#525252]">Indirizzo Alloggio in In Town:</strong> appartamento o hotel temporaneo usato per driver e Call Sheet durante i giorni in città.
+                  </p>
 
                   {nameError && (
                     <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-medium text-red-700 flex items-center gap-2">
@@ -1424,7 +1513,17 @@ export function ModelProfileEditor({
                               <button
                                 key={b}
                                 type="button"
-                                onClick={() => patchDraft({ division: b })}
+                                onClick={() => {
+                                  const conv = convertClothingSize(draft.sizes.it, b);
+                                  patchDraft({
+                                    division: b,
+                                    sizes: {
+                                      it: draft.sizes.it,
+                                      us: conv?.us ?? '',
+                                      uk: conv?.uk ?? '',
+                                    },
+                                  });
+                                }}
                                 className={`px-3 py-2 rounded-lg text-[12.5px] font-semibold border transition-colors ${
                                   active
                                     ? 'bg-[#111111] text-white border-[#111111]'
@@ -1587,22 +1686,28 @@ export function ModelProfileEditor({
                   </div>
                   <div className="grid sm:grid-cols-2 gap-3">
                     <div>
-                      <label className={labelCls}>Città Attuale</label>
+                      <label className={labelCls}>Città / Paese di Residenza (Base City)</label>
                       <input
                         value={draft.city ?? ''}
                         onChange={(e) => patchDraft({ city: e.target.value })}
-                        placeholder="Es. Milano"
+                        placeholder="Es. Varsavia, Polonia / Roma, Italia"
                         className={inputCls}
                       />
+                      <p className="text-[10.5px] text-[#8A8A8A] mt-1">
+                        Dove vive abitualmente (utile per valutare voli, treni o trasferte).
+                      </p>
                     </div>
                     <div>
-                      <label className={labelCls}>Indirizzo di Residenza Completo</label>
+                      <label className={labelCls}>Indirizzo di Residenza Completo (opzionale)</label>
                       <input
                         value={draft.address ?? ''}
                         onChange={(e) => patchDraft({ address: e.target.value })}
                         placeholder="Via ..., CAP, Città, Paese"
                         className={inputCls}
                       />
+                      <p className="text-[10.5px] text-[#8A8A8A] mt-1">
+                        Indirizzo anagrafico/contrattuale permanente, distinto dall&apos;alloggio In Town.
+                      </p>
                     </div>
                   </div>
                   <div>
@@ -1708,9 +1813,155 @@ export function ModelProfileEditor({
                 </section>
 
                 <section className="rounded-xl border border-[#E5E5E5] bg-white p-4 sm:p-5 space-y-4">
-                  <h3 className="text-[12.5px] font-semibold uppercase tracking-wider text-[#111111] flex items-center gap-1.5 border-b border-[#F0F0EF] pb-2.5">
-                    <Landmark className="w-3.5 h-3.5" /> Dati Fiscali & Pagamenti (Accounting)
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F0F0EF] pb-2.5">
+                    <h3 className="text-[12.5px] font-semibold uppercase tracking-wider text-[#111111] flex items-center gap-1.5">
+                      <Landmark className="w-3.5 h-3.5" /> Dati Fiscali, Residenza & Pagamenti (Accounting)
+                    </h3>
+                    {draft.taxBank?.fiscalArea && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          draft.taxBank.fiscalArea === 'IT'
+                            ? 'bg-slate-50 text-slate-800 border-slate-200'
+                            : draft.taxBank.fiscalArea === 'EU'
+                              ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                              : 'bg-teal-50 text-teal-800 border-teal-200'
+                        }`}
+                      >
+                        Residenza Fiscale: {TAX_RESIDENCE_AREA_LABELS[draft.taxBank.fiscalArea]}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Residenza Fiscale & Regime Previdenziale */}
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div>
+                      <label className={labelCls}>Residenza Fiscale</label>
+                      <select
+                        value={draft.taxBank?.fiscalArea ?? 'IT'}
+                        onChange={(e) => {
+                          const nextArea = e.target.value as TaxResidenceArea;
+                          const prevRegime = draft.taxBank?.regimeCode;
+                          if (nextArea !== 'IT' && (!prevRegime || prevRegime === 'OCC_20')) {
+                            const nextMode: ForeignWithholdingMode = draft.taxBank?.foreignWithholdingMode ?? '30%';
+                            const nextWithholding = nextMode === '0%_TREATY' ? 0 : 30;
+                            patchTaxBank({
+                              fiscalArea: nextArea,
+                              regimeCode: 'FOREIGN_NON_RES',
+                              foreignWithholdingMode: nextMode,
+                              withholdingPct: nextWithholding,
+                              taxRegime: formatModelTaxRegimeLabel({
+                                ...draft.taxBank,
+                                fiscalArea: nextArea,
+                                regimeCode: 'FOREIGN_NON_RES',
+                                foreignWithholdingMode: nextMode,
+                              }),
+                            });
+                          } else {
+                            patchTaxBank({ fiscalArea: nextArea });
+                          }
+                        }}
+                        className={inputCls}
+                      >
+                        <option value="IT">{TAX_RESIDENCE_AREA_LABELS.IT}</option>
+                        <option value="EU">{TAX_RESIDENCE_AREA_LABELS.EU}</option>
+                        <option value="EXTRA_EU">{TAX_RESIDENCE_AREA_LABELS.EXTRA_EU}</option>
+                      </select>
+                    </div>
+                    <div className="lg:col-span-2">
+                      <label className={labelCls}>Regime Fiscale & Previdenziale</label>
+                      <select
+                        value={draft.taxBank?.regimeCode ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value as ModelTaxRegimeCode | '';
+                          if (!val) {
+                            patchTaxBank({ regimeCode: undefined });
+                            return;
+                          }
+                          if (val === 'FOREIGN_NON_RES') {
+                            const nextMode: ForeignWithholdingMode = draft.taxBank?.foreignWithholdingMode ?? '30%';
+                            const nextW = nextMode === '0%_TREATY' ? 0 : 30;
+                            patchTaxBank({
+                              regimeCode: 'FOREIGN_NON_RES',
+                              foreignWithholdingMode: nextMode,
+                              withholdingPct: nextW,
+                              taxRegime: formatModelTaxRegimeLabel({
+                                ...draft.taxBank,
+                                regimeCode: 'FOREIGN_NON_RES',
+                                foreignWithholdingMode: nextMode,
+                              }),
+                            });
+                          } else {
+                            const meta = MODEL_TAX_REGIME_META[val];
+                            patchTaxBank({
+                              regimeCode: val,
+                              withholdingPct: meta.defaultWithholdingPct,
+                              taxRegime: meta.label,
+                            });
+                          }
+                        }}
+                        className={inputCls}
+                      >
+                        <option value="">Seleziona regime fiscale…</option>
+                        <option value="PIVA_ORD">Partita IVA Ordinaria (IVA 22%, ritenuta 0%)</option>
+                        <option value="PIVA_FORF">Partita IVA Regime Forfettario (IVA 0%, bollo €2 &gt; €77,47)</option>
+                        <option value="OCC_20">Prestazione Occasionale / Ritenuta d’Acconto 20%</option>
+                        <option value="FOREIGN_NON_RES">Talento Estero Non Residente (Ritenuta 30% / Convenzione 0%)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {draft.taxBank?.regimeCode === 'PIVA_FORF' && (
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+                      <strong>Regime Forfettario:</strong> IVA 0%, ritenuta d’acconto 0%. Applicare <strong>marca da bollo €2</strong> per importi superiori a €77,47.
+                    </div>
+                  )}
+
+                  {draft.taxBank?.regimeCode === 'FOREIGN_NON_RES' && (
+                    <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-3.5 space-y-2.5">
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className={labelCls}>Trattamento Ritenuta Estero</label>
+                          <select
+                            value={draft.taxBank?.foreignWithholdingMode ?? '30%'}
+                            onChange={(e) => {
+                              const mode = e.target.value as ForeignWithholdingMode;
+                              const nextW = mode === '0%_TREATY' ? 0 : 30;
+                              patchTaxBank({
+                                foreignWithholdingMode: mode,
+                                withholdingPct: nextW,
+                                taxRegime: formatModelTaxRegimeLabel({
+                                  ...draft.taxBank,
+                                  regimeCode: 'FOREIGN_NON_RES',
+                                  foreignWithholdingMode: mode,
+                                }),
+                              });
+                            }}
+                            className={inputCls}
+                          >
+                            <option value="30%">Ritenuta Estero 30% (standard non residenti)</option>
+                            <option value="0%_TREATY">Esenzione Convenzione Doppie Imposizioni — 0%</option>
+                          </select>
+                        </div>
+                        <div className="flex items-end pb-1.5">
+                          <label className="flex items-center gap-2 cursor-pointer text-[12px] text-[#111111] font-medium select-none">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(draft.taxBank?.taxResidencyCertUploaded)}
+                              onChange={(e) => patchTaxBank({ taxResidencyCertUploaded: e.target.checked })}
+                              className="w-4 h-4 rounded accent-[#111111]"
+                            />
+                            Certificato residenza fiscale estera caricato nei documenti
+                          </label>
+                        </div>
+                      </div>
+                      {draft.taxBank?.foreignWithholdingMode === '0%_TREATY' && !draft.taxBank?.taxResidencyCertUploaded && (
+                        <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                          Nota: per applicare l’esenzione 0% ai sensi della Convenzione contro le doppie imposizioni, carica il certificato di residenza fiscale estera nella scheda Documenti.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label className={labelCls}>Codice Fiscale / Tax ID</label>
@@ -1722,7 +1973,7 @@ export function ModelProfileEditor({
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Partita IVA (se presente)</label>
+                      <label className={labelCls}>Partita IVA / VAT (se presente)</label>
                       <input
                         value={draft.taxBank?.vatNumber ?? ''}
                         onChange={(e) => patchTaxBank({ vatNumber: e.target.value })}
@@ -1731,11 +1982,11 @@ export function ModelProfileEditor({
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Regime Fiscale</label>
+                      <label className={labelCls}>Note / Descrizione Regime</label>
                       <input
                         value={draft.taxBank?.taxRegime ?? ''}
                         onChange={(e) => patchTaxBank({ taxRegime: e.target.value })}
-                        placeholder="Es. Forfettario / Ritenuta / Estero"
+                        placeholder="Es. Forfettario / Convenzione UK-IT"
                         className={inputCls}
                       />
                     </div>
@@ -1861,31 +2112,68 @@ export function ModelProfileEditor({
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Taglia EU / IT</label>
-                      <input
+                      <label className={labelCls}>Taglia Abbigliamento (EU)</label>
+                      <select
                         value={draft.sizes.it}
-                        onChange={(e) => patchDraft({ sizes: { ...draft.sizes, it: e.target.value } })}
-                        placeholder="Es. 40"
+                        onChange={(e) => {
+                          const nextEu = e.target.value;
+                          const conv = convertClothingSize(nextEu, draft.division);
+                          patchDraft({
+                            sizes: {
+                              it: nextEu,
+                              us: conv?.us ?? '',
+                              uk: conv?.uk ?? '',
+                            },
+                          });
+                        }}
                         className={inputCls}
-                      />
+                      >
+                        <option value="">Non specificata</option>
+                        {Array.from(
+                          new Set([
+                            ...CLOTHING_EU_OPTIONS,
+                            ...(draft.sizes.it ? [draft.sizes.it] : []),
+                          ]),
+                        )
+                          .sort((a, b) => Number(a) - Number(b))
+                          .map((sz) => (
+                            <option key={sz} value={sz}>
+                              EU {sz}
+                            </option>
+                          ))}
+                      </select>
+                      {draft.sizes.it && (
+                        <p className="mt-1 text-[10.5px] font-medium text-[#6B6B6B]">
+                          Auto: {formatClothingSizeFull(draft.sizes.it, draft.division)}
+                        </p>
+                      )}
                     </div>
                     <div>
-                      <label className={labelCls}>Taglia US</label>
-                      <input
-                        value={draft.sizes.us}
-                        onChange={(e) => patchDraft({ sizes: { ...draft.sizes, us: e.target.value } })}
-                        placeholder="Es. 4"
+                      <label className={labelCls}>Scarpe (EU)</label>
+                      <select
+                        value={draft.shoe}
+                        onChange={(e) => patchDraft({ shoe: e.target.value })}
                         className={inputCls}
-                      />
-                    </div>
-                    <div>
-                      <label className={labelCls}>Taglia UK</label>
-                      <input
-                        value={draft.sizes.uk}
-                        onChange={(e) => patchDraft({ sizes: { ...draft.sizes, uk: e.target.value } })}
-                        placeholder="Es. 8"
-                        className={inputCls}
-                      />
+                      >
+                        <option value="">Non specificate</option>
+                        {Array.from(
+                          new Set([
+                            ...SHOE_EU_OPTIONS,
+                            ...(draft.shoe ? [draft.shoe] : []),
+                          ]),
+                        )
+                          .sort((a, b) => Number(a) - Number(b))
+                          .map((sz) => (
+                            <option key={sz} value={sz}>
+                              EU {sz}
+                            </option>
+                          ))}
+                      </select>
+                      {draft.shoe && (
+                        <p className="mt-1 text-[10.5px] font-medium text-[#6B6B6B]">
+                          Auto: {formatShoeSizeFull(draft.shoe)}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className={labelCls}>Coppa</label>
@@ -1899,15 +2187,6 @@ export function ModelProfileEditor({
                           <option key={c} value={c}>{c}</option>
                         ))}
                       </select>
-                    </div>
-                    <div>
-                      <label className={labelCls}>Scarpe (EU)</label>
-                      <input
-                        value={draft.shoe}
-                        onChange={(e) => patchDraft({ shoe: e.target.value })}
-                        placeholder="Es. 39"
-                        className={inputCls}
-                      />
                     </div>
                     <div>
                       <label className={labelCls}>Peso (kg)</label>
@@ -2297,7 +2576,7 @@ export function ModelProfileEditor({
                           className="flex items-center gap-2 px-3 py-2 rounded-lg border border-[#E5E5E5] bg-[#FAFAF9]"
                         >
                           <Video className="w-4 h-4 text-[#6B6B6B] shrink-0" />
-                          <span className="text-[12px] text-[#111111] truncate flex-1">{vUrl}</span>
+                          <span className="text-[12px] text-[#111111] break-all flex-1">{vUrl}</span>
                           {idx === 0 && (
                             <span className="px-2 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold">
                               Principale
@@ -2348,6 +2627,7 @@ export function ModelProfileEditor({
                           if (found) {
                             patchMotherAgency({
                               name: found.name,
+                              fiscalArea: inferFiscalAreaFromCountry(found.country) ?? 'EU',
                               contactName: found.contactName,
                               email: found.email,
                               commissionPct: found.defaultSplitPct,
@@ -2365,7 +2645,7 @@ export function ModelProfileEditor({
                       </select>
                     )}
                   </div>
-                  <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
                     <div>
                       <label className={labelCls}>Nome Agenzia</label>
                       <input
@@ -2374,6 +2654,23 @@ export function ModelProfileEditor({
                         placeholder="Es. Stockholm Elite Mgmt"
                         className={inputCls}
                       />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Area Territoriale MA</label>
+                      <select
+                        value={draft.motherAgencyDetails?.fiscalArea ?? ''}
+                        onChange={(e) =>
+                          patchMotherAgency({
+                            fiscalArea: e.target.value ? (e.target.value as TaxResidenceArea) : undefined,
+                          })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="">Seleziona area…</option>
+                        <option value="IT">{TAX_RESIDENCE_AREA_LABELS.IT}</option>
+                        <option value="EU">{TAX_RESIDENCE_AREA_LABELS.EU}</option>
+                        <option value="EXTRA_EU">{TAX_RESIDENCE_AREA_LABELS.EXTRA_EU}</option>
+                      </select>
                     </div>
                     <div>
                       <label className={labelCls}>Referente</label>
@@ -2395,7 +2692,7 @@ export function ModelProfileEditor({
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>% Commissione MA</label>
+                      <label className={labelCls}>% Split Commissione MA</label>
                       <input
                         type="number"
                         min={0}

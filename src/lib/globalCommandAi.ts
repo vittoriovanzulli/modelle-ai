@@ -702,6 +702,7 @@ export function interpretCommandLocally(
 
   // 7. TRAIT + AVAILABILITY MODEL QUERY ("Chi ha i capelli biondi ed è libera questa settimana?")
   const eyesRules: Array<[string[], string]> = [
+    [['blu/verdi', 'blu-verdi', 'verdi/blu', 'verdi-blu', 'blue/green', 'blue-green', 'green/blue'], 'Blu/Verdi'],
     [['occhi verdi', 'verde', 'verdi', 'green'], 'Verdi'],
     [['occhi azzurri', 'azzurr', 'blu', 'blue'], 'Azzurri'],
     [['occhi marroni', 'marron', 'scuri', 'brown'], 'Marroni'],
@@ -934,6 +935,7 @@ export async function runGlobalCommandAi(
   query: string,
   summary: CommandDatabaseSummary,
   today: string,
+  lang: 'it' | 'en' = 'it',
 ): Promise<GlobalCommandAiResponse> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 18000);
@@ -942,7 +944,7 @@ export async function runGlobalCommandAi(
     const res = await fetch('/api/gemini/command', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, context: summary, today }),
+      body: JSON.stringify({ query, context: summary, today, lang }),
       signal: controller.signal,
     });
 
@@ -954,12 +956,27 @@ export async function runGlobalCommandAi(
       } catch {
         errMsg = '';
       }
-      return interpretCommandLocally(
+      const fallbackResult = interpretCommandLocally(
         query,
         summary,
         today,
-        errMsg || 'Servizio Gemini momentaneamente non disponibile — usato interprete locale.',
+        errMsg ||
+          (lang === 'en'
+            ? 'Gemini service temporarily unavailable — using local engine.'
+            : 'Servizio Gemini momentaneamente non disponibile — usato interprete locale.'),
       );
+      if (lang === 'en') {
+        const enParts: string[] = [];
+        if (fallbackResult.matchedModelIds.length) enParts.push(`${fallbackResult.matchedModelIds.length} model(s)`);
+        if (fallbackResult.matchedClientIds.length) enParts.push(`${fallbackResult.matchedClientIds.length} client(s)`);
+        if (fallbackResult.matchedProjectIds.length) enParts.push(`${fallbackResult.matchedProjectIds.length} project(s)`);
+        if (fallbackResult.matchedInvoiceIds.length) enParts.push(`${fallbackResult.matchedInvoiceIds.length} invoice(s)`);
+        if (fallbackResult.matchedPackageIds.length) enParts.push(`${fallbackResult.matchedPackageIds.length} package(s)`);
+        fallbackResult.answer = enParts.length
+          ? `Found for "${query}": ${enParts.join(', ')}. Choose an action below to open immediately.`
+          : `No direct match for "${query}". Try asking about eye/hair color, availability, client name, revenue, or expiring documents.`;
+      }
+      return fallbackResult;
     }
 
     const data = (await res.json()) as {
@@ -983,12 +1000,26 @@ export async function runGlobalCommandAi(
       modelUsed: data.modelUsed,
     };
   } catch {
-    return interpretCommandLocally(
+    const fallbackResult = interpretCommandLocally(
       query,
       summary,
       today,
-      'Connessione Gemini non raggiungibile — usato interprete locale.',
+      lang === 'en'
+        ? 'Gemini connection unreachable — using local engine.'
+        : 'Connessione Gemini non raggiungibile — usato interprete locale.',
     );
+    if (lang === 'en') {
+      const enParts: string[] = [];
+      if (fallbackResult.matchedModelIds.length) enParts.push(`${fallbackResult.matchedModelIds.length} model(s)`);
+      if (fallbackResult.matchedClientIds.length) enParts.push(`${fallbackResult.matchedClientIds.length} client(s)`);
+      if (fallbackResult.matchedProjectIds.length) enParts.push(`${fallbackResult.matchedProjectIds.length} project(s)`);
+      if (fallbackResult.matchedInvoiceIds.length) enParts.push(`${fallbackResult.matchedInvoiceIds.length} invoice(s)`);
+      if (fallbackResult.matchedPackageIds.length) enParts.push(`${fallbackResult.matchedPackageIds.length} package(s)`);
+      fallbackResult.answer = enParts.length
+        ? `Found for "${query}": ${enParts.join(', ')}. Choose an action below to open immediately.`
+        : `No direct match for "${query}". Try asking about eye/hair color, availability, client name, revenue, or expiring documents.`;
+    }
+    return fallbackResult;
   } finally {
     clearTimeout(timeout);
   }

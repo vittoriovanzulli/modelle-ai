@@ -1,30 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, Calendar, Check, CheckCircle2, ChevronDown, Download, EyeOff, FileText, Pencil, Plus, Search, Sparkles, Trash2, TrendingUp, Users, X,
+  AlertTriangle, Calendar, Check, CheckCircle2, ChevronDown, Download, EyeOff, FileText, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, TrendingUp, Users, X,
 } from 'lucide-react';
 import { DIVISIONS, formatBoardDepartmentBadge, type AgencySettings, type Model } from '../../lib/types';
-import { getProjectBillingClient, type BookingState } from '../../lib/bookingTypes';
-import type { ClientBrand } from '../../lib/contactsTypes';
+import { getEffectiveProjectStatus, getProjectBillingClient, type BookingProject, type BookingState } from '../../lib/bookingTypes';
+import {
+  CLIENT_VAT_REGIME_SHORT_LABELS,
+  FISCAL_AREA_SHORT_LABELS,
+  type ClientBrand,
+} from '../../lib/contactsTypes';
 import {
   computeFourPillarsSummary,
+  computeModelFiscalSettlement,
   EXPENSE_PAID_BY_BADGES,
   EXPENSE_PAID_BY_LABELS,
   formatMoney,
   formatMoneyShort,
+  getInvoiceBucket,
   getInvoiceDaysOverdue,
   getInvoiceSectionTotals,
+  getInvoiceTotalEur,
+  getTodayRealInvoiceIso,
   getTransactionAgencyProfit,
   getTransactionCategoryBadge,
   getTransactionCategoryLabel,
   getTransactionClientAgencyFee,
   getTransactionClientBilled,
   getTransactionModelNet,
+  getExpenseAllocation,
   isExpenseCategory,
+  isExpenseClientBillable,
   isInvoiceOverdue,
+  round2,
   type AccountingState,
   type AccountingTab,
   type AccountingTransaction,
   type Invoice,
+  type InvoiceBucket,
   type ModelPayment,
 } from '../../lib/accountingTypes';
 import { computeCashflowForecast } from '../../lib/accountingAi';
@@ -34,6 +46,7 @@ import AddTransactionModal from './AddTransactionModal';
 import CreateInvoiceModal from './CreateInvoiceModal';
 import InvoicePreviewModal from './InvoicePreviewModal';
 import ModelStatementView from './ModelStatementView';
+import { useI18n } from '../../lib/i18n';
 
 interface ExpiringRightsAlertItem {
   contract: UsageRightsContract;
@@ -70,6 +83,10 @@ interface Props {
   onDeleteModelPayment?: (paymentId: string) => void;
   expenseCategories?: string[];
   paymentTermsOptions?: string[];
+  clientTypes?: string[];
+  modelCommissionsById?: Record<string, number>;
+  onSaveClient?: (client: ClientBrand) => void;
+  onUpdateProject?: (projectId: string, patch: Partial<BookingProject>) => void;
   onToast: (msg: string) => void;
 }
 
@@ -104,39 +121,40 @@ function formatIsoToIt(iso: string): string {
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
 
-function getReportDatePresets(refIso: string): { id: string; label: string; from: string; to: string }[] {
+function getReportDatePresets(refIso: string, lang: 'it' | 'en'): { id: string; label: string; from: string; to: string }[] {
   const [yStr, mStr] = refIso.split('-');
   const year = Number(yStr) || 2026;
   const monthIdx = (Number(mStr) || 1) - 1;
   const qStartMonth = Math.floor(monthIdx / 3) * 3;
+  const en = lang === 'en';
   return [
     {
       id: 'this_month',
-      label: 'Questo Mese',
+      label: en ? 'This Month' : 'Questo Mese',
       from: toIsoDate(year, monthIdx, 1),
       to: toIsoDate(year, monthIdx + 1, 0),
     },
     {
       id: 'last_month',
-      label: 'Mese Scorso',
+      label: en ? 'Last Month' : 'Mese Scorso',
       from: toIsoDate(year, monthIdx - 1, 1),
       to: toIsoDate(year, monthIdx, 0),
     },
     {
       id: 'last_quarter',
-      label: 'Ultimo Trimestre',
+      label: en ? 'This Quarter' : 'Ultimo Trimestre',
       from: toIsoDate(year, qStartMonth, 1),
       to: toIsoDate(year, qStartMonth + 3, 0),
     },
     {
       id: 'ytd',
-      label: 'Anno Corrente (YTD)',
+      label: en ? 'Year to Date (YTD)' : 'Anno Corrente (YTD)',
       from: toIsoDate(year, 0, 1),
       to: refIso,
     },
     {
       id: 'all',
-      label: 'Tutto lo Storico',
+      label: en ? 'All History' : 'Tutto lo Storico',
       from: '',
       to: '',
     },
@@ -172,8 +190,13 @@ export default function AccountingModule({
   onDeleteModelPayment,
   expenseCategories = [],
   paymentTermsOptions = [],
+  clientTypes = [],
+  modelCommissionsById = {},
+  onSaveClient,
+  onUpdateProject,
   onToast,
 }: Props) {
+  const { lang, locale, tr } = useI18n();
   const [addTxOpen, setAddTxOpen] = useState<{ mode: 'manual' | 'ai'; modelId?: string } | null>(null);
   const [editingTx, setEditingTx] = useState<AccountingTransaction | null>(null);
   const [confirmDeleteTxId, setConfirmDeleteTxId] = useState<string | null>(null);
@@ -196,6 +219,39 @@ export default function AccountingModule({
   const [billStatus, setBillStatus] = useState<'to_bill' | 'non_billable' | 'invoiced' | 'all'>('to_bill');
   const [billKind, setBillKind] = useState<'all' | 'jobs' | 'expenses'>('all');
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
+  const [invoiceBucket, setInvoiceBucket] = useState<InvoiceBucket>('draft');
+  const [todayIso, setTodayIso] = useState<string>(() => getTodayRealInvoiceIso());
+
+  useEffect(() => {
+    const syncToday = () => setTodayIso(getTodayRealInvoiceIso());
+    syncToday();
+    const timer = window.setInterval(syncToday, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const invoiceCounts = useMemo<Record<InvoiceBucket, number>>(() => {
+    const c: Record<InvoiceBucket, number> = {
+      draft: 0,
+      issued: 0,
+      overdue: 0,
+      paid: 0,
+    };
+    for (const inv of accounting.invoices) {
+      c[getInvoiceBucket(inv, todayIso)] += 1;
+    }
+    return c;
+  }, [accounting.invoices, todayIso]);
+
+  const filteredInvoices = useMemo(() => {
+    return accounting.invoices
+      .filter((inv) => getInvoiceBucket(inv, todayIso) === invoiceBucket)
+      .slice()
+      .sort((a, b) =>
+        invoiceBucket === 'overdue'
+          ? a.dueDate.localeCompare(b.dueDate)
+          : b.issueDate.localeCompare(a.issueDate),
+      );
+  }, [accounting.invoices, invoiceBucket, todayIso]);
 
   // Model statements selection
   const [selectedModelId, setSelectedModelId] = useState<string>(
@@ -210,7 +266,7 @@ export default function AccountingModule({
   const [repBooker, setRepBooker] = useState<string>('ALL');
   const [repStatus, setRepStatus] = useState<'all' | 'paid' | 'unpaid'>('all');
 
-  const reportDatePresets = useMemo(() => getReportDatePresets(ACCOUNTING_TODAY), []);
+  const reportDatePresets = useMemo(() => getReportDatePresets(ACCOUNTING_TODAY, lang), [lang]);
 
   const modelMap = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
   const projectMap = useMemo(
@@ -218,8 +274,8 @@ export default function AccountingModule({
     [booking.projects],
   );
   const forecast = useMemo(
-    () => computeCashflowForecast(accounting, booking, ACCOUNTING_TODAY),
-    [accounting, booking],
+    () => computeCashflowForecast(accounting, booking, todayIso),
+    [accounting, booking, todayIso],
   );
 
   useEffect(() => {
@@ -311,15 +367,39 @@ export default function AccountingModule({
     [accounting.transactions],
   );
 
+  const canceledProjectIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of booking.projects) {
+      if (getEffectiveProjectStatus(p, booking.events) === 'canceled') s.add(p.id);
+    }
+    return s;
+  }, [booking.projects, booking.events]);
+
+  const unconfirmedProjectIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of booking.projects) {
+      const st = getEffectiveProjectStatus(p, booking.events);
+      if (st === 'request' || st === 'option') s.add(p.id);
+    }
+    return s;
+  }, [booking.projects, booking.events]);
+
+  const excludedFromToBillProjectIds = useMemo(() => {
+    const s = new Set<string>(canceledProjectIds);
+    for (const id of unconfirmedProjectIds) s.add(id);
+    return s;
+  }, [canceledProjectIds, unconfirmedProjectIds]);
+
   // Billing filtered list
   const billingList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return accounting.transactions
       .filter((t) => {
+        const isExcludedFromToBill = Boolean(t.projectId && excludedFromToBillProjectIds.has(t.projectId));
         if (billClient !== 'ALL' && t.client !== billClient) return false;
         if (billProject !== 'ALL' && t.projectId !== billProject) return false;
         if (billPeriod !== 'ALL' && !t.date.startsWith(billPeriod)) return false;
-        if (billStatus === 'to_bill' && !(t.billable && !t.invoiced)) return false;
+        if (billStatus === 'to_bill' && (!(t.billable && !t.invoiced) || isExcludedFromToBill)) return false;
         if (billStatus === 'non_billable' && (t.billable || t.invoiced)) return false;
         if (billStatus === 'invoiced' && !t.invoiced) return false;
         if (billKind === 'jobs' && isExpenseCategory(t.category)) return false;
@@ -339,18 +419,27 @@ export default function AccountingModule({
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [accounting.transactions, billClient, billProject, billPeriod, billStatus, billKind, searchQuery, modelMap, projectMap]);
+  }, [accounting.transactions, billClient, billProject, billPeriod, billStatus, billKind, searchQuery, modelMap, projectMap, excludedFromToBillProjectIds]);
 
   const billingProjectBillable = useMemo(
     () =>
-      billProject === 'ALL'
+      billProject === 'ALL' || excludedFromToBillProjectIds.has(billProject)
         ? []
-        : billingList.filter((t) => t.billable && !t.invoiced),
-    [billProject, billingList],
+        : billingList.filter(
+            (t) => t.billable && !t.invoiced && isExpenseClientBillable(t),
+          ),
+    [billProject, billingList, excludedFromToBillProjectIds],
   );
 
   const selectedValidBillCount = useMemo(
-    () => billingList.filter((t) => selectedBillIds.includes(t.id) && t.billable && !t.invoiced).length,
+    () =>
+      billingList.filter(
+        (t) =>
+          selectedBillIds.includes(t.id) &&
+          t.billable &&
+          !t.invoiced &&
+          isExpenseClientBillable(t),
+      ).length,
     [billingList, selectedBillIds],
   );
 
@@ -381,8 +470,15 @@ export default function AccountingModule({
   );
 
   const toBillCount = useMemo(
-    () => accounting.transactions.filter((t) => t.billable && !t.invoiced).length,
-    [accounting.transactions],
+    () =>
+      accounting.transactions.filter(
+        (t) =>
+          t.billable &&
+          !t.invoiced &&
+          isExpenseClientBillable(t) &&
+          !(t.projectId && excludedFromToBillProjectIds.has(t.projectId)),
+      ).length,
+    [accounting.transactions, excludedFromToBillProjectIds],
   );
 
   const openInvoicesCount = useMemo(
@@ -396,11 +492,20 @@ export default function AccountingModule({
     for (const m of models) map.set(m.id, { available: 0, totalCount: 0 });
     for (const tx of accounting.transactions) {
       if (tx.category === 'agency_fee') continue;
-      if (isExpenseCategory(tx.category) && (tx.paidBy ?? 'agency') !== 'model') continue;
+      let isImmediate = false;
+      if (isExpenseCategory(tx.category)) {
+        const { paidBy, chargedTo } = getExpenseAllocation(tx);
+        const affectsModel = paidBy === 'model' || chargedTo === 'model';
+        if (!affectsModel) continue;
+        // Deductions (agency->model) and agency-borne reimbursements (model->agency) do not wait for clientPaid
+        isImmediate = chargedTo === 'model' || (paidBy === 'model' && chargedTo === 'agency');
+      }
       const cur = map.get(tx.modelId);
       if (!cur) continue;
       cur.totalCount += 1;
-      if (tx.clientPaid && !tx.modelPaid) cur.available += getTransactionModelNet(tx);
+      if ((isImmediate || tx.clientPaid) && !tx.modelPaid) {
+        cur.available += getTransactionModelNet(tx);
+      }
     }
     return map;
   }, [models, accounting.transactions]);
@@ -425,10 +530,10 @@ export default function AccountingModule({
     if (repDateFrom && repDateTo) {
       return `${formatIsoToIt(repDateFrom)} - ${formatIsoToIt(repDateTo)}`;
     }
-    if (repDateFrom) return `Dal ${formatIsoToIt(repDateFrom)}`;
-    if (repDateTo) return `Fino al ${formatIsoToIt(repDateTo)}`;
-    return 'Tutto lo Storico';
-  }, [repDateFrom, repDateTo]);
+    if (repDateFrom) return `${tr('Dal', 'From')} ${formatIsoToIt(repDateFrom)}`;
+    if (repDateTo) return `${tr('Fino al', 'Until')} ${formatIsoToIt(repDateTo)}`;
+    return tr('Tutto lo Storico', 'All History');
+  }, [repDateFrom, repDateTo, tr]);
 
   const reportPeriodSlug = useMemo(() => {
     if (repDateFrom && repDateTo) return `${repDateFrom}_${repDateTo}`;
@@ -441,6 +546,65 @@ export default function AccountingModule({
     () => computeFourPillarsSummary(reportTxs),
     [reportTxs],
   );
+
+  const computeTxGroupFiscal = (txs: AccountingTransaction[]) => {
+    const byModel = new Map<string, { gross: number; comm: number; fee: number; reimb: number; deductions: number }>();
+    for (const tx of txs) {
+      if (tx.category === 'agency_fee') continue;
+      const cur = byModel.get(tx.modelId) ?? { gross: 0, comm: 0, fee: 0, reimb: 0, deductions: 0 };
+      if (isExpenseCategory(tx.category)) {
+        const { paidBy, chargedTo } = getExpenseAllocation(tx);
+        if (paidBy === 'model') cur.reimb += tx.amount;
+        else if (chargedTo === 'model') cur.deductions += tx.amount;
+      } else {
+        cur.gross += tx.amount;
+        cur.comm += tx.agencyCommissionAmount;
+        cur.fee += getTransactionClientAgencyFee(tx);
+      }
+      byModel.set(tx.modelId, cur);
+    }
+    let totalVat = 0;
+    let totalWithholding = 0;
+    let totalMaShare = 0;
+    let totalAgencyNetAfterMa = 0;
+    let stampDutyCount = 0;
+    for (const [mId, bucket] of byModel.entries()) {
+      const m = modelMap.get(mId);
+      const s = computeModelFiscalSettlement({
+        model: m,
+        honorariumNet: round2(bucket.gross - bucket.comm),
+        reimbursements: round2(bucket.reimb),
+        deductions: round2(bucket.deductions),
+        agencyCommission: round2(bucket.comm),
+        clientAgencyFee: round2(bucket.fee),
+      });
+      totalVat += s.vatAmount;
+      totalWithholding += s.withholdingAmount;
+      totalMaShare += s.motherAgencyShare;
+      totalAgencyNetAfterMa += s.agencyNetAfterMa;
+      if (s.stampDutyApplies) stampDutyCount += 1;
+    }
+    return {
+      totalVat: round2(totalVat),
+      totalWithholding: round2(totalWithholding),
+      totalMaShare: round2(totalMaShare),
+      totalAgencyNetAfterMa: round2(totalAgencyNetAfterMa),
+      stampDutyCount,
+    };
+  };
+
+  const reportFiscalSummary = useMemo(
+    () => computeTxGroupFiscal(reportTxs),
+    [reportTxs, modelMap],
+  );
+
+  const foreignInvoicesStats = useMemo(() => {
+    const foreign = accounting.invoices.filter((i) => i.currency !== 'EUR');
+    return {
+      count: foreign.length,
+      totalEur: round2(foreign.reduce((s, i) => s + getInvoiceTotalEur(i), 0)),
+    };
+  }, [accounting.invoices]);
 
   const reportRows = useMemo(() => {
     const buckets = new Map<
@@ -474,6 +638,7 @@ export default function AccountingModule({
         sub: b.sub,
         count: b.txs.length,
         summary: computeFourPillarsSummary(b.txs),
+        fiscal: computeTxGroupFiscal(b.txs),
       }))
       .sort((a, b) => b.summary.clientTotalBilled - a.summary.clientTotalBilled);
   }, [reportTxs, reportScope, modelMap]);
@@ -491,6 +656,8 @@ export default function AccountingModule({
       'Netto Modella (EUR)',
       'Guadagno Agenzia (EUR)',
       'Margine %',
+      'Quota Mother Agency (EUR)',
+      'Margine Post-MA (EUR)',
     ];
     const rows = reportRows.map((r) => [
       reportPeriodLabel,
@@ -503,6 +670,8 @@ export default function AccountingModule({
       r.summary.modelNetPayout.toFixed(2),
       r.summary.agencyNetProfit.toFixed(2),
       r.summary.agencyMarginPct.toFixed(1),
+      r.fiscal.totalMaShare.toFixed(2),
+      r.fiscal.totalAgencyNetAfterMa.toFixed(2),
     ]);
     downloadCsv(`maison-nova-report-${reportScope}-${reportPeriodSlug}.csv`, [header, ...rows]);
     onToast(`Report ${scopeLabel.toLowerCase()} (${reportPeriodLabel}) esportato in CSV`);
@@ -538,10 +707,14 @@ export default function AccountingModule({
         billingProjectBillable.length > 0
           ? billingProjectBillable
           : accounting.transactions.filter(
-              (t) => t.projectId === billProject && t.billable && !t.invoiced,
+              (t) =>
+                t.projectId === billProject &&
+                t.billable &&
+                !t.invoiced &&
+                !excludedFromToBillProjectIds.has(billProject),
             );
       if (scoped.length > 0) {
-        const targetClient = projBillingClient || scoped[0].client;
+        const targetClient = proj ? projBillingClient : scoped[0].client;
         setCreateInvOpen({
           client: targetClient,
           projectIds: [billProject],
@@ -592,26 +765,26 @@ export default function AccountingModule({
             className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 text-white text-[12px] font-semibold hover:bg-amber-600 transition-colors"
           >
             <AlertTriangle className="w-3.5 h-3.5" />
-            Genera email sollecito AI
+            {tr('Genera email sollecito AI', 'Generate AI reminder email')}
           </button>
         )}
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 pt-1">
         <div className="rounded-xl bg-[#F8F8F7] px-3.5 py-2.5">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Incassi 30 gg</p>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">{tr('Incassi 30 gg', 'Collections 30d')}</p>
           <p className="text-[17px] font-semibold text-[#111111] tabular-nums">{formatMoneyShort(forecast.expected30d)}</p>
         </div>
         <div className="rounded-xl bg-[#F8F8F7] px-3.5 py-2.5">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Incassi 60 gg</p>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">{tr('Incassi 60 gg', 'Collections 60d')}</p>
           <p className="text-[17px] font-semibold text-[#111111] tabular-nums">{formatMoneyShort(forecast.expected60d)}</p>
         </div>
         <div className="rounded-xl bg-[#F8F8F7] px-3.5 py-2.5">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Margine Agenzia 60 gg</p>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">{tr('Margine Agenzia 60 gg', 'Agency Margin 60d')}</p>
           <p className="text-[17px] font-semibold text-emerald-700 tabular-nums">{formatMoneyShort(forecast.projectedAgencyMargin60d)}</p>
         </div>
         <div className="rounded-xl bg-[#F8F8F7] px-3.5 py-2.5">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Da Fatturare (Reale)</p>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">{tr('Da Fatturare (Reale)', 'To Bill (Actual)')}</p>
           <p className="text-[17px] font-semibold text-[#111111] tabular-nums">{formatMoneyShort(forecast.unbilledBillableTotal)}</p>
         </div>
       </div>
@@ -681,7 +854,7 @@ export default function AccountingModule({
                   </div>
                   {proposal && (
                     <p className="text-[11px] text-emerald-700">
-                      Inviata il {new Date(proposal.sentAt).toLocaleDateString('it-IT')} · Scade tra {daysRemaining} gg
+                      {tr('Inviata il', 'Sent on')} {new Date(proposal.sentAt).toLocaleDateString(locale)} · {tr('Scade tra', 'Expires in')} {daysRemaining} {tr('gg', 'd')}
                     </p>
                   )}
                 </div>
@@ -769,15 +942,15 @@ export default function AccountingModule({
       <div className="px-4 lg:px-6 py-2.5 min-h-[56px] bg-white border-b border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5">
           {([
-            ['billing', `Billing`, toBillCount],
-            ['invoices', `Invoices`, openInvoicesCount],
-            ['statements', `Model Statements`, 0],
-            ['reports', `Reports`, 0],
+            ['billing', tr('Fatturazione', 'Billing'), toBillCount],
+            ['invoices', tr('Fatture', 'Invoices'), openInvoicesCount],
+            ['statements', tr('Estratti Modella', 'Model Statements'), 0],
+            ['reports', tr('Report Finanziari', 'Financial Reports'), 0],
           ] as Array<[AccountingTab, string, number]>).map(([id, label, badge]) => (
             <button
               key={id}
               onClick={() => onTabChange(id)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-colors whitespace-nowrap ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0 min-w-fit ${
                 activeTab === id
                   ? 'bg-[#111111] text-white'
                   : 'text-[#6B6B6B] hover:bg-[#F8F8F7] hover:text-[#111111]'
@@ -837,10 +1010,10 @@ export default function AccountingModule({
               <div className="flex flex-wrap items-center gap-2 bg-white border border-[#E5E5E5] rounded-xl p-3">
                 <div className="flex rounded-lg bg-[#F8F8F7] p-0.5">
                   {([
-                    ['to_bill', 'Pronti da fatturare'],
-                    ['non_billable', 'Da sbloccare'],
-                    ['invoiced', 'Già fatturati'],
-                    ['all', 'Tutti'],
+                    ['to_bill', tr('Pronti da fatturare', 'Ready to bill')],
+                    ['non_billable', tr('Da sbloccare', 'On hold')],
+                    ['invoiced', tr('Già fatturati', 'Invoiced')],
+                    ['all', tr('Tutti', 'All')],
                   ] as const).map(([val, lbl]) => (
                     <button
                       key={val}
@@ -858,16 +1031,16 @@ export default function AccountingModule({
                   onChange={(e) => setBillKind(e.target.value as typeof billKind)}
                   className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg outline-none"
                 >
-                  <option value="all">Jobs &amp; Expenses</option>
-                  <option value="jobs">Solo Jobs / Fees</option>
-                  <option value="expenses">Solo Model Expenses</option>
+                  <option value="all">{tr('Jobs & Spese', 'Jobs & Expenses')}</option>
+                  <option value="jobs">{tr('Solo Jobs / Fee', 'Jobs / Fees only')}</option>
+                  <option value="expenses">{tr('Solo Spese Modella', 'Model Expenses only')}</option>
                 </select>
                 <select
                   value={billClient}
                   onChange={(e) => handleBillClientChange(e.target.value)}
                   className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg outline-none"
                 >
-                  <option value="ALL">Tutti i clienti</option>
+                  <option value="ALL">{tr('Tutti i clienti', 'All clients')}</option>
                   {clients.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
@@ -881,13 +1054,13 @@ export default function AccountingModule({
                       onClick={() => setProjectPickerOpen((v) => !v)}
                       aria-haspopup="listbox"
                       aria-expanded={projectPickerOpen}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-lg border transition-colors max-w-[240px] cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-lg border transition-colors w-auto min-w-fit cursor-pointer ${
                         billProject !== 'ALL'
                           ? 'bg-[#111111] text-white border-[#111111] pr-7'
                           : 'bg-[#F8F8F7] text-[#111111] border-transparent hover:border-[#D4D4D4]'
                       }`}
                     >
-                      <span className="truncate">
+                      <span className="whitespace-normal break-words text-left">
                         {selectedProjectOption
                           ? billClient === 'ALL'
                             ? `${selectedProjectOption.client} — ${selectedProjectOption.title}`
@@ -982,11 +1155,11 @@ export default function AccountingModule({
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <p className={`text-[12px] truncate ${active ? 'font-semibold text-[#111111]' : 'font-medium text-[#111111]'}`}>
+                                  <p className={`text-[12px] whitespace-normal break-words leading-snug ${active ? 'font-semibold text-[#111111]' : 'font-medium text-[#111111]'}`}>
                                     {opt.title}
                                   </p>
                                   {billClient === 'ALL' && (
-                                    <p className="text-[10.5px] text-[#8A8A8A] truncate">{opt.client}</p>
+                                    <p className="text-[10.5px] text-[#8A8A8A] whitespace-normal break-words leading-snug">{opt.client}</p>
                                   )}
                                 </div>
                                 <span
@@ -1010,43 +1183,50 @@ export default function AccountingModule({
                   onChange={(e) => setBillPeriod(e.target.value)}
                   className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg outline-none"
                 >
-                  <option value="ALL">Tutti i periodi</option>
+                  <option value="ALL">{tr('Tutti i periodi', 'All periods')}</option>
                   {periods.map((p) => (
                     <option key={p} value={p}>{p}</option>
                   ))}
                 </select>
                 <span className="ml-auto text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A] tabular-nums">
-                  {billingList.length} voci · Fatturabile {formatMoney(billingPillars.clientTotalBilled)}
+                  {billingList.length} {tr('voci', 'items')} · {tr('Fatturabile', 'Billable')} {formatMoney(billingPillars.clientTotalBilled)}
                 </span>
               </div>
 
               {/* 4-Pillar Billing Summary Strip */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
                 <div className="rounded-xl border border-[#111111] bg-[#111111] text-white p-3.5">
-                  <p className="text-[9.5px] font-bold uppercase tracking-wider text-white/60">Fatturato Cliente</p>
+                  <p className="text-[9.5px] font-bold uppercase tracking-wider text-white/60">{tr('Fatturato Cliente', 'Client Billed')}</p>
                   <p className="text-[19px] font-semibold tabular-nums mt-0.5">{formatMoney(billingPillars.clientTotalBilled)}</p>
-                  <p className="text-[10px] text-white/70 tabular-nums">Lordo + Fee + Spese bill.</p>
+                  <p className="text-[10px] text-white/70 tabular-nums">{tr('Lordo + Fee + Spese bill.', 'Gross + Fee + Bill. exp.')}</p>
                 </div>
                 <div className="rounded-xl border border-[#E5E5E5] bg-white p-3.5">
-                  <p className="text-[9.5px] font-bold uppercase tracking-wider text-[#8A8A8A]">Spese Accessorie</p>
+                  <p className="text-[9.5px] font-bold uppercase tracking-wider text-[#8A8A8A]">{tr('Spese Accessorie', 'Expenses')}</p>
                   <p className="text-[19px] font-semibold text-[#111111] tabular-nums mt-0.5">{formatMoney(billingPillars.passThroughExpenses)}</p>
-                  <p className="text-[10px] text-[#8A8A8A]">Pass-through · €0 margine</p>
+                  <p className="text-[10px] text-[#8A8A8A] tabular-nums">
+                    Cli. {formatMoneyShort(billingPillars.billableExpenses)} · Ag. {formatMoneyShort(billingPillars.agencyPaidExpenses)} · Mod. {formatMoneyShort(billingPillars.modelDeductions)}
+                  </p>
                 </div>
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
-                  <p className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-800">Netto Modella</p>
+                  <p className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-800">{tr('Netto Modella', 'Model Net Payout')}</p>
                   <p className="text-[19px] font-semibold text-emerald-700 tabular-nums mt-0.5">{formatMoney(billingPillars.modelNetPayout)}</p>
-                  <p className="text-[10px] text-emerald-800/80 tabular-nums">Lordo − tratt. + rimborsi</p>
+                  <p className="text-[10px] text-emerald-800/80 tabular-nums">
+                    {tr('Lordo − tratt.', 'Gross − comm.')}
+                    {billingPillars.modelReimbursements > 0 ? ` + ${formatMoneyShort(billingPillars.modelReimbursements)} rimb.` : ''}
+                    {billingPillars.modelDeductions > 0 ? ` − ${formatMoneyShort(billingPillars.modelDeductions)} spese mod.` : ''}
+                  </p>
                 </div>
                 <div className="rounded-xl border border-[#111111]/20 bg-[#F4F1EA] p-3.5">
                   <div className="flex items-center justify-between">
-                    <p className="text-[9.5px] font-bold uppercase tracking-wider text-[#111111]/70">Guadagno Agenzia</p>
+                    <p className="text-[9.5px] font-bold uppercase tracking-wider text-[#111111]/70">{tr('Guadagno Agenzia', 'Agency Net Margin')}</p>
                     <span className="px-1.5 py-0.5 rounded-full bg-[#111111] text-white text-[9px] font-bold tabular-nums">
                       {billingPillars.agencyMarginPct.toFixed(1)}%
                     </span>
                   </div>
-                  <p className="text-[19px] font-semibold text-[#111111] tabular-nums mt-0.5">{formatMoney(billingPillars.agencyNetProfit)}</p>
+                  <p className={`text-[19px] font-semibold tabular-nums mt-0.5 ${billingPillars.agencyNetProfit < 0 ? 'text-rose-700' : 'text-[#111111]'}`}>{formatMoney(billingPillars.agencyNetProfit)}</p>
                   <p className="text-[10px] text-[#6B6B6B] tabular-nums">
-                    Fee {formatMoneyShort(billingPillars.clientAgencyFees)} + Tratt. {formatMoneyShort(billingPillars.modelCommissions)}
+                    Fee {formatMoneyShort(billingPillars.clientAgencyFees)} + {tr('Tratt.', 'Comm.')} {formatMoneyShort(billingPillars.modelCommissions)}
+                    {billingPillars.agencyPaidExpenses > 0 ? ` − ${formatMoneyShort(billingPillars.agencyPaidExpenses)} costi ag.` : ''}
                   </p>
                 </div>
               </div>
@@ -1057,24 +1237,24 @@ export default function AccountingModule({
                   <thead>
                     <tr className="bg-[#FAFAF9] border-b border-[#E5E5E5] text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
                       <th className="px-3.5 py-3 w-9" />
-                      <th className="px-2.5 py-3">Data</th>
-                      <th className="px-2.5 py-3">Cliente</th>
-                      <th className="px-2.5 py-3">Modella</th>
-                      <th className="px-2.5 py-3">Categoria / Descrizione</th>
-                      <th className="px-2.5 py-3 text-center">Billable</th>
-                      <th className="px-2.5 py-3 text-right">Fatt. Cliente</th>
-                      <th className="px-2.5 py-3 text-right">Spese Acc.</th>
-                      <th className="px-2.5 py-3 text-right">Netto Mod.</th>
-                      <th className="px-2.5 py-3 text-right">Guadagno Ag.</th>
-                      <th className="px-2.5 py-3 text-center">Stato</th>
-                      <th className="px-3.5 py-3 text-center">Azioni</th>
+                      <th className="px-2.5 py-3">{tr('Data', 'Date')}</th>
+                      <th className="px-2.5 py-3">{tr('Cliente', 'Client')}</th>
+                      <th className="px-2.5 py-3">{tr('Modella', 'Model')}</th>
+                      <th className="px-2.5 py-3">{tr('Categoria / Descrizione', 'Category / Description')}</th>
+                      <th className="px-2.5 py-3 text-center">{tr('Billable', 'Billable')}</th>
+                      <th className="px-2.5 py-3 text-right">{tr('Fatt. Cliente', 'Client Billed')}</th>
+                      <th className="px-2.5 py-3 text-right">{tr('Spese Acc.', 'Expenses')}</th>
+                      <th className="px-2.5 py-3 text-right">{tr('Netto Mod.', 'Model Net')}</th>
+                      <th className="px-2.5 py-3 text-right">{tr('Guadagno Ag.', 'Agency Net')}</th>
+                      <th className="px-2.5 py-3 text-center">{tr('Stato', 'Status')}</th>
+                      <th className="px-3.5 py-3 text-center">{tr('Azioni', 'Actions')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFEFED]">
                     {billingList.length === 0 ? (
                       <tr>
                         <td colSpan={12} className="px-4 py-12 text-center text-[#8A8A8A]">
-                          Nessuna voce corrisponde ai filtri.
+                          {tr('Nessuna voce corrisponde ai filtri.', 'No items match the current filters.')}
                         </td>
                       </tr>
                     ) : (
@@ -1082,7 +1262,8 @@ export default function AccountingModule({
                         const m = modelMap.get(tx.modelId);
                         const checked = selectedBillIds.includes(tx.id);
                         const isExp = isExpenseCategory(tx.category);
-                        const paidBy = tx.paidBy ?? 'agency';
+                        const expAlloc = getExpenseAllocation(tx);
+                        const isNonClientExp = isExp && expAlloc.chargedTo !== 'client';
                         const clientBilled = getTransactionClientBilled(tx, false);
                         const clientFee = getTransactionClientAgencyFee(tx);
                         const netModel = getTransactionModelNet(tx);
@@ -1092,8 +1273,8 @@ export default function AccountingModule({
                             <td className="px-3.5 py-3">
                               <input
                                 type="checkbox"
-                                disabled={!tx.billable || tx.invoiced}
-                                checked={checked}
+                                disabled={!tx.billable || tx.invoiced || isNonClientExp}
+                                checked={checked && !isNonClientExp}
                                 onChange={() =>
                                   setSelectedBillIds((prev) =>
                                     prev.includes(tx.id) ? prev.filter((x) => x !== tx.id) : [...prev, tx.id],
@@ -1106,7 +1287,7 @@ export default function AccountingModule({
                             <td className="px-2.5 py-3 whitespace-nowrap">
                               <p className="font-semibold text-[#111111]">{tx.client}</p>
                               {tx.projectId && projectMap.get(tx.projectId) && (
-                                <p className="text-[10.5px] text-[#8A8A8A] truncate max-w-[180px]">
+                                <p className="text-[10.5px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
                                   {projectMap.get(tx.projectId)!.title}
                                 </p>
                               )}
@@ -1126,54 +1307,90 @@ export default function AccountingModule({
                                 <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${getTransactionCategoryBadge(tx.category)}`}>
                                   {getTransactionCategoryLabel(tx.category)}
                                 </span>
+                                {isExp && expAlloc.paidBy === 'model' && (
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold border bg-emerald-50 text-emerald-800 border-emerald-200">
+                                    Ant. Modella
+                                  </span>
+                                )}
                                 {isExp && (
-                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${EXPENSE_PAID_BY_BADGES[paidBy]}`}>
-                                    {EXPENSE_PAID_BY_LABELS[paidBy]}
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${EXPENSE_PAID_BY_BADGES[expAlloc.chargedTo]}`}>
+                                    {EXPENSE_PAID_BY_LABELS[expAlloc.chargedTo]}
                                   </span>
                                 )}
                               </div>
                               <p className="text-[#111111] text-[11.5px] mt-0.5">{tx.description}</p>
-                              {tx.usageDetails && (
-                                <p className="text-[10.5px] text-indigo-700 mt-0.5">{tx.usageDetails}</p>
-                              )}
                             </td>
                             <td className="px-2.5 py-3 text-center">
-                              <button
-                                onClick={() => onToggleBillable(tx.id)}
-                                disabled={tx.invoiced}
-                                className={`w-5 h-5 rounded border inline-flex items-center justify-center transition-colors disabled:opacity-40 ${
-                                  tx.billable
-                                    ? 'bg-[#111111] border-[#111111] text-white'
-                                    : 'border-[#D4D4D4] text-transparent hover:border-[#111111]'
-                                }`}
-                                aria-label="Toggle billable"
-                              >
-                                <Check className="w-3 h-3" />
-                              </button>
+                              {isNonClientExp ? (
+                                <span className="text-[10px] font-semibold text-[#A0A0A0]">—</span>
+                              ) : (
+                                <button
+                                  onClick={() => onToggleBillable(tx.id)}
+                                  disabled={tx.invoiced}
+                                  className={`w-5 h-5 rounded border inline-flex items-center justify-center transition-colors disabled:opacity-40 ${
+                                    tx.billable
+                                      ? 'bg-[#111111] border-[#111111] text-white'
+                                      : 'border-[#D4D4D4] text-transparent hover:border-[#111111]'
+                                  }`}
+                                  aria-label="Toggle billable"
+                                >
+                                  <Check className="w-3 h-3" />
+                                </button>
+                              )}
                             </td>
                             <td className="px-2.5 py-3 text-right tabular-nums whitespace-nowrap">
-                              <span className={`font-semibold ${tx.billable ? 'text-[#111111]' : 'text-[#A0A0A0] line-through'}`}>
-                                {formatMoney(clientBilled)}
-                              </span>
-                              {!isExp && clientFee > 0 && (
-                                <span className="block text-[9.5px] text-[#8A8A8A]">
-                                  (incl. +{formatMoneyShort(clientFee)} fee)
-                                </span>
+                              {isNonClientExp ? (
+                                <span className="text-[#A0A0A0]">—</span>
+                              ) : (
+                                <>
+                                  <span className={`font-semibold ${tx.billable ? 'text-[#111111]' : 'text-[#A0A0A0] line-through'}`}>
+                                    {formatMoney(clientBilled)}
+                                  </span>
+                                  {!isExp && clientFee > 0 && (
+                                    <span className="block text-[9.5px] text-[#8A8A8A]">
+                                      (incl. +{formatMoneyShort(clientFee)} fee)
+                                    </span>
+                                  )}
+                                </>
                               )}
                             </td>
                             <td className="px-2.5 py-3 text-right tabular-nums text-[#6B6B6B] whitespace-nowrap">
                               {isExp ? formatMoney(tx.amount) : '—'}
                             </td>
-                            <td className="px-2.5 py-3 text-right tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
-                              {netModel > 0 ? formatMoney(netModel) : '—'}
+                            <td className={`px-2.5 py-3 text-right tabular-nums font-semibold whitespace-nowrap ${netModel < 0 ? 'text-amber-800' : 'text-emerald-700'}`}>
+                              {netModel !== 0 ? (netModel < 0 ? `−${formatMoney(Math.abs(netModel))}` : (isExp ? `+${formatMoney(netModel)}` : formatMoney(netModel))) : '—'}
                             </td>
-                            <td className="px-2.5 py-3 text-right tabular-nums font-semibold text-[#111111] whitespace-nowrap">
-                              {agencyProfit > 0 ? formatMoney(agencyProfit) : <span className="text-[#A0A0A0] font-normal">€0,00</span>}
+                            <td className="px-2.5 py-3 text-right tabular-nums font-semibold whitespace-nowrap">
+                              {agencyProfit > 0 ? (
+                                <span className="text-[#111111]">{formatMoney(agencyProfit)}</span>
+                              ) : agencyProfit < 0 ? (
+                                <span className="text-rose-700">−{formatMoney(Math.abs(agencyProfit))}</span>
+                              ) : (
+                                <span className="text-[#A0A0A0] font-normal">€0,00</span>
+                              )}
                             </td>
                             <td className="px-2.5 py-3 text-center whitespace-nowrap">
-                              {tx.invoiced ? (
+                              {isExp && expAlloc.chargedTo === 'agency' ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-800 border border-rose-200">
+                                  {expAlloc.paidBy === 'model' ? 'Rimb. + Interno' : 'Costo Interno'}
+                                </span>
+                              ) : isExp && expAlloc.chargedTo === 'model' ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-300">
+                                  Scala Modella
+                                </span>
+                              ) : tx.invoiced ? (
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                   {tx.clientPaid ? 'Incassato' : 'Fatturato'}
+                                </span>
+                              ) : tx.projectId && canceledProjectIds.has(tx.projectId) ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200">
+                                  Cancellato
+                                </span>
+                              ) : tx.projectId && unconfirmedProjectIds.has(tx.projectId) ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                  {getEffectiveProjectStatus(projectMap.get(tx.projectId)!, booking.events) === 'request'
+                                    ? 'Richiesta'
+                                    : 'Opzione'}
                                 </span>
                               ) : tx.billable ? (
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
@@ -1245,53 +1462,146 @@ export default function AccountingModule({
 
           {activeTab === 'invoices' && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-[18px] font-semibold text-[#111111]">Fatture Clienti</h2>
-                  <p className="text-[12.5px] text-[#8A8A8A]">Conferma bozze, separa Onorari/Agency Fee dai Rimborsi Spese e genera solleciti AI.</p>
+                  <h2 className="text-[18px] font-semibold text-[#111111]">{tr('Fatture Clienti', 'Client Invoices')}</h2>
+                  <p className="text-[12.5px] text-[#8A8A8A]">
+                    {tr(
+                      'Monitora bozze, fatture emesse, scadute (aggiornate alla data odierna) e pagate.',
+                      'Track drafts, issued invoices, overdue (synced to today), and paid invoices.',
+                    )}
+                  </p>
                 </div>
                 <button
                   onClick={() => setCreateInvOpen({})}
                   className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A]"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Nuova Fattura
+                  <Plus className="w-3.5 h-3.5" /> {tr('Nuova Fattura', 'New Invoice')}
                 </button>
               </div>
 
+              {/* 4 Status Tabs with Dynamic Counters */}
+              <div className="flex flex-wrap items-center gap-2">
+                {([
+                  {
+                    id: 'draft' as InvoiceBucket,
+                    label: tr('Draft', 'Draft'),
+                    activeCls: 'bg-[#111111] text-white border-[#111111]',
+                    idleCls: 'bg-white text-[#525252] border-[#E5E5E5] hover:border-[#B0B0B0]',
+                    badgeActiveCls: 'bg-white/20 text-white',
+                    badgeIdleCls: 'bg-neutral-100 text-neutral-700',
+                  },
+                  {
+                    id: 'issued' as InvoiceBucket,
+                    label: tr('Emesse', 'Issued'),
+                    activeCls: 'bg-amber-600 text-white border-amber-600',
+                    idleCls: 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50',
+                    badgeActiveCls: 'bg-white/25 text-white',
+                    badgeIdleCls: 'bg-amber-100 text-amber-900',
+                  },
+                  {
+                    id: 'overdue' as InvoiceBucket,
+                    label: tr('Scadute', 'Overdue'),
+                    activeCls: 'bg-red-600 text-white border-red-600',
+                    idleCls: 'bg-white text-red-700 border-red-200 hover:bg-red-50',
+                    badgeActiveCls: 'bg-white/25 text-white',
+                    badgeIdleCls: 'bg-red-100 text-red-800',
+                  },
+                  {
+                    id: 'paid' as InvoiceBucket,
+                    label: tr('Pagate', 'Paid'),
+                    activeCls: 'bg-emerald-600 text-white border-emerald-600',
+                    idleCls: 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50',
+                    badgeActiveCls: 'bg-white/25 text-white',
+                    badgeIdleCls: 'bg-emerald-100 text-emerald-900',
+                  },
+                ]).map((tab) => {
+                  const active = invoiceBucket === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setInvoiceBucket(tab.id)}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-[12px] font-semibold transition-colors w-auto min-w-fit whitespace-nowrap shrink-0 ${
+                        active ? tab.activeCls : tab.idleCls
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-bold leading-none tabular-nums ${
+                          active ? tab.badgeActiveCls : tab.badgeIdleCls
+                        }`}
+                      >
+                        {invoiceCounts[tab.id]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
               <div className="grid gap-3">
-                {accounting.invoices
-                  .slice()
-                  .sort((a, b) => b.issueDate.localeCompare(a.issueDate))
-                  .map((inv) => {
-                    const overdue = isInvoiceOverdue(inv, ACCOUNTING_TODAY);
-                    const overdueDays = getInvoiceDaysOverdue(inv, ACCOUNTING_TODAY);
+                {filteredInvoices.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#D4D4D4] bg-white px-6 py-12 text-center space-y-1.5">
+                    <FileText className="w-6 h-6 text-[#B0B0B0] mx-auto" />
+                    <p className="text-[13.5px] font-semibold text-[#111111]">
+                      {invoiceBucket === 'draft' && tr('Nessuna fattura in bozza', 'No draft invoices')}
+                      {invoiceBucket === 'issued' && tr('Nessuna fattura emessa in attesa di pagamento', 'No issued invoices awaiting payment')}
+                      {invoiceBucket === 'overdue' && tr('Nessuna fattura scaduta', 'No overdue invoices')}
+                      {invoiceBucket === 'paid' && tr('Nessuna fattura pagata', 'No paid invoices')}
+                    </p>
+                    <p className="text-[12px] text-[#8A8A8A]">
+                      {invoiceBucket === 'overdue'
+                        ? tr('Ottimo! Tutti i pagamenti emessi sono in regola rispetto alla data odierna.', 'All issued invoices are up to date.')
+                        : tr('Le fatture in questo stato appariranno qui automaticamente.', 'Invoices in this state will appear here automatically.')}
+                    </p>
+                  </div>
+                ) : (
+                  filteredInvoices.map((inv) => {
+                    const bucket = getInvoiceBucket(inv, todayIso);
+                    const overdueDays = getInvoiceDaysOverdue(inv, todayIso);
                     const sec = getInvoiceSectionTotals(inv);
                     return (
                       <div
                         key={inv.id}
-                        className="rounded-xl border border-[#E5E5E5] bg-white p-5 flex flex-wrap items-center gap-4 hover:shadow-sm transition-shadow"
+                        className={`rounded-xl border bg-white p-5 flex flex-wrap items-center gap-4 hover:shadow-sm transition-shadow ${
+                          bucket === 'overdue' ? 'border-red-200' : 'border-[#E5E5E5]'
+                        }`}
                       >
                         <div className="w-36 shrink-0">
                           <p className="text-[14px] font-semibold text-[#111111]">{inv.invoiceNumber}</p>
                           <p className="text-[11px] text-[#8A8A8A]">{inv.issueDate}</p>
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-baseline gap-x-2">
-                            <p className="text-[15px] font-semibold text-[#111111]">{inv.client}</p>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <p className="text-[15px] font-semibold text-[#111111] whitespace-normal break-words">{inv.client}</p>
+                            {inv.fiscalArea && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9px] font-bold uppercase tracking-wider">
+                                {FISCAL_AREA_SHORT_LABELS[inv.fiscalArea]}
+                              </span>
+                            )}
+                            {inv.vatRegime && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 text-[9.5px] font-semibold">
+                                {CLIENT_VAT_REGIME_SHORT_LABELS[inv.vatRegime]}
+                              </span>
+                            )}
                             {(() => {
                               const titles = inv.projectIds
                                 .map((pid) => projectMap.get(pid)?.title)
                                 .filter((t): t is string => Boolean(t));
                               if (titles.length === 0) return null;
                               return (
-                                <span className="text-[11.5px] text-[#6B6B6B] truncate">
+                                <span className="text-[11.5px] text-[#6B6B6B] whitespace-normal break-words">
                                   · {titles.length === 1 ? 'Rif.' : 'Rif. Progetti:'} {titles.join(', ')}
                                 </span>
                               );
                             })()}
                           </div>
-                          <p className="text-[11.5px] text-[#8A8A8A]">
-                            {inv.paymentTerms} · Scadenza {inv.dueDate} · Onorari &amp; Fee{' '}
+                          <p className="text-[11.5px] text-[#8A8A8A] whitespace-normal break-words">
+                            {inv.paymentTerms} · {tr('Scadenza', 'Due')} <strong className={bucket === 'overdue' ? 'text-red-700' : 'text-[#525252]'}>{inv.dueDate}</strong>
+                            {bucket === 'paid' && inv.paidDate && (
+                              <span className="text-emerald-700 font-medium"> · {tr('Pagata il', 'Paid on')} {inv.paidDate}</span>
+                            )}
+                            {' · '}{tr('Onorari', 'Fees')}{' '}
                             <strong className="text-[#111111] tabular-nums">{formatMoney(sec.feesTotal, inv.currency)}</strong>
                             {sec.expenses > 0 && (
                               <>
@@ -1305,24 +1615,35 @@ export default function AccountingModule({
                           <p className="text-[16px] font-semibold text-[#111111] tabular-nums">
                             {formatMoney(inv.total, inv.currency)}
                           </p>
-                          <p className="text-[10.5px] text-[#8A8A8A]">IVA {inv.vatPct}%</p>
+                          <p className="text-[10.5px] text-[#8A8A8A] tabular-nums">
+                            IVA {inv.vatPct}%
+                            {inv.currency !== 'EUR' && (
+                              <span className="text-indigo-700 font-medium">
+                                {' '}· ≈ {formatMoney(getInvoiceTotalEur(inv), 'EUR')}
+                              </span>
+                            )}
+                          </p>
                         </div>
-                        <div className="shrink-0 w-32 flex justify-center">
-                          {inv.status === 'paid' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              <CheckCircle2 className="w-3 h-3" /> Paid
+                        <div className="shrink-0 min-w-fit w-auto flex justify-center">
+                          {bucket === 'paid' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                              <CheckCircle2 className="w-3 h-3" /> {tr('Pagata', 'Paid')}
                             </span>
-                          ) : inv.status === 'draft' ? (
-                            <span className="px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-neutral-100 text-neutral-700 border border-neutral-200">
+                          ) : bucket === 'draft' ? (
+                            <span className="px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-neutral-100 text-neutral-700 border border-neutral-200 whitespace-nowrap">
                               Draft
                             </span>
-                          ) : overdue ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-red-50 text-red-700 border border-red-200">
-                              <AlertTriangle className="w-3 h-3" /> +{overdueDays} gg
+                          ) : bucket === 'overdue' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-red-50 text-red-700 border border-red-200 whitespace-nowrap">
+                              <AlertTriangle className="w-3 h-3" />{' '}
+                              {tr(
+                                `Scaduta da ${overdueDays} ${overdueDays === 1 ? 'giorno' : 'giorni'}`,
+                                `Overdue ${overdueDays}d`,
+                              )}
                             </span>
                           ) : (
-                            <span className="px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-                              Not Paid
+                            <span className="px-2.5 py-1 rounded-full text-[10.5px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+                              {tr('Emessa', 'Issued')}
                             </span>
                           )}
                         </div>
@@ -1350,20 +1671,41 @@ export default function AccountingModule({
                             </div>
                           ) : (
                             <>
-                              {inv.status === 'issued' && (
+                              {bucket === 'draft' && (
                                 <button
-                                  onClick={() => setPreviewInv({ id: inv.id, openReminder: true })}
-                                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E5E5E5] text-[11.5px] font-semibold text-[#111111] hover:border-[#111111]"
+                                  type="button"
+                                  onClick={() => onConfirmInvoice(inv.id, inv.invoiceNumber, inv.issueDate)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11.5px] font-semibold hover:bg-amber-700 whitespace-nowrap"
                                 >
-                                  <Sparkles className="w-3.5 h-3.5" /> Sollecito AI
+                                  <Check className="w-3.5 h-3.5" /> {tr('Emetti Fattura', 'Issue Invoice')}
                                 </button>
                               )}
-                              {inv.status === 'issued' && (
+                              {(bucket === 'issued' || bucket === 'overdue') && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewInv({ id: inv.id, openReminder: true })}
+                                    className="flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E5E5E5] text-[11.5px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5" /> {tr('Sollecito AI', 'AI Reminder')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleInvoicePaid(inv.id, true, todayIso)}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11.5px] font-semibold hover:bg-emerald-700 whitespace-nowrap"
+                                  >
+                                    {tr('Segna come Pagata', 'Mark as Paid')}
+                                  </button>
+                                </>
+                              )}
+                              {bucket === 'paid' && (
                                 <button
-                                  onClick={() => onToggleInvoicePaid(inv.id, true, ACCOUNTING_TODAY)}
-                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11.5px] font-semibold hover:bg-emerald-700"
+                                  type="button"
+                                  onClick={() => onToggleInvoicePaid(inv.id, false)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-medium text-[#6B6B6B] hover:text-[#111111] hover:border-[#B0B0B0] transition-colors whitespace-nowrap"
                                 >
-                                  Segna Paid
+                                  <RotateCcw className="w-3 h-3 shrink-0" />
+                                  <span>{tr('Annulla Pagamento / Riporta da Saldare', 'Undo Payment / Reopen Unpaid')}</span>
                                 </button>
                               )}
                               {onUpdateInvoice && (
@@ -1390,7 +1732,7 @@ export default function AccountingModule({
                               )}
                               <button
                                 onClick={() => setPreviewInv({ id: inv.id })}
-                                className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A]"
+                                className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
                               >
                                 Apri / PDF
                               </button>
@@ -1399,7 +1741,8 @@ export default function AccountingModule({
                         </div>
                       </div>
                     );
-                  })}
+                  })
+                )}
               </div>
             </div>
           )}
@@ -1427,7 +1770,7 @@ export default function AccountingModule({
                       >
                         <img src={m.cover} alt={m.name} className="w-9 h-11 rounded object-cover shrink-0" />
                         <div className="min-w-0 flex-1">
-                          <p className={`text-[12.5px] font-semibold truncate ${active ? 'text-white' : 'text-[#111111]'}`}>
+                          <p className={`text-[12.5px] font-semibold whitespace-normal break-words leading-snug ${active ? 'text-white' : 'text-[#111111]'}`}>
                             {m.name}
                           </p>
                           <p className={`text-[10.5px] ${active ? 'text-white/60' : 'text-[#8A8A8A]'}`}>
@@ -1477,39 +1820,82 @@ export default function AccountingModule({
               {/* Report 4-Pillar KPI Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
                 <div className="rounded-xl border border-[#111111] bg-[#111111] text-white p-4">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-white/60">Fatturato Cliente</p>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-white/60">{tr('Fatturato Cliente', 'Client Billed')}</p>
                   <p className="text-[22px] font-semibold mt-1 tabular-nums">{formatMoney(reportPillars.clientTotalBilled)}</p>
                   <p className="text-[10.5px] text-white/70 mt-1 tabular-nums">
-                    Lordo {formatMoneyShort(reportPillars.modelGrossFees)} + Fee {formatMoneyShort(reportPillars.clientAgencyFees)} + Spese {formatMoneyShort(reportPillars.billableExpenses)}
+                    {tr('Lordo', 'Gross')} {formatMoneyShort(reportPillars.modelGrossFees)} + Fee {formatMoneyShort(reportPillars.clientAgencyFees)} + {tr('Spese', 'Exp.')} {formatMoneyShort(reportPillars.billableExpenses)}
                   </p>
                 </div>
                 <div className="rounded-xl border border-[#E5E5E5] bg-white p-4">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">Spese Accessorie</p>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">{tr('Spese Accessorie', 'Expenses')}</p>
                   <p className="text-[22px] font-semibold text-[#111111] mt-1 tabular-nums">{formatMoney(reportPillars.passThroughExpenses)}</p>
                   <p className="text-[10.5px] text-[#8A8A8A] mt-1 tabular-nums">
-                    Billable {formatMoneyShort(reportPillars.billableExpenses)} · Hold {formatMoneyShort(reportPillars.nonBillableExpenses)}
+                    Cli. {formatMoneyShort(reportPillars.billableExpenses)} · Ag. {formatMoneyShort(reportPillars.agencyPaidExpenses)} · Mod. {formatMoneyShort(reportPillars.modelDeductions)}
                   </p>
                 </div>
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Netto Modella</p>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">{tr('Netto Modella', 'Model Net Payout')}</p>
                   <p className="text-[22px] font-semibold text-emerald-700 mt-1 tabular-nums">{formatMoney(reportPillars.modelNetPayout)}</p>
                   <p className="text-[10.5px] text-emerald-800/80 mt-1 tabular-nums">
-                    −{formatMoneyShort(reportPillars.modelCommissions)} tratt. + {formatMoneyShort(reportPillars.modelReimbursements)} rimb.
+                    −{formatMoneyShort(reportPillars.modelCommissions)} {tr('tratt.', 'comm.')}
+                    {reportPillars.modelReimbursements > 0 ? ` + ${formatMoneyShort(reportPillars.modelReimbursements)} rimb.` : ''}
+                    {reportPillars.modelDeductions > 0 ? ` − ${formatMoneyShort(reportPillars.modelDeductions)} spese mod.` : ''}
                   </p>
                 </div>
                 <div className="rounded-xl border border-[#111111]/25 bg-[#F4F1EA] p-4">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#111111]/70">Guadagno Agenzia</p>
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#111111]/70">{tr('Guadagno Agenzia', 'Agency Net Margin')}</p>
                     <span className="px-2 py-0.5 rounded-full bg-[#111111] text-white text-[9.5px] font-bold tabular-nums">
                       {reportPillars.agencyMarginPct.toFixed(1)}%
                     </span>
                   </div>
-                  <p className="text-[22px] font-semibold text-[#111111] mt-1 tabular-nums">{formatMoney(reportPillars.agencyNetProfit)}</p>
+                  <p className={`text-[22px] font-semibold mt-1 tabular-nums ${reportPillars.agencyNetProfit < 0 ? 'text-rose-700' : 'text-[#111111]'}`}>{formatMoney(reportPillars.agencyNetProfit)}</p>
                   <p className="text-[10.5px] text-[#6B6B6B] mt-1 tabular-nums">
-                    Fee {formatMoneyShort(reportPillars.clientAgencyFees)} + Tratt. {formatMoneyShort(reportPillars.modelCommissions)}
+                    Fee {formatMoneyShort(reportPillars.clientAgencyFees)} + {tr('Tratt.', 'Comm.')} {formatMoneyShort(reportPillars.modelCommissions)}
+                    {reportPillars.agencyPaidExpenses > 0 ? ` − ${formatMoneyShort(reportPillars.agencyPaidExpenses)} costi ag.` : ''}
                   </p>
                 </div>
               </div>
+
+              {(reportFiscalSummary.totalMaShare > 0 || reportFiscalSummary.totalVat > 0 || reportFiscalSummary.totalWithholding > 0 || foreignInvoicesStats.count > 0) && (
+                <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[11.5px]">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#525252]">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+                      {tr('Fiscale & Valute (EUR)', 'Tax & Currencies (EUR)')}
+                    </span>
+                    {reportFiscalSummary.totalVat > 0 && (
+                      <span>
+                        {tr('IVA Modelle', 'Model VAT')}: <strong className="text-sky-700 tabular-nums">+{formatMoney(reportFiscalSummary.totalVat)}</strong>
+                      </span>
+                    )}
+                    {reportFiscalSummary.totalWithholding > 0 && (
+                      <span>
+                        {tr('Ritenute da versare', 'Withholdings')}: <strong className="text-rose-700 tabular-nums">−{formatMoney(reportFiscalSummary.totalWithholding)}</strong>
+                      </span>
+                    )}
+                    {reportFiscalSummary.stampDutyCount > 0 && (
+                      <span>
+                        {tr('Bollo Forfettario', 'Stamp duty')}: <strong className="text-[#111111]">{reportFiscalSummary.stampDutyCount}× €2,00</strong>
+                      </span>
+                    )}
+                    {foreignInvoicesStats.count > 0 && (
+                      <span className="text-indigo-700 font-medium tabular-nums">
+                        {foreignInvoicesStats.count} {tr('fatture in valuta estera convertite in EUR', 'foreign-currency invoices converted to EUR')} ({formatMoney(foreignInvoicesStats.totalEur)})
+                      </span>
+                    )}
+                  </div>
+                  {reportFiscalSummary.totalMaShare > 0 && (
+                    <div className="flex flex-wrap items-center gap-3 shrink-0 tabular-nums">
+                      <span className="text-indigo-700 font-semibold">
+                        Quota Mother Agency: {formatMoney(reportFiscalSummary.totalMaShare)}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[11px] font-semibold">
+                        {tr('Margine Post-MA', 'Net Post-MA')}: {formatMoney(reportFiscalSummary.totalAgencyNetAfterMa)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Report Switcher & Filters */}
               <div className="bg-white border border-[#E5E5E5] rounded-xl p-3.5 space-y-3">
@@ -1518,25 +1904,25 @@ export default function AccountingModule({
                   <div className="flex flex-wrap items-end gap-2">
                     <div>
                       <label className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1 mb-1">
-                        <Calendar className="w-3 h-3" /> Dal
+                        <Calendar className="w-3 h-3" /> {tr('Dal', 'From')}
                       </label>
                       <input
                         type="date"
                         value={repDateFrom}
                         max={repDateTo || undefined}
                         onChange={(e) => setRepDateFrom(e.target.value)}
-                        aria-label="Data inizio report"
+                        aria-label={tr('Data inizio report', 'Report start date')}
                         className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111] tabular-nums"
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] block mb-1">Al</label>
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] block mb-1">{tr('Al', 'To')}</label>
                       <input
                         type="date"
                         value={repDateTo}
                         min={repDateFrom || undefined}
                         onChange={(e) => setRepDateTo(e.target.value)}
-                        aria-label="Data fine report"
+                        aria-label={tr('Data fine report', 'Report end date')}
                         className="px-2.5 py-1.5 text-[12px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111] tabular-nums"
                       />
                     </div>
@@ -1629,20 +2015,20 @@ export default function AccountingModule({
                   <thead>
                     <tr className="bg-[#FAFAF9] border-b border-[#E5E5E5] text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
                       <th className="px-5 py-3">
-                        {reportScope === 'models' ? 'Modella' : reportScope === 'clients' ? 'Cliente' : 'Booker'}
+                        {reportScope === 'models' ? tr('Modella', 'Model') : reportScope === 'clients' ? tr('Cliente', 'Client') : 'Booker'}
                       </th>
-                      <th className="px-4 py-3 text-center">Voci</th>
-                      <th className="px-4 py-3 text-right">Fatturato Cliente</th>
-                      <th className="px-4 py-3 text-right">Spese Accessorie</th>
-                      <th className="px-4 py-3 text-right">Netto Modella</th>
-                      <th className="px-5 py-3 text-right">Guadagno Agenzia</th>
+                      <th className="px-4 py-3 text-center">{tr('Voci', 'Items')}</th>
+                      <th className="px-4 py-3 text-right">{tr('Fatturato Cliente', 'Client Billed')}</th>
+                      <th className="px-4 py-3 text-right">{tr('Spese Accessorie', 'Pass-Through Expenses')}</th>
+                      <th className="px-4 py-3 text-right">{tr('Netto Modella', 'Model Net Payout')}</th>
+                      <th className="px-5 py-3 text-right">{tr('Guadagno Agenzia', 'Agency Net Margin')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFEFED]">
                     {reportRows.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="px-5 py-12 text-center text-[#8A8A8A]">
-                          Nessun dato per i filtri selezionati.
+                          {tr('Nessun dato per i filtri selezionati.', 'No data for the selected filters.')}
                         </td>
                       </tr>
                     ) : (
@@ -1677,7 +2063,7 @@ export default function AccountingModule({
                   {reportRows.length > 0 && (
                     <tfoot>
                       <tr className="bg-[#111111] text-white font-semibold">
-                        <td className="px-5 py-3.5">Totale Generale</td>
+                        <td className="px-5 py-3.5">{tr('Totale Generale', 'Grand Total')}</td>
                         <td className="px-4 py-3.5 text-center tabular-nums">{reportTxs.length}</td>
                         <td className="px-4 py-3.5 text-right tabular-nums">
                           {formatMoney(reportPillars.clientTotalBilled)}
@@ -1714,6 +2100,7 @@ export default function AccountingModule({
           initialMode={editingTx ? 'manual' : (addTxOpen?.mode ?? 'manual')}
           editingTransaction={editingTx ?? undefined}
           expenseCategories={expenseCategories}
+          modelCommissionsById={modelCommissionsById}
           onAdd={(tx) => {
             onAddTransaction(tx);
             onToast(`Transazione "${tx.description}" salvata`);
@@ -1731,16 +2118,21 @@ export default function AccountingModule({
 
       {createInvOpen && (
         <CreateInvoiceModal
-          transactions={accounting.transactions}
+          transactions={accounting.transactions.filter(
+            (t) => !(t.billable && !t.invoiced && t.projectId && excludedFromToBillProjectIds.has(t.projectId)),
+          )}
           models={models}
           projects={booking.projects}
           bankAccounts={accounting.bankAccounts}
           contactsClients={contactsClients}
+          clientTypes={clientTypes.length > 0 ? clientTypes : undefined}
           existingInvoicesCount={accounting.invoices.length}
           initialClient={createInvOpen.client}
           initialProjectIds={createInvOpen.projectIds}
           initialSelectedIds={createInvOpen.ids}
           paymentTermsOptions={paymentTermsOptions}
+          onSaveClient={onSaveClient}
+          onUpdateProject={onUpdateProject}
           onCreate={(inv, ids) => {
             onCreateInvoice(inv, ids);
             setSelectedBillIds([]);
@@ -1758,6 +2150,7 @@ export default function AccountingModule({
           bankAccount={accounting.bankAccounts.find((b) => b.id === activePreviewInvoice.bankAccountId)}
           settings={settings}
           projects={booking.projects}
+          contactsClients={contactsClients}
           paymentTermsOptions={paymentTermsOptions}
           initialShowReminder={previewInv?.openReminder}
           initialEditMode={previewInv?.openEdit}

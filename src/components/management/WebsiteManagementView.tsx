@@ -161,7 +161,7 @@ export default function WebsiteManagementView({
                           }`}
                         />
                         <div className="min-w-0 flex-1">
-                          <p className={`text-[12.5px] font-semibold truncate ${active ? 'text-white' : 'text-[#111111]'}`}>
+                          <p className={`text-[12.5px] font-semibold whitespace-normal break-words leading-snug ${active ? 'text-white' : 'text-[#111111]'}`}>
                             {div.name}
                           </p>
                           <p className={`text-[10.5px] ${active ? 'text-white/60' : 'text-[#8A8A8A]'}`}>
@@ -235,7 +235,7 @@ export default function WebsiteManagementView({
                         <span className="text-[10px] font-bold text-[#8A8A8A] w-5 text-center">{idx + 1}</span>
                         <img src={thumb} alt={m.name} className="w-10 h-13 rounded object-cover border border-[#E5E5E5] shrink-0" />
                         <div className="min-w-0 flex-1">
-                          <p className="text-[12px] font-semibold text-[#111111] truncate">{m.name}</p>
+                          <p className="text-[12px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{m.name}</p>
                           <p className="text-[10px] text-[#8A8A8A]">{m.heightCm > 0 ? `${m.heightCm} cm` : '—'}</p>
                         </div>
                         <div className="flex flex-col gap-0.5 shrink-0">

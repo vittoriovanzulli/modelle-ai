@@ -19,7 +19,7 @@ import BookingModule from './components/booking/BookingModule';
 import BookingSubtypesModal from './components/booking/BookingSubtypesModal';
 import PackagesModule from './components/packages/PackagesModule';
 import ClientPortalView from './components/packages/ClientPortalView';
-import NewPackageModal from './components/packages/NewPackageModal';
+import NewPackageModal, { type NewPackageCreatePayload } from './components/packages/NewPackageModal';
 import AccountingModule from './components/accounting/AccountingModule';
 import ManagementModule from './components/management/ManagementModule';
 import ClientRequestsInboxDrawer from './components/ClientRequestsInboxDrawer';
@@ -27,14 +27,38 @@ import DashboardView from './components/dashboard/DashboardView';
 import GlobalCommandBar from './components/GlobalCommandBar';
 import QuickOptionModal from './components/QuickOptionModal';
 import { AiCallSheetModal, AiConflictResolverModal } from './components/booking/AiBookingModals';
+import PublicCallSheetView from './components/booking/PublicCallSheetView';
+import { BOOKING_UPDATED_EVENT } from './lib/callSheetStore';
 import InvoicePreviewModal from './components/accounting/InvoicePreviewModal';
 import AiSmartPackageModal from './components/packages/AiSmartPackageModal';
 import UsageRightsModal from './components/UsageRightsModal';
 import RenewalEmailModal from './components/RenewalEmailModal';
 import { ModelProfileEditor, type FullEditorTab } from './components/ModelFullEditorModal';
+import ImportModelFromUrlModal from './components/ImportModelFromUrlModal';
 import ContactsModule from './components/contacts/ContactsModule';
+import AuthScreen, { type RegisterAgencyPayload } from './components/auth/AuthScreen';
+import ProfileSecurityModal from './components/auth/ProfileSecurityModal';
+import PlatformOwnerConsole from './components/auth/PlatformOwnerConsole';
+import {
+  clearAuthSession,
+  loadAuthSession,
+  saveAgencyMeta,
+  saveAuthSession,
+} from './lib/authStore';
+import {
+  loadPlatformAgencies,
+  loadPlatformOwner,
+  readInviteCodeFromUrl,
+  savePlatformAgencies,
+  savePlatformOwner,
+  type AgencySubscription,
+  type PlatformOwnerAccount,
+} from './lib/platformStore';
+import { formatClothingSizeFull, formatShoeSizeFull } from './lib/sizeCharts';
 import {
   createEmptyContactsState,
+  createInitialContactsState,
+  isBillingClientValid,
   loadContactsState,
   saveContactsState,
   type ClientBrand,
@@ -78,12 +102,31 @@ import {
   type LookalikeScoreEntry,
   type VisualAnalysisResult,
 } from './lib/lookalike';
-import { loadBookingState, saveBookingState } from './lib/bookingSeed';
-import { analyzeConflicts, type BookingConflict } from './lib/bookingAi';
-import { loadPackagesState, savePackagesState } from './lib/packageSeed';
-import { ACCOUNTING_TODAY, loadAccountingState, saveAccountingState } from './lib/accountingSeed';
-import { loadManagementState, saveManagementState } from './lib/managementSeed';
 import {
+  BOOKING_STORAGE_KEY,
+  createEmptyBookingState,
+  createInitialBookingState,
+  loadBookingState,
+  saveBookingState,
+} from './lib/bookingSeed';
+import { analyzeConflicts, type BookingConflict } from './lib/bookingAi';
+import { createInitialPackages, loadPackagesState, savePackagesState } from './lib/packageSeed';
+import {
+  ACCOUNTING_TODAY,
+  createEmptyAccountingState,
+  createInitialAccountingState,
+  loadAccountingState,
+  saveAccountingState,
+} from './lib/accountingSeed';
+import {
+  createEmptyManagementState,
+  createInitialManagementState,
+  loadManagementState,
+  saveManagementState,
+} from './lib/managementSeed';
+import {
+  createEmptyTodosState,
+  createInitialTodosState,
   getTodosForScope,
   loadTodosState,
   saveTodosState,
@@ -94,8 +137,15 @@ import {
 import type { TodoTask } from './lib/modelDetail';
 import { computeComplianceAlerts, daysUntilDate } from './lib/managementAi';
 import {
+  canUserAccessView,
   computeChecklistProgress,
+  DEFAULT_ROLES,
+  getEffectiveUserPermissions,
+  getFirstAllowedRoute,
+  syncLegacyPermissionsFromGranular,
   type AgencyConfig,
+  type AgencyRoleDefinition,
+  type AgencyUser,
   type ConfigSection,
   type Department,
   type ManagedConfigListKey,
@@ -109,6 +159,9 @@ import {
 import {
   computeDueDate,
   computeTransactionAmounts,
+  getTodayRealInvoiceIso,
+  isExpenseCategory,
+  isExpenseClientBillable,
   isInvoiceOverdue,
   type AccountingState,
   type AccountingTab,
@@ -118,6 +171,8 @@ import {
 } from './lib/accountingTypes';
 import {
   getDateRange,
+  reconcileAllProjectsWithDeadlines,
+  reconcileProjectStatusFromEvents,
   type BookingEvent,
   type BookingProject,
   type BookingState,
@@ -136,9 +191,11 @@ import {
   buildDefaultFilters,
   clampFiltersToBounds,
   computeMeasurementBounds,
+  getWorkingTodayIds,
   isRangeFilterActive,
   syncFiltersWithBounds,
 } from './lib/modelFilter';
+import { readStoredLanguage, useI18n } from './lib/i18n';
 
 const SAVED_SEARCHES_KEY = 'maison_nova_saved_searches_v1';
 const SETS_STORAGE_KEY = 'maison_nova_sets_v1';
@@ -175,7 +232,7 @@ function buildCompositHtml(models: Model[], agencyName: string): string {
       <img src="${escapeHtml(m.cover)}" alt="${escapeHtml(m.name)}" />
       <div class="info">
         <h2>${escapeHtml(m.name)}</h2>
-        <p>${m.heightCm} cm · ${m.bust}-${m.waist}-${m.hips} · Scarpa ${escapeHtml(m.shoe)}</p>
+        <p>${m.heightCm} cm · ${m.bust}-${m.waist}-${m.hips}${m.sizes?.it ? ` · ${escapeHtml(formatClothingSizeFull(m.sizes.it, m.division))}` : ''}${m.shoe ? ` · Scarpa ${escapeHtml(formatShoeSizeFull(m.shoe))}` : ''}</p>
         <p>${escapeHtml(m.eyes)} · ${escapeHtml(m.hair)} (${escapeHtml(m.hairstyle)}) · ${escapeHtml(formatBoardDepartmentBadge(m))}</p>
         <p class="tag">${escapeHtml(m.tags.join(' · '))}</p>
       </div>
@@ -227,9 +284,11 @@ interface ActiveLookalike {
 }
 
 export default function App() {
+  const { setLang, tr } = useI18n();
   const { models, loading, error, addModel, updateModel, deleteModel, replaceModels } = useModels();
   const { settings, save: saveSettings } = useAgencySettings();
   const [view, setView] = useState('dashboard');
+  const [bookingSection, setBookingSection] = useState<'calendar' | 'projects'>('calendar');
   const measurementBounds = useMemo(() => computeMeasurementBounds(models), [models]);
   const prevBoundsRef = useRef(measurementBounds);
   const [filters, setFilters] = useState<FilterState>(() => buildDefaultFilters(measurementBounds));
@@ -298,14 +357,63 @@ export default function App() {
     }
     return null;
   });
+  const [callSheetPortal, setCallSheetPortal] = useState<{
+    eventId: string;
+    modelId: string;
+  } | null>(() => {
+    const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+    const match = raw.match(/^callsheet\/([^/]+)\/([^/]+)$/);
+    if (match) {
+      return {
+        eventId: decodeURIComponent(match[1]),
+        modelId: decodeURIComponent(match[2]),
+      };
+    }
+    return null;
+  });
+
+  const [sessionUserId, setSessionUserId] = useState<string | null>(() => {
+    const sess = loadAuthSession();
+    return sess?.userId ?? null;
+  });
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [ownerConsoleOpen, setOwnerConsoleOpen] = useState(false);
+  const [platformAgencies, setPlatformAgencies] = useState<AgencySubscription[]>(() =>
+    loadPlatformAgencies(),
+  );
+  const [platformOwner, setPlatformOwner] = useState<PlatformOwnerAccount | null>(() =>
+    loadPlatformOwner(),
+  );
+  const [inviteRouteCode, setInviteRouteCode] = useState<string | null>(() =>
+    readInviteCodeFromUrl(),
+  );
 
   useEffect(() => {
     const syncFromHash = () => {
+      const fromUrl = readInviteCodeFromUrl();
+      if (fromUrl) {
+        setInviteRouteCode(fromUrl);
+        setClientPortal(null);
+        setCallSheetPortal(null);
+        return;
+      }
       const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+      const matchCallSheet = raw.match(/^callsheet\/([^/]+)\/([^/]+)$/);
+      if (matchCallSheet) {
+        setInviteRouteCode(null);
+        setClientPortal(null);
+        setCallSheetPortal({
+          eventId: decodeURIComponent(matchCallSheet[1]),
+          modelId: decodeURIComponent(matchCallSheet[2]),
+        });
+        return;
+      }
+      setCallSheetPortal(null);
       const matchModel = raw.match(/^package\/([^/]+)\/model\/([^/]+)$/);
       if (matchModel) {
         const pkgId = decodeURIComponent(matchModel[1]);
         const modelId = decodeURIComponent(matchModel[2]);
+        setInviteRouteCode(null);
         setClientPortal((prev) => ({
           pkgId,
           recipientId: prev?.pkgId === pkgId ? prev.recipientId : undefined,
@@ -316,6 +424,7 @@ export default function App() {
       const matchPkg = raw.match(/^package\/([^/]+)$/);
       if (matchPkg) {
         const pkgId = decodeURIComponent(matchPkg[1]);
+        setInviteRouteCode(null);
         setClientPortal((prev) => ({
           pkgId,
           recipientId: prev?.pkgId === pkgId ? prev.recipientId : undefined,
@@ -325,6 +434,24 @@ export default function App() {
     };
     window.addEventListener('hashchange', syncFromHash);
     return () => window.removeEventListener('hashchange', syncFromHash);
+  }, []);
+
+  // Real-time sync when a model confirms or reports a delay from another tab or mobile Call Sheet view
+  useEffect(() => {
+    const reloadBooking = () => {
+      setBookingState(loadBookingState());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === BOOKING_STORAGE_KEY) {
+        reloadBooking();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(BOOKING_UPDATED_EVENT, reloadBooking);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(BOOKING_UPDATED_EVENT, reloadBooking);
+    };
   }, []);
   const [clientRequests, setClientRequests] = useState<ClientRequest[]>(() => loadClientRequests());
   const [requestsInboxOpen, setRequestsInboxOpen] = useState(false);
@@ -360,8 +487,11 @@ export default function App() {
   const [usageRights, setUsageRights] = useState<UsageRightsContract[]>(() => loadUsageRights());
   const [contactsState, setContactsState] = useState<ContactsState>(() => loadContactsState());
   const [fullEditor, setFullEditor] = useState<
-    { mode: 'edit'; model: Model; tab: FullEditorTab } | { mode: 'create'; tab: FullEditorTab } | null
+    | { mode: 'edit'; model: Model; tab: FullEditorTab }
+    | { mode: 'create'; tab: FullEditorTab; initialDraft?: Partial<Model>; draftKey?: string }
+    | null
   >(null);
+  const [importUrlOpen, setImportUrlOpen] = useState(false);
   const [rightsModalTarget, setRightsModalTarget] = useState<{
     eventId?: string;
     projectId?: string;
@@ -381,6 +511,10 @@ export default function App() {
 
   useEffect(() => {
     fetchPackages().then(setPackages);
+  }, []);
+
+  useEffect(() => {
+    setBookingState((prev) => reconcileAllProjectsWithDeadlines(prev));
   }, []);
 
   useEffect(() => {
@@ -419,6 +553,16 @@ export default function App() {
     () => Array.from(new Set([CURRENT_USER, ...managementState.users.map((u) => u.name)])),
     [managementState.users],
   );
+
+  const modelCommissionsById = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [id, gov] of Object.entries(managementState.modelGovernance)) {
+      if (gov && typeof gov.commissionPct === 'number' && Number.isFinite(gov.commissionPct)) {
+        map[id] = gov.commissionPct;
+      }
+    }
+    return map;
+  }, [managementState.modelGovernance]);
 
   const handleDismissRightsAlert = (contractId: string) => {
     setUsageRights((prev) =>
@@ -569,9 +713,51 @@ export default function App() {
   );
   const complianceCount = complianceAlerts.length;
 
-  const activeUser = useMemo(
-    () => managementState.users.find((u) => u.id === managementState.activeUserId) ?? managementState.users[0],
-    [managementState.users, managementState.activeUserId],
+  const sessionUser = useMemo(
+    () => (sessionUserId ? managementState.users.find((u) => u.id === sessionUserId) ?? null : null),
+    [managementState.users, sessionUserId],
+  );
+
+  const rolesList = managementState.roles && managementState.roles.length > 0 ? managementState.roles : DEFAULT_ROLES;
+
+  const sessionUserPermissions = useMemo(
+    () => (sessionUser ? getEffectiveUserPermissions(sessionUser, rolesList) : null),
+    [sessionUser, rolesList],
+  );
+
+  const isRealAdmin = Boolean(sessionUserPermissions?.isAdmin);
+
+  const activeUser = useMemo(() => {
+    if (sessionUser && !isRealAdmin) return sessionUser;
+    return (
+      managementState.users.find((u) => u.id === managementState.activeUserId) ??
+      sessionUser ??
+      managementState.users[0]
+    );
+  }, [managementState.users, managementState.activeUserId, sessionUser, isRealAdmin]);
+
+  const effectivePermissions = useMemo(
+    () => getEffectiveUserPermissions(activeUser, rolesList),
+    [activeUser, rolesList],
+  );
+
+  const syncedLangUserRef = useRef<string | null>(null);
+  useEffect(() => {
+    const uid = activeUser?.id ?? null;
+    if (!uid || syncedLangUserRef.current === uid) return;
+    syncedLangUserRef.current = uid;
+    const preferred = readStoredLanguage(uid);
+    setLang(preferred, uid);
+  }, [activeUser?.id, setLang]);
+
+  const fallbackAdminUser = useMemo(
+    () =>
+      managementState.users.find((u) => {
+        if (u.status === 'suspended') return false;
+        const p = getEffectiveUserPermissions(u, rolesList);
+        return p.isAdmin;
+      }) ?? managementState.users.find((u) => u.status !== 'suspended') ?? managementState.users[0],
+    [managementState.users, rolesList],
   );
 
   useEffect(() => {
@@ -597,11 +783,8 @@ export default function App() {
   }, [toast]);
 
   const workingTodayIds = useMemo(
-    () =>
-      models
-        .filter((m) => m.status === 'in-town' || m.castings.some((c) => c.outcome === 'confirmed' && c.date === '2026-12-26'))
-        .map((m) => m.id),
-    [models],
+    () => getWorkingTodayIds(models, bookingState.events),
+    [models, bookingState.events],
   );
 
   const smartListCounts = useMemo<Record<SmartListId, number>>(
@@ -630,6 +813,14 @@ export default function App() {
     const sizeActive = isRangeFilterActive(filters.sizeMin, filters.sizeMax, measurementBounds.size);
     const shoeActive = isRangeFilterActive(filters.shoeMin, filters.shoeMax, measurementBounds.shoe);
     return models.filter((m) => {
+      if (effectivePermissions.moduleAccess.models === 'none') return false;
+      if (effectivePermissions.moduleAccess.models === 'assigned' && activeUser) {
+        const assignedBookerIds = managementState.modelGovernance[m.id]?.bookerIds ?? [];
+        const isAssigned =
+          assignedBookerIds.includes(activeUser.id) ||
+          m.booker.trim().toLowerCase() === activeUser.name.trim().toLowerCase();
+        if (!isAssigned) return false;
+      }
       if (activeSetId) {
         const set = sets.find((s) => s.id === activeSetId);
         if (set && !set.modelIds.includes(m.id)) return false;
@@ -694,7 +885,19 @@ export default function App() {
       }
       return true;
     });
-  }, [models, filters, measurementBounds, sets, activeSetId, activeSmartList, workingTodayIds, aiModelIdsFilter]);
+  }, [
+    models,
+    filters,
+    measurementBounds,
+    sets,
+    activeSetId,
+    activeSmartList,
+    workingTodayIds,
+    aiModelIdsFilter,
+    effectivePermissions.moduleAccess.models,
+    activeUser,
+    managementState.modelGovernance,
+  ]);
 
   const lookalikeSorted = useMemo(() => {
     if (!lookalike) return filtered;
@@ -785,14 +988,16 @@ export default function App() {
     });
   };
 
-  const createCuratedPackage = (pkg: CuratedPackage) => {
+  const createCuratedPackage = (pkg: CuratedPackage, opts?: { openEditor?: boolean }) => {
     setCuratedPackages((prev) => {
       const next = [pkg, ...prev];
       savePackagesState(next);
       return next;
     });
-    setActivePackageId(pkg.id);
-    setView('packages');
+    if (opts?.openEditor !== false) {
+      setActivePackageId(pkg.id);
+      setView('packages');
+    }
   };
 
   const createProjectCuratedPackage = (projectId: string, pkg: CuratedPackage) => {
@@ -831,26 +1036,22 @@ export default function App() {
     setToast('Package eliminato');
   };
 
-  const handleCreateCuratedFromSelection = (payload: {
-    title: string;
-    client: string;
-    projectId?: string;
-    expiresAt: string;
-    role: string;
-    note: string;
-    modelIds: string[];
-  }) => {
+  const handleCreateCuratedFromSelection = (payload: NewPackageCreatePayload): CuratedPackage => {
     const now = new Date().toISOString();
     const modelMap = new Map(models.map((m) => [m.id, m]));
+    const isEmailSent = payload.shareMode === 'email' && (payload.recipients?.length ?? 0) > 0;
     const pkg: CuratedPackage = {
       id: `pkg-${Date.now()}`,
       title: payload.title,
       client: payload.client,
       projectId: payload.projectId,
-      status: 'draft',
+      status: isEmailSent ? 'sent' : 'draft',
       expiresAt: payload.expiresAt,
+      shootStartDate: payload.shootStartDate,
+      shootEndDate: payload.shootEndDate,
+      showAvailabilityToClient: payload.showAvailabilityToClient,
       booker: CURRENT_USER,
-      emailSubject: `${settings.logoText} × ${payload.client} — ${payload.title}`,
+      emailSubject: payload.emailSubject || `${settings.logoText} × ${payload.client} — ${payload.title}`,
       emailBody:
         payload.note ||
         `Gentile Team ${payload.client},\n\ndi seguito la selezione curata per il vostro progetto.`,
@@ -861,18 +1062,28 @@ export default function App() {
           role: payload.role,
           books: { portfolio: true, digitals: true, video: Boolean(m?.videoUrl) },
           selectedPhotos: m ? m.photos.slice(0, 4) : [],
+          selectedPolasCategories: payload.selectedPolasCategories?.length
+            ? [...payload.selectedPolasCategories]
+            : undefined,
           note: '',
         };
       }),
-      recipients: [],
+      recipients: payload.recipients ?? [],
       feedbacks: [],
+      shareToken: payload.shareToken,
+      shareMode: payload.shareMode,
+      lastSentAt: isEmailSent ? now : undefined,
       createdAt: now,
       updatedAt: now,
     };
-    createCuratedPackage(pkg);
-    setCreateOpen(false);
+    createCuratedPackage(pkg, { openEditor: false });
     setSelectedIds([]);
-    setToast('Smart Package creato: pronto per la curatela e l’invio.');
+    setToast(
+      isEmailSent
+        ? `Smart Package "${pkg.title}" creato e pronto per l'invio email.`
+        : `Smart Package "${pkg.title}" creato — link pronto da copiare.`,
+    );
+    return pkg;
   };
 
   const openClientPortal = (pkgId: string, recipientId?: string) => {
@@ -1010,6 +1221,7 @@ export default function App() {
           client: req.client,
           billingClient: req.client,
           title: req.pkgTitle,
+          status: 'request',
           category: managementState.config.projectCategories[0] || 'Campaign',
           booker: CURRENT_USER,
           commissionPct: 20,
@@ -1053,11 +1265,15 @@ export default function App() {
         })),
       };
 
-      return {
+      const nextState = {
         ...prev,
         projects: nextProjects,
         events: [newEvent, ...prev.events],
       };
+      return reconcileProjectStatusFromEvents(nextState, matchedProject.id, {
+        forceFromModels: false,
+        applyDeadline: true,
+      });
     });
 
     setToast(
@@ -1094,22 +1310,30 @@ export default function App() {
   };
 
   const promoteEventToConfirmedJob = (eventId: string) => {
-    setBookingState((prev) => ({
-      ...prev,
-      events: prev.events.map((ev) => {
-        if (ev.id !== eventId) return ev;
-        const dates = getDateRange(ev.startDate, ev.endDate);
-        return {
-          ...ev,
-          type: 'job',
-          title: ev.title.replace(/opzione/i, 'Job Confermato'),
-          assignments: ev.assignments.map((a) => ({
-            ...a,
-            dayStatuses: Object.fromEntries(dates.map((d) => [d, 'confirmed' as ModelDayStatus])),
-          })),
-        };
-      }),
-    }));
+    setBookingState((prev) => {
+      const targetEvent = prev.events.find((e) => e.id === eventId);
+      const nextState = {
+        ...prev,
+        events: prev.events.map((ev) => {
+          if (ev.id !== eventId) return ev;
+          const dates = getDateRange(ev.startDate, ev.endDate);
+          return {
+            ...ev,
+            type: 'job' as BookingEvent['type'],
+            title: ev.title.replace(/opzione/i, 'Job Confermato'),
+            assignments: ev.assignments.map((a) => ({
+              ...a,
+              dayStatuses: Object.fromEntries(dates.map((d) => [d, 'confirmed' as ModelDayStatus])),
+            })),
+          };
+        }),
+      };
+      if (!targetEvent) return nextState;
+      return reconcileProjectStatusFromEvents(nextState, targetEvent.projectId, {
+        forceFromModels: true,
+        applyDeadline: true,
+      });
+    });
   };
 
   const openRightsModalForEvent = (ev: BookingEvent) => {
@@ -1286,44 +1510,386 @@ export default function App() {
     setVotes((prev) => ({ ...prev, [pkg.id]: v }));
   };
 
+  const resetDetailOverlays = () => {
+    setOpenModel(null);
+    setBookingFocus(null);
+    setActivePackageId(null);
+    setOpenPkg(null);
+    setFullEditor(null);
+    setDashCallSheet(null);
+    setDashConflictsOpen(false);
+    setDashReminderInvoiceId(null);
+    setPreviewInvoiceOpenReminder(false);
+    setEditingRightsContract(null);
+    setComplianceOpen(false);
+    setRequestsInboxOpen(false);
+    setCommandBarOpen(false);
+    setAiOpen(false);
+    setLookalikeOpen(false);
+    setProfileOpen(false);
+    setMobileMenuOpen(false);
+    setCompositOpen(false);
+    setCreateOpen(false);
+    setImportUrlOpen(false);
+  };
+
   const handleNavigate = (next: string) => {
+    if (!canUserAccessView(effectivePermissions, next)) {
+      setToast(`Accesso limitato per il ruolo ${effectivePermissions.roleName}`);
+      return;
+    }
+    resetDetailOverlays();
     if (next === 'accounting') {
       setAppMode('accounting');
+      setView('accounting');
     } else if (next === 'management') {
       setAppMode('management');
-    } else if (next !== 'settings') {
+      setView('management');
+    } else if (next === 'projects') {
       setAppMode('booking');
+      setBookingSection('projects');
+      setView('booking');
+    } else if (next === 'booking') {
+      setAppMode('booking');
+      setBookingSection('calendar');
+      setView('booking');
+    } else {
+      if (next !== 'settings') {
+        setAppMode('booking');
+      }
+      setView(next);
     }
-    setView(next);
   };
 
   const handleSwitchMode = (mode: AppMode) => {
-    setAppMode(mode);
     if (mode === 'accounting') {
+      if (!effectivePermissions.moduleAccess.accounting) {
+        setToast(`Accesso ad Accounting non abilitato per ${effectivePermissions.roleName}`);
+        return;
+      }
+      resetDetailOverlays();
+      setAppMode(mode);
       setView('accounting');
     } else if (mode === 'management') {
+      if (!effectivePermissions.moduleAccess.management) {
+        setToast(`Accesso a Management non abilitato per ${effectivePermissions.roleName}`);
+        return;
+      }
+      resetDetailOverlays();
+      setAppMode(mode);
       setView('management');
     } else {
-      setView('booking');
+      resetDetailOverlays();
+      setAppMode('booking');
+      if (effectivePermissions.moduleAccess.booking) {
+        setBookingSection('calendar');
+        setView('booking');
+        return;
+      }
+      const target = getFirstAllowedRoute({
+        ...effectivePermissions,
+        moduleAccess: {
+          ...effectivePermissions.moduleAccess,
+          dashboard: false,
+          accounting: false,
+          management: false,
+          settings: false,
+        },
+      });
+      if (target.view === 'booking') setBookingSection('calendar');
+      setView(target.view);
     }
   };
 
   const handleOpenManagementTab = (tab: ManagementTab) => {
+    if (!effectivePermissions.moduleAccess.management && !(tab === 'rbac' && effectivePermissions.isAdmin)) {
+      setToast(`Accesso a Management non abilitato per ${effectivePermissions.roleName}`);
+      return;
+    }
     setAppMode('management');
     setManagementTab(tab);
     setView('management');
   };
 
   const handleOpenCompliance = () => {
+    if (!effectivePermissions.moduleAccess.management) {
+      setToast(`Accesso a Management non abilitato per ${effectivePermissions.roleName}`);
+      return;
+    }
     setAppMode('management');
     setView('management');
     setComplianceOpen(true);
   };
 
+  const activeAgencySubscription = useMemo(() => {
+    if (sessionUserId) {
+      const byAdmin = platformAgencies.find((a) => a.adminUserId === sessionUserId);
+      if (byAdmin) return byAdmin;
+    }
+    const byName = platformAgencies.find(
+      (a) => a.agencyName.trim().toLowerCase() === (settings.name ?? '').trim().toLowerCase(),
+    );
+    return byName ?? platformAgencies.find((a) => a.isCurrentDefault) ?? platformAgencies[0] ?? null;
+  }, [platformAgencies, sessionUserId, settings.name]);
+
+  const activeAgencySuspended = Boolean(activeAgencySubscription?.status === 'suspended');
+
+  const commitPlatformAgencies = (updater: (prev: AgencySubscription[]) => AgencySubscription[]) => {
+    setPlatformAgencies((prev) => {
+      const next = updater(prev);
+      savePlatformAgencies(next);
+      return next;
+    });
+  };
+
+  const handleClaimPlatformOwner = (account: PlatformOwnerAccount) => {
+    setPlatformOwner(account);
+    savePlatformOwner(account);
+  };
+
+  const handleUpsertPlatformAgency = (agency: AgencySubscription, isNew: boolean) => {
+    commitPlatformAgencies((prev) =>
+      isNew ? [agency, ...prev] : prev.map((a) => (a.id === agency.id ? agency : a)),
+    );
+  };
+
+  const handleDeletePlatformAgency = (agencyId: string) => {
+    commitPlatformAgencies((prev) => prev.filter((a) => a.id !== agencyId));
+    setToast('Abbonamento agenzia rimosso');
+  };
+
+  const clearHashQuietly = () => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('invite');
+      url.hash = '';
+      window.history.replaceState(null, '', `${url.pathname}${url.search}`);
+    } catch {
+      // Ignore restricted iframe history errors
+    }
+  };
+
+  const handleLoginSuccess = (user: AgencyUser, remember: boolean, isDemo?: boolean) => {
+    if (activeAgencySuspended) {
+      setToast('Abbonamento agenzia sospeso. Contatta il supporto commerciale.');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    saveAuthSession({
+      userId: user.id,
+      email: user.email,
+      loggedInAt: nowIso,
+      remember,
+    });
+    setSessionUserId(user.id);
+    setInviteRouteCode(null);
+    clearHashQuietly();
+    commitManagementState((prev) => ({
+      ...prev,
+      activeUserId: user.id,
+      users: prev.users.map((u) => (u.id === user.id ? { ...u, lastLoginAt: nowIso } : u)),
+    }));
+    const nextPerms = getEffectiveUserPermissions(user, rolesList);
+    const route = getFirstAllowedRoute(nextPerms);
+    setAppMode(route.appMode);
+    setView(route.view);
+    if (route.view === 'booking') setBookingSection('calendar');
+    setToast(
+      isDemo
+        ? `Accesso demo attivo: ${user.name} (${nextPerms.roleName})`
+        : `Bentornato, ${user.name}`,
+    );
+  };
+
+  const handleActivateAgency = (payload: RegisterAgencyPayload) => {
+    const {
+      agencySubscriptionId,
+      meta,
+      adminName,
+      adminEmail,
+      passwordHash,
+      seedMode,
+      remember,
+    } = payload;
+    saveAgencyMeta(meta);
+    const nowIso = new Date().toISOString();
+    const adminId = `user-admin-${Date.now()}`;
+    const baseMgmt =
+      seedMode === 'empty' ? createEmptyManagementState() : createInitialManagementState();
+    const currentRoles = baseMgmt.roles && baseMgmt.roles.length > 0 ? baseMgmt.roles : DEFAULT_ROLES;
+    const adminRole = currentRoles.find((r) => r.isAdmin) ?? currentRoles[0];
+    const newAdmin: AgencyUser = {
+      id: adminId,
+      name: adminName,
+      email: adminEmail,
+      role: adminRole.name,
+      roleId: adminRole.id,
+      status: 'active',
+      departmentIds: baseMgmt.departments.map((d) => d.id),
+      color: '#111111',
+      maxCapacityModels: 10,
+      permissions: syncLegacyPermissionsFromGranular(
+        { moduleAccess: adminRole.moduleAccess, actions: adminRole.actions },
+        true,
+      ),
+      passwordHash,
+      lastLoginAt: nowIso,
+    };
+
+    const nextMgmt: ManagementState = {
+      ...baseMgmt,
+      users: seedMode === 'empty' ? [newAdmin] : [newAdmin, ...baseMgmt.users.filter((u) => u.email.toLowerCase() !== adminEmail.toLowerCase())],
+      activeUserId: adminId,
+    };
+
+    if (seedMode === 'empty') {
+      setSeedDisabled(true);
+      replaceModels([]);
+      setBookingState(createEmptyBookingState());
+      setCuratedPackages([]);
+      setAccountingState(createEmptyAccountingState());
+      setContactsState(createEmptyContactsState());
+      setTodosState(createEmptyTodosState());
+      setClientRequests([]);
+      setUsageRights([]);
+      setSavedSearches([]);
+      setSets([{ id: 'set-default', name: 'My List', modelIds: [] }]);
+    } else {
+      setSeedDisabled(false);
+      setBookingState(createInitialBookingState());
+      setCuratedPackages(createInitialPackages());
+      setAccountingState(createInitialAccountingState());
+      setContactsState(createInitialContactsState());
+      setTodosState(createInitialTodosState());
+    }
+
+    setManagementState(nextMgmt);
+    saveManagementState(nextMgmt);
+
+    commitPlatformAgencies((prev) =>
+      prev.map((a) =>
+        a.id === agencySubscriptionId
+          ? {
+              ...a,
+              invitePending: false,
+              activatedAt: nowIso,
+              ownerName: adminName,
+              adminUserId: adminId,
+            }
+          : a,
+      ),
+    );
+
+    const nextSettings = {
+      ...settings,
+      name: meta.agencyName,
+      logoText: meta.agencyName.toUpperCase(),
+      city: meta.country,
+    };
+    void saveSettings(nextSettings);
+
+    saveAuthSession({
+      userId: adminId,
+      email: adminEmail,
+      loggedInAt: nowIso,
+      remember,
+    });
+    setSessionUserId(adminId);
+    setInviteRouteCode(null);
+    clearHashQuietly();
+    setAppMode('booking');
+    setView('dashboard');
+    setToast(`Agenzia "${meta.agencyName}" attivata — sei collegato come Admin`);
+  };
+
+  const handleActivateInvite = ({
+    userId,
+    passwordHash,
+    remember,
+  }: {
+    userId: string;
+    passwordHash: string;
+    remember: boolean;
+  }) => {
+    const target = managementState.users.find((u) => u.id === userId);
+    if (!target) return;
+    const nowIso = new Date().toISOString();
+    commitManagementState((prev) => ({
+      ...prev,
+      activeUserId: userId,
+      users: prev.users.map((u) =>
+        u.id === userId
+          ? {
+              ...u,
+              passwordHash,
+              invitePending: false,
+              inviteActivatedAt: nowIso,
+              lastLoginAt: nowIso,
+              status: 'active',
+            }
+          : u,
+      ),
+    }));
+    saveAuthSession({
+      userId,
+      email: target.email,
+      loggedInAt: nowIso,
+      remember,
+    });
+    setSessionUserId(userId);
+    setInviteRouteCode(null);
+    clearHashQuietly();
+    const nextPerms = getEffectiveUserPermissions(target, rolesList);
+    const route = getFirstAllowedRoute(nextPerms);
+    setAppMode(route.appMode);
+    setView(route.view);
+    if (route.view === 'booking') setBookingSection('calendar');
+    setToast(`Account attivato! Benvenuto, ${target.name}`);
+  };
+
+  const handleSaveOwnProfile = (patch: Partial<AgencyUser>) => {
+    if (!sessionUserId) return;
+    commitManagementState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === sessionUserId ? { ...u, ...patch } : u)),
+    }));
+  };
+
+  const handleLogout = () => {
+    clearAuthSession();
+    setSessionUserId(null);
+    setProfileOpen(false);
+    setOpenModel(null);
+    setMobileMenuOpen(false);
+    setInviteRouteCode(null);
+    clearHashQuietly();
+    setToast('Disconnessione effettuata');
+  };
+
   const handleSelectSimulatedUser = (userId: string) => {
-    setManagementState((prev) => ({ ...prev, activeUserId: userId }));
+    if (!isRealAdmin) {
+      setToast('Solo l’Admin può simulare la vista di altri utenti.');
+      return;
+    }
     const u = managementState.users.find((x) => x.id === userId);
-    if (u) setToast(`Simulazione ruolo attiva: ${u.role} (${u.name})`);
+    if (!u) return;
+    if (u.status === 'suspended') {
+      setToast(`${u.name} è attualmente sospeso e non può accedere.`);
+      return;
+    }
+    commitManagementState((prev) => ({ ...prev, activeUserId: userId }));
+    const nextPerms = getEffectiveUserPermissions(u, rolesList);
+    if (!canUserAccessView(nextPerms, view)) {
+      const fallback = getFirstAllowedRoute(nextPerms);
+      setAppMode(fallback.appMode);
+      setView(fallback.view);
+      if (fallback.view === 'booking') setBookingSection('calendar');
+    }
+    setToast(
+      userId === sessionUserId
+        ? `Tornato al tuo profilo (${u.name})`
+        : `Modalità test attiva: ${u.name} (${nextPerms.roleName})`,
+    );
   };
 
   const commitManagementState = (updater: (prev: ManagementState) => ManagementState) => {
@@ -1679,6 +2245,142 @@ export default function App() {
     }));
   };
 
+  const handleUpsertUser = (user: AgencyUser, isNew: boolean) => {
+    commitManagementState((prev) => {
+      const currentRoles = prev.roles && prev.roles.length > 0 ? prev.roles : DEFAULT_ROLES;
+      const role = currentRoles.find((r) => r.id === user.roleId) ?? currentRoles[0];
+      const normalizedUser: AgencyUser = {
+        ...user,
+        role: role.name,
+        roleId: role.id,
+        status: user.status ?? 'active',
+        permissions: syncLegacyPermissionsFromGranular(
+          user.customPermissions ?? { moduleAccess: role.moduleAccess, actions: role.actions },
+          Boolean(role.isAdmin),
+        ),
+      };
+      return {
+        ...prev,
+        users: isNew
+          ? [...prev.users, normalizedUser]
+          : prev.users.map((u) => (u.id === normalizedUser.id ? normalizedUser : u)),
+      };
+    });
+    setToast(isNew ? `Membro team aggiunto: ${user.name}` : `Profilo aggiornato: ${user.name}`);
+  };
+
+  const handleDeleteUser = (userId: string) => {
+    let nextActiveId: string | undefined;
+    commitManagementState((prev) => {
+      const remaining = prev.users.filter((u) => u.id !== userId);
+      if (remaining.length === 0) return prev;
+      let activeId = prev.activeUserId;
+      if (activeId === userId) {
+        const nextUser =
+          remaining.find((u) => u.status !== 'suspended') ?? remaining[0];
+        activeId = nextUser.id;
+        nextActiveId = activeId;
+      }
+      return {
+        ...prev,
+        users: remaining,
+        activeUserId: activeId,
+      };
+    });
+    if (nextActiveId) {
+      const switched = managementState.users.find((u) => u.id === nextActiveId);
+      if (switched) {
+        const nextPerms = getEffectiveUserPermissions(switched, rolesList);
+        if (!canUserAccessView(nextPerms, view)) {
+          const fallback = getFirstAllowedRoute(nextPerms);
+          setAppMode(fallback.appMode);
+          setView(fallback.view);
+        }
+      }
+    }
+    setToast('Membro del team rimosso');
+  };
+
+  const handleToggleUserStatus = (userId: string) => {
+    const target = managementState.users.find((u) => u.id === userId);
+    if (!target) return;
+    const nextStatus: 'active' | 'suspended' = target.status === 'suspended' ? 'active' : 'suspended';
+    commitManagementState((prev) => {
+      const nextUsers = prev.users.map((u) =>
+        u.id === userId ? { ...u, status: nextStatus } : u,
+      );
+      let activeId = prev.activeUserId;
+      if (nextStatus === 'suspended' && activeId === userId) {
+        const nextActive =
+          nextUsers.find((u) => u.id !== userId && u.status !== 'suspended') ?? nextUsers[0];
+        activeId = nextActive.id;
+      }
+      return { ...prev, users: nextUsers, activeUserId: activeId };
+    });
+    setToast(
+      nextStatus === 'suspended'
+        ? `${target.name} sospeso`
+        : `${target.name} riattivato`,
+    );
+  };
+
+  const handleUpsertRole = (role: AgencyRoleDefinition, isNew: boolean) => {
+    commitManagementState((prev) => {
+      const currentRoles = prev.roles && prev.roles.length > 0 ? prev.roles : DEFAULT_ROLES;
+      const nextRoles = isNew
+        ? [...currentRoles, role]
+        : currentRoles.map((r) => (r.id === role.id ? role : r));
+      const nextUsers = prev.users.map((u) => {
+        if (u.roleId !== role.id) return u;
+        return {
+          ...u,
+          role: role.name,
+          permissions: syncLegacyPermissionsFromGranular(
+            u.customPermissions ?? { moduleAccess: role.moduleAccess, actions: role.actions },
+            Boolean(role.isAdmin),
+          ),
+        };
+      });
+      return {
+        ...prev,
+        roles: nextRoles,
+        users: nextUsers,
+      };
+    });
+    setToast(isNew ? `Ruolo creato: ${role.name}` : `Permessi aggiornati per ${role.name}`);
+  };
+
+  const handleDeleteRole = (roleId: string) => {
+    commitManagementState((prev) => {
+      const currentRoles = prev.roles && prev.roles.length > 0 ? prev.roles : DEFAULT_ROLES;
+      const target = currentRoles.find((r) => r.id === roleId);
+      if (!target || target.isSystem) return prev;
+      const fallbackRole = currentRoles.find((r) => r.id === 'role-booker') ?? currentRoles[0];
+      const nextRoles = currentRoles.filter((r) => r.id !== roleId);
+      const nextUsers = prev.users.map((u) => {
+        if (u.roleId !== roleId) return u;
+        return {
+          ...u,
+          roleId: fallbackRole.id,
+          role: fallbackRole.name,
+          permissions: syncLegacyPermissionsFromGranular(
+            u.customPermissions ?? {
+              moduleAccess: fallbackRole.moduleAccess,
+              actions: fallbackRole.actions,
+            },
+            Boolean(fallbackRole.isAdmin),
+          ),
+        };
+      });
+      return {
+        ...prev,
+        roles: nextRoles,
+        users: nextUsers,
+      };
+    });
+    setToast('Ruolo personalizzato eliminato');
+  };
+
   const commitAccountingState = (updater: (prev: AccountingState) => AccountingState) => {
     setAccountingState((prev) => {
       const next = updater(prev);
@@ -1721,20 +2423,34 @@ export default function App() {
   const handleToggleBillable = (txId: string) => {
     commitAccountingState((prev) => ({
       ...prev,
-      transactions: prev.transactions.map((t) =>
-        t.id === txId && !t.invoiced ? { ...t, billable: !t.billable } : t,
-      ),
+      transactions: prev.transactions.map((t) => {
+        if (t.id !== txId || t.invoiced) return t;
+        if (!isExpenseClientBillable(t)) {
+          return { ...t, billable: false };
+        }
+        return { ...t, billable: !t.billable };
+      }),
     }));
   };
 
   const handleSetAllProjectBillable = (projectId: string) => {
-    commitAccountingState((prev) => ({
+    setBookingState((prev) => ({
       ...prev,
-      transactions: prev.transactions.map((t) =>
-        t.projectId === projectId && !t.invoiced ? { ...t, billable: true } : t,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...p, markedBillable: true } : p,
       ),
     }));
-    setToast('Tutte le transazioni del progetto sono state marcate come Billable');
+    commitAccountingState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) => {
+        if (t.projectId !== projectId || t.invoiced) return t;
+        if (!isExpenseClientBillable(t)) {
+          return { ...t, billable: false };
+        }
+        return { ...t, billable: true };
+      }),
+    }));
+    setToast('Progetto spostato in Billable — pronto nella coda To Bill di Accounting');
   };
 
   const handleDeleteTransaction = (txId: string) => {
@@ -1769,6 +2485,10 @@ export default function App() {
   };
 
   const handleCreateInvoice = (invoice: Invoice, txIds: string[]) => {
+    if (!effectivePermissions.actions.confirmJobsAndInvoice) {
+      setToast('Permesso negato: il tuo ruolo non può emettere fatture.');
+      return;
+    }
     const idSet = new Set(txIds);
     commitAccountingState((prev) => ({
       ...prev,
@@ -1779,7 +2499,45 @@ export default function App() {
     }));
   };
 
+  const handleSaveClient = (client: ClientBrand, syncedContacts?: ContactPerson[]) => {
+    setContactsState((prev) => {
+      const exists = prev.clients.some((c) => c.id === client.id);
+      const nextClients = exists
+        ? prev.clients.map((c) => (c.id === client.id ? client : c))
+        : [client, ...prev.clients];
+      const nextContacts = syncedContacts
+        ? [
+            ...syncedContacts,
+            ...prev.contacts.filter((ct) => ct.clientId !== client.id),
+          ]
+        : prev.contacts;
+      return {
+        ...prev,
+        clients: nextClients,
+        contacts: nextContacts,
+      };
+    });
+  };
+
+  const handleUpdateProjectPatch = (projectId: string, patch: Partial<BookingProject>) => {
+    setBookingState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? { ...p, ...patch } : p)),
+    }));
+  };
+
   const handleConfirmInvoice = (invoiceId: string, invoiceNumber: string, issueDate: string) => {
+    const target = accountingState.invoices.find((i) => i.id === invoiceId);
+    if (target) {
+      const check = isBillingClientValid({
+        clientName: target.client,
+        clients: contactsState.clients,
+      });
+      if (!check.valid) {
+        setToast(check.reason || 'Fatturazione bloccata: anagrafica cliente incompleta nel CRM.');
+        return;
+      }
+    }
     commitAccountingState((prev) => ({
       ...prev,
       invoices: prev.invoices.map((inv) =>
@@ -1798,6 +2556,8 @@ export default function App() {
   };
 
   const handleToggleInvoicePaid = (invoiceId: string, paid: boolean, paidDate?: string) => {
+    const todayIso = getTodayRealInvoiceIso();
+    const existingTarget = accountingState.invoices.find((i) => i.id === invoiceId);
     commitAccountingState((prev) => {
       const target = prev.invoices.find((i) => i.id === invoiceId);
       const txIdSet = new Set(target?.transactionIds ?? []);
@@ -1808,7 +2568,7 @@ export default function App() {
             ? {
                 ...inv,
                 status: paid ? 'paid' : 'issued',
-                paidDate: paid ? paidDate ?? ACCOUNTING_TODAY : undefined,
+                paidDate: paid ? paidDate ?? todayIso : undefined,
               }
             : inv,
         ),
@@ -1817,7 +2577,16 @@ export default function App() {
         ),
       };
     });
-    setToast(paid ? 'Fattura segnata come Paid — saldi modelle aggiornati' : 'Fattura riportata su Not Paid');
+    if (paid) {
+      setToast('Fattura segnata come Pagata — saldi modelle aggiornati');
+    } else {
+      const isNowOverdue = existingTarget ? existingTarget.dueDate < todayIso : false;
+      setToast(
+        isNowOverdue
+          ? `Pagamento annullato — fattura spostata in Scadute (alert Dashboard riattivato)`
+          : `Pagamento annullato — fattura spostata in Emesse`,
+      );
+    }
   };
 
   const handleUpdateInvoice = (updated: Invoice) => {
@@ -1915,6 +2684,41 @@ export default function App() {
     clearBrowserContext();
   };
 
+  if (callSheetPortal) {
+    return (
+      <>
+        <PublicCallSheetView
+          eventId={callSheetPortal.eventId}
+          modelId={callSheetPortal.modelId}
+          events={bookingState.events}
+          projects={bookingState.projects}
+          models={models}
+          settings={settings}
+          showExitButton={Boolean(sessionUserId)}
+          onConfirmationUpdated={() => setBookingState(loadBookingState())}
+          onExit={() => {
+            setCallSheetPortal(null);
+            try {
+              window.history.replaceState(
+                null,
+                '',
+                `${window.location.pathname}${window.location.search}`,
+              );
+            } catch {
+              // Ignore restricted iframe history errors
+            }
+          }}
+          onToast={setToast}
+        />
+        {toast && (
+          <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[110] px-4 py-2.5 bg-[#111111] text-white text-[13px] font-medium rounded-xl shadow-2xl">
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
   if (clientPortal) {
     const portalPkg = curatedPackages.find((p) => p.id === clientPortal.pkgId);
     if (portalPkg) {
@@ -1986,6 +2790,57 @@ export default function App() {
     );
   }
 
+  if (ownerConsoleOpen) {
+    return (
+      <>
+        <PlatformOwnerConsole
+          agencies={platformAgencies}
+          ownerAccount={platformOwner}
+          onClaimOwner={handleClaimPlatformOwner}
+          onUpsertAgency={handleUpsertPlatformAgency}
+          onDeleteAgency={handleDeletePlatformAgency}
+          onOpenInviteLink={(code) => {
+            setOwnerConsoleOpen(false);
+            setInviteRouteCode(code);
+          }}
+          onClose={() => setOwnerConsoleOpen(false)}
+          onToast={setToast}
+        />
+        {toast && (
+          <div className="fixed top-6 right-6 z-[110] px-4 py-3 bg-[#111111] text-white text-[13px] font-medium rounded-xl shadow-2xl flex items-center gap-2">
+            <Plus className="w-3.5 h-3.5 text-white/60" /> {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  if (!sessionUser || inviteRouteCode || activeAgencySuspended) {
+    return (
+      <>
+        <AuthScreen
+          settings={settings}
+          users={managementState.users}
+          roles={rolesList}
+          agencies={platformAgencies}
+          activeAgencySuspended={activeAgencySuspended && !inviteRouteCode}
+          initialTab={inviteRouteCode ? 'invite' : 'login'}
+          initialInviteCode={inviteRouteCode ?? ''}
+          onLoginSuccess={handleLoginSuccess}
+          onActivateAgency={handleActivateAgency}
+          onActivateInvite={handleActivateInvite}
+          onOpenOwnerConsole={() => setOwnerConsoleOpen(true)}
+          onToast={setToast}
+        />
+        {toast && (
+          <div className="fixed top-6 right-6 z-[110] px-4 py-3 bg-[#111111] text-white text-[13px] font-medium rounded-xl shadow-2xl flex items-center gap-2">
+            <Plus className="w-3.5 h-3.5 text-white/60" /> {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
   const commonTopbarProps = {
     settings,
     activeView: view,
@@ -1995,8 +2850,13 @@ export default function App() {
     onOpenManagementTab: handleOpenManagementTab,
     onOpenCompliance: handleOpenCompliance,
     users: managementState.users,
-    activeUserId: managementState.activeUserId,
+    activeUserId: activeUser?.id ?? managementState.activeUserId,
+    sessionUserId: sessionUser.id,
+    isRealAdmin,
     onSelectSimulatedUser: handleSelectSimulatedUser,
+    onOpenProfile: () => setProfileOpen(true),
+    onLogout: handleLogout,
+    effectivePermissions,
     conflictCount,
     overdueCount,
     complianceCount,
@@ -2010,7 +2870,7 @@ export default function App() {
     <div className="flex h-screen bg-[#F8F8F7] overflow-hidden overflow-x-hidden">
       <div className="hidden md:flex shrink-0">
         <Sidebar
-          view={view}
+          view={view === 'booking' && bookingSection === 'projects' ? 'projects' : view}
           onNavigate={handleNavigate}
           onOpenAi={() => setAiOpen(true)}
           settings={settings}
@@ -2019,10 +2879,11 @@ export default function App() {
           onAccountingTab={setAccountingTab}
           managementTab={managementTab}
           onManagementTab={setManagementTab}
+          effectivePermissions={effectivePermissions}
         />
       </div>
 
-      <div className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-x-hidden">
         {view === 'dashboard' && (
           <>
             <Topbar
@@ -2032,7 +2893,7 @@ export default function App() {
                 setFilters({ ...filters, query: q });
                 if (q.trim()) setView('browser');
               }}
-              placeholder="Cerca modelle, clienti o usa ⌘K per comandi AI…"
+              placeholder={tr('Cerca modelle, clienti o usa ⌘K per comandi AI…', 'Search models, clients or press ⌘K for AI commands…')}
             />
             <DashboardView
               metrics={dashboardMetrics}
@@ -2055,14 +2916,26 @@ export default function App() {
               onOpenCallSheet={(item) => setDashCallSheet(item)}
               onOpenModel={setOpenModel}
               onOpenBooking={() => {
+                resetDetailOverlays();
                 setAppMode('booking');
+                setBookingSection('calendar');
                 setView('booking');
               }}
+              onOpenProject={(projectId) => {
+                resetDetailOverlays();
+                setAppMode('booking');
+                setBookingSection('projects');
+                setView('booking');
+                setBookingFocus({ seq: Date.now(), projectId });
+              }}
+              onMoveProjectToBillable={handleSetAllProjectBillable}
               onOpenPackages={() => {
+                resetDetailOverlays();
                 setAppMode('booking');
                 setView('packages');
               }}
               onOpenAccounting={() => {
+                resetDetailOverlays();
                 setAppMode('accounting');
                 setAccountingTab('invoices');
                 setView('accounting');
@@ -2086,7 +2959,7 @@ export default function App() {
                 setFilters({ ...filters, query: q });
                 clearBrowserContext();
               }}
-              placeholder="Cerca per nome, tag, booker, città o descrizione…"
+              placeholder={tr('Cerca per nome, tag, booker, città o descrizione…', 'Search by name, tag, booker, city or description…')}
               searchAction={
                 <button
                   onClick={() => setLookalikeOpen(true)}
@@ -2147,12 +3020,29 @@ export default function App() {
                       <Sparkles className="w-3.5 h-3.5" /> Lookalike
                     </button>
 
-                    <button
-                      onClick={() => setFullEditor({ mode: 'create', tab: 'anagrafica' })}
-                      className="flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-[12.5px] font-semibold text-white bg-[#111111] rounded-lg hover:bg-[#2A2A2A] transition-colors"
-                    >
-                      <Plus className="w-4 h-4" /> <span className="hidden sm:inline">Add New Model</span><span className="sm:hidden">New</span>
-                    </button>
+                    {effectivePermissions.actions.editModels && (
+                      <>
+                        <button
+                          onClick={() => setFullEditor({ mode: 'create', tab: 'anagrafica' })}
+                          className="flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-[12.5px] font-semibold text-white bg-[#111111] rounded-lg hover:bg-[#2A2A2A] transition-colors"
+                        >
+                          <Plus className="w-4 h-4" /> <span className="hidden sm:inline">Add New Model</span><span className="sm:hidden">New</span>
+                        </button>
+                        <button
+                          onClick={() => setImportUrlOpen(true)}
+                          className="flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-[12.5px] font-semibold text-[#111111] bg-white border border-[#E5E5E5] rounded-lg hover:border-[#111111] hover:bg-[#F8F8F7] transition-colors whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">{tr('Importa da URL Sito', 'Import from URL')}</span>
+                          <span className="sm:hidden">URL</span>
+                        </button>
+                      </>
+                    )}
+                    {effectivePermissions.moduleAccess.models === 'assigned' && (
+                      <span className="inline-flex items-center px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11.5px] font-medium">
+                        Vista limitata alle modelle assegnate a {activeUser?.name}
+                      </span>
+                    )}
 
                     {aiSummary && (
                       <button
@@ -2302,7 +3192,7 @@ export default function App() {
                       )}
                       <div className="min-w-[200px] flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <p className="font-semibold text-[#111111] truncate">
+                          <p className="font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                             AI Visual Lookalike · {lookalike.analysis.title}
                           </p>
                           {lookalike.analysis.source === 'gemini' || lookalike.rankingSource === 'gemini' ? (
@@ -2464,6 +3354,14 @@ export default function App() {
                         >
                           <Plus className="w-4 h-4" /> Add New Model
                         </button>
+                        {effectivePermissions.actions.editModels && (
+                          <button
+                            onClick={() => setImportUrlOpen(true)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#111111] text-[13px] font-semibold hover:border-[#111111]"
+                          >
+                            <Sparkles className="w-4 h-4" /> {tr('Importa da URL Sito', 'Import from URL')}
+                          </button>
+                        )}
                       </div>
                     </div>
                   ) : browserView === 'cards' ? (
@@ -2540,7 +3438,7 @@ export default function App() {
               {...commonTopbarProps}
               query={filters.query}
               onQuery={(q) => setFilters({ ...filters, query: q })}
-              placeholder="Cerca package per titolo, cliente o booker…"
+              placeholder={tr('Cerca package per titolo, cliente o booker…', 'Search packages by title, client or booker…')}
             />
             <main className="flex-1 overflow-hidden">
               <PackagesModule
@@ -2560,6 +3458,9 @@ export default function App() {
                 }}
                 onDeleteSet={deleteSet}
                 projects={bookingState.projects}
+                bookingEvents={bookingState.events}
+                clients={contactsState.clients}
+                contacts={contactsState.contacts}
                 settings={settings}
                 searchQuery={filters.query}
                 activePackageId={activePackageId}
@@ -2581,9 +3482,9 @@ export default function App() {
               {...commonTopbarProps}
               query={filters.query}
               onQuery={(q) => setFilters({ ...filters, query: q })}
-              placeholder="Cerca progetti o modelle…"
+              placeholder={tr('Cerca progetti o modelle…', 'Search projects or models…')}
             />
-            <main className="flex-1 overflow-hidden">
+            <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
               <BookingModule
                 models={models}
                 settings={settings}
@@ -2651,7 +3552,7 @@ export default function App() {
                 onUpdateAccountingTx={handleUpdateTransaction}
                 onToggleTxBillable={handleToggleBillable}
                 onSetAllProjectBillable={handleSetAllProjectBillable}
-                onDeleteAccountingTx={handleDeleteTransaction}
+                onDeleteAccountingTx={effectivePermissions.actions.deleteRecords ? handleDeleteTransaction : undefined}
                 onOpenAccounting={() => {
                   setAppMode('accounting');
                   setAccountingTab('billing');
@@ -2662,13 +3563,21 @@ export default function App() {
                 usageRights={usageRights}
                 onConfirmJobWithRights={openRightsModalForEvent}
                 clients={contactsState.clients}
+                contacts={contactsState.contacts}
                 bookerNames={bookerNames}
+                modelCommissionsById={modelCommissionsById}
                 onCreateProjectWithRights={({ project, event, rightsContracts }) => {
-                  setBookingState((prev) => ({
-                    ...prev,
-                    projects: [project, ...prev.projects],
-                    events: [event, ...prev.events],
-                  }));
+                  setBookingState((prev) => {
+                    const nextState = {
+                      ...prev,
+                      projects: [project, ...prev.projects],
+                      events: [event, ...prev.events],
+                    };
+                    return reconcileProjectStatusFromEvents(nextState, project.id, {
+                      forceFromModels: false,
+                      applyDeadline: true,
+                    });
+                  });
                   if (rightsContracts.length > 0) {
                     setUsageRights((prev) => [...rightsContracts, ...prev]);
                   }
@@ -2685,7 +3594,12 @@ export default function App() {
                 expenseCategories={managementState.config.expenseCategories}
                 usageTypes={managementState.config.usageTypes}
                 exclusivitySectors={managementState.config.exclusivitySectors}
+                clientTypes={managementState.config.clientTypes}
+                paymentTermsOptions={managementState.config.paymentTerms}
+                onSaveClient={handleSaveClient}
                 onDeleteProject={handleDeleteProject}
+                section={bookingSection}
+                onSectionChange={setBookingSection}
               />
             </main>
           </>
@@ -2697,10 +3611,10 @@ export default function App() {
               {...commonTopbarProps}
               query={filters.query}
               onQuery={(q) => setFilters({ ...filters, query: q })}
-              placeholder="Cerca transazioni, clienti o modelle…"
+              placeholder={tr('Cerca transazioni, clienti o modelle…', 'Search transactions, clients or models…')}
             />
             <main className="flex-1 overflow-hidden">
-              {activeUser?.permissions.AccessAccounting === 'NO_ACCESS' ? (
+              {!effectivePermissions.moduleAccess.accounting ? (
                 <div className="h-full flex items-center justify-center p-8">
                   <div className="max-w-md w-full rounded-2xl border border-[#E5E5E5] bg-white p-8 text-center space-y-4">
                     <div className="w-12 h-12 rounded-xl bg-red-50 text-red-600 flex items-center justify-center mx-auto font-bold text-lg">
@@ -2708,14 +3622,16 @@ export default function App() {
                     </div>
                     <h2 className="text-[17px] font-semibold text-[#111111]">Accesso ad Accounting limitato</h2>
                     <p className="text-[13px] text-[#6B6B6B]">
-                      Il ruolo simulato <strong>{activeUser.role}</strong> ({activeUser.name}) ha permesso <strong>NO ACCESS</strong> sulla policy <code>AccessAccounting</code>.
+                      Il ruolo attivo <strong>{effectivePermissions.roleName}</strong> ({activeUser?.name}) non dispone dell&apos;accesso al modulo <strong>Accounting</strong>.
                     </p>
-                    <button
-                      onClick={() => handleSelectSimulatedUser(managementState.users[0].id)}
-                      className="px-4 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A]"
-                    >
-                      Torna ad Agency Manager
-                    </button>
+                    {fallbackAdminUser && (
+                      <button
+                        onClick={() => handleSelectSimulatedUser(fallbackAdminUser.id)}
+                        className="px-4 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A]"
+                      >
+                        Torna a {fallbackAdminUser.name} (Admin)
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -2732,22 +3648,26 @@ export default function App() {
                   onProposeRenewal={setRenewalContract}
                   onDismissRightsAlert={handleDismissRightsAlert}
                   onEditRightsContract={setEditingRightsContract}
-                  onDeleteRightsContract={handleDeleteRightsContract}
+                  onDeleteRightsContract={effectivePermissions.actions.deleteRecords ? handleDeleteRightsContract : undefined}
                   onAddTransaction={handleAddTransaction}
                   onUpdateTransaction={handleUpdateTransaction}
-                  onDeleteTransaction={handleDeleteTransaction}
+                  onDeleteTransaction={effectivePermissions.actions.deleteRecords ? handleDeleteTransaction : undefined}
                   onToggleBillable={handleToggleBillable}
                   onToggleClientPaid={handleToggleClientPaid}
                   onCreateInvoice={handleCreateInvoice}
                   onConfirmInvoice={handleConfirmInvoice}
                   onToggleInvoicePaid={handleToggleInvoicePaid}
                   onUpdateInvoice={handleUpdateInvoice}
-                  onDeleteInvoice={handleDeleteInvoice}
+                  onDeleteInvoice={effectivePermissions.actions.deleteRecords ? handleDeleteInvoice : undefined}
                   onCreateModelPayment={handleCreateModelPayment}
                   onUpdateModelPayment={handleUpdateModelPayment}
-                  onDeleteModelPayment={handleDeleteModelPayment}
+                  onDeleteModelPayment={effectivePermissions.actions.deleteRecords ? handleDeleteModelPayment : undefined}
                   expenseCategories={managementState.config.expenseCategories}
                   paymentTermsOptions={managementState.config.paymentTerms}
+                  clientTypes={managementState.config.clientTypes}
+                  modelCommissionsById={modelCommissionsById}
+                  onSaveClient={handleSaveClient}
+                  onUpdateProject={handleUpdateProjectPatch}
                   onToast={setToast}
                 />
               )}
@@ -2761,7 +3681,7 @@ export default function App() {
               {...commonTopbarProps}
               query={filters.query}
               onQuery={(q) => setFilters({ ...filters, query: q })}
-              placeholder="Cerca brand, contatti referenti o mother agency…"
+              placeholder={tr('Cerca brand, contatti referenti o mother agency…', 'Search brands, contacts or mother agencies…')}
             />
             <main className="flex-1 overflow-hidden">
               <ContactsModule
@@ -2771,25 +3691,7 @@ export default function App() {
                 exclusivitySectors={managementState.config.exclusivitySectors}
                 clientTypes={managementState.config.clientTypes}
                 focusTarget={contactsFocus}
-                onSaveClient={(client: ClientBrand, syncedContacts?: ContactPerson[]) => {
-                  setContactsState((prev) => {
-                    const exists = prev.clients.some((c) => c.id === client.id);
-                    const nextClients = exists
-                      ? prev.clients.map((c) => (c.id === client.id ? client : c))
-                      : [client, ...prev.clients];
-                    const nextContacts = syncedContacts
-                      ? [
-                          ...syncedContacts,
-                          ...prev.contacts.filter((ct) => ct.clientId !== client.id),
-                        ]
-                      : prev.contacts;
-                    return {
-                      ...prev,
-                      clients: nextClients,
-                      contacts: nextContacts,
-                    };
-                  });
-                }}
+                onSaveClient={handleSaveClient}
                 onDeleteClient={(clientId) => {
                   setContactsState((prev) => ({
                     ...prev,
@@ -2845,50 +3747,78 @@ export default function App() {
               {...commonTopbarProps}
               query={filters.query}
               onQuery={(q) => setFilters({ ...filters, query: q })}
-              placeholder="Cerca modelle, mother agency o booker…"
+              placeholder={tr('Cerca modelle, mother agency o booker…', 'Search models, mother agencies or bookers…')}
             />
             <main className="flex-1 overflow-hidden">
-              <ManagementModule
-                management={managementState}
-                models={models}
-                accounting={accountingState}
-                booking={bookingState}
-                settings={settings}
-                activeTab={managementTab}
-                configSection={configSection}
-                onTabChange={setManagementTab}
-                onConfigSectionChange={setConfigSection}
-                searchQuery={filters.query}
-                complianceOpen={complianceOpen}
-                onComplianceOpenChange={setComplianceOpen}
-                onUpdateModelGovernance={handleUpdateModelGovernance}
-                onUpdateModelBoard={(modelId, board: Board) => {
-                  const target = models.find((m) => m.id === modelId);
-                  if (!target) return;
-                  const nextModel: Model = { ...target, division: board };
-                  updateModel(nextModel);
-                  if (openModel?.id === modelId) setOpenModel(nextModel);
-                }}
-                onCreateDepartment={handleCreateDepartment}
-                onUpdateDivisions={handleUpdateDivisions}
-                onUpdateConfig={handleUpdateConfig}
-                onRenameConfigItem={handleRenameConfigItem}
-                onSelectSimulatedUser={handleSelectSimulatedUser}
-                onUpdatePermission={handleUpdatePermission}
-                onToggleUserDepartment={handleToggleUserDepartment}
-                onOpenModelDocs={(targetModel, highlightDocTypes) => {
-                  setComplianceOpen(false);
-                  setAppMode('booking');
-                  setView('browser');
-                  setOpenModel(targetModel);
-                  setDrawerTabRequest({ seq: Date.now(), tab: 'docs' });
-                  setSentinelReturn({
-                    modelId: targetModel.id,
-                    highlightDocTypes: highlightDocTypes ?? [],
-                  });
-                }}
-                onToast={setToast}
-              />
+              {!effectivePermissions.moduleAccess.management ? (
+                <div className="h-full flex items-center justify-center p-8">
+                  <div className="max-w-md w-full rounded-2xl border border-[#E5E5E5] bg-white p-8 text-center space-y-4">
+                    <div className="w-12 h-12 rounded-xl bg-red-50 text-red-600 flex items-center justify-center mx-auto font-bold text-lg">
+                      !
+                    </div>
+                    <h2 className="text-[17px] font-semibold text-[#111111]">Accesso a Management limitato</h2>
+                    <p className="text-[13px] text-[#6B6B6B]">
+                      Il ruolo attivo <strong>{effectivePermissions.roleName}</strong> ({activeUser?.name}) non ha accesso alla sezione <strong>Management &amp; Governance</strong>.
+                    </p>
+                    {fallbackAdminUser && (
+                      <button
+                        onClick={() => handleSelectSimulatedUser(fallbackAdminUser.id)}
+                        className="px-4 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A]"
+                      >
+                        Torna a {fallbackAdminUser.name} (Admin)
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <ManagementModule
+                  management={managementState}
+                  models={models}
+                  accounting={accountingState}
+                  booking={bookingState}
+                  settings={settings}
+                  activeTab={managementTab}
+                  configSection={configSection}
+                  onTabChange={setManagementTab}
+                  onConfigSectionChange={setConfigSection}
+                  searchQuery={filters.query}
+                  complianceOpen={complianceOpen}
+                  onComplianceOpenChange={setComplianceOpen}
+                  onUpdateModelGovernance={handleUpdateModelGovernance}
+                  onUpdateModelBoard={(modelId, board: Board) => {
+                    const target = models.find((m) => m.id === modelId);
+                    if (!target) return;
+                    const nextModel: Model = { ...target, division: board };
+                    updateModel(nextModel);
+                    if (openModel?.id === modelId) setOpenModel(nextModel);
+                  }}
+                  onCreateDepartment={handleCreateDepartment}
+                  onUpdateDivisions={handleUpdateDivisions}
+                  onUpdateConfig={handleUpdateConfig}
+                  onRenameConfigItem={handleRenameConfigItem}
+                  onSelectSimulatedUser={handleSelectSimulatedUser}
+                  onUpdatePermission={handleUpdatePermission}
+                  onToggleUserDepartment={handleToggleUserDepartment}
+                  onUpsertUser={handleUpsertUser}
+                  onDeleteUser={handleDeleteUser}
+                  onToggleUserStatus={handleToggleUserStatus}
+                  onUpsertRole={handleUpsertRole}
+                  onDeleteRole={handleDeleteRole}
+                  onOpenModelDocs={(targetModel, highlightDocTypes) => {
+                    setComplianceOpen(false);
+                    setAppMode('booking');
+                    setView('browser');
+                    setOpenModel(targetModel);
+                    setDrawerTabRequest({ seq: Date.now(), tab: 'docs' });
+                    setSentinelReturn({
+                      modelId: targetModel.id,
+                      highlightDocTypes: highlightDocTypes ?? [],
+                    });
+                  }}
+                  onOpenSubtypes={() => setSettingsSubtypesOpen(true)}
+                  onToast={setToast}
+                />
+              )}
             </main>
           </>
         )}
@@ -2899,32 +3829,75 @@ export default function App() {
               {...commonTopbarProps}
               query=""
               onQuery={() => {}}
-              placeholder="Cerca nelle impostazioni…"
+              placeholder={tr('Cerca nelle impostazioni…', 'Search settings…')}
             />
             <main className="flex-1 overflow-y-auto">
-              <SettingsView
-                settings={settings}
-                onSave={saveSettings}
-                subtypes={bookingState.subtypes}
-                onOpenSubtypes={() => setSettingsSubtypesOpen(true)}
-                onExportDatabase={() => {
-                  const payload = buildDatabaseBackupPayload({
-                    agencySettings: settings,
-                    models,
-                    booking: bookingState,
-                    curatedPackages,
-                    accounting: accountingState,
-                    management: managementState,
-                    contacts: contactsState,
-                    clientRequests,
-                    usageRights,
-                    todos: todosState,
-                    savedSearches,
-                    sets,
-                  });
-                  downloadDatabaseJson(payload);
-                  setToast('Backup JSON del database esportato');
-                }}
+              {!effectivePermissions.moduleAccess.settings ? (
+                <div className="h-full flex items-center justify-center p-8">
+                  <div className="max-w-md w-full rounded-2xl border border-[#E5E5E5] bg-white p-8 text-center space-y-4">
+                    <div className="w-12 h-12 rounded-xl bg-red-50 text-red-600 flex items-center justify-center mx-auto font-bold text-lg">
+                      !
+                    </div>
+                    <h2 className="text-[17px] font-semibold text-[#111111]">Impostazioni riservate ad Admin</h2>
+                    <p className="text-[13px] text-[#6B6B6B]">
+                      Il ruolo attivo <strong>{effectivePermissions.roleName}</strong> ({activeUser?.name}) non può modificare le configurazioni di agenzia.
+                    </p>
+                    {fallbackAdminUser && (
+                      <button
+                        onClick={() => handleSelectSimulatedUser(fallbackAdminUser.id)}
+                        className="px-4 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A]"
+                      >
+                        Torna a {fallbackAdminUser.name} (Admin)
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {effectivePermissions.isAdmin && (
+                    <div className="max-w-[780px] mx-auto px-4 sm:px-6 pt-5 sm:pt-6">
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-white px-4 py-3">
+                        <div>
+                          <div className="text-[13px] font-semibold text-[#111111]">Team, Ruoli &amp; Permessi</div>
+                          <div className="text-[11.5px] text-[#6B6B6B]">
+                            Gestisci dipendenti, ruoli personalizzati e matrice permessi ({managementState.users.length} membri · {rolesList.length} ruoli).
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => handleOpenManagementTab('rbac')}
+                          className="px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] transition-colors whitespace-nowrap"
+                        >
+                          Apri Team &amp; Permessi
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <SettingsView
+                    settings={settings}
+                    onSave={saveSettings}
+                    isAdmin={effectivePermissions.isAdmin}
+                    onExportDatabase={
+                      effectivePermissions.actions.exportData
+                        ? () => {
+                            const payload = buildDatabaseBackupPayload({
+                              agencySettings: settings,
+                              models,
+                              booking: bookingState,
+                              curatedPackages,
+                              accounting: accountingState,
+                              management: managementState,
+                              contacts: contactsState,
+                              clientRequests,
+                              usageRights,
+                              todos: todosState,
+                              savedSearches,
+                              sets,
+                            });
+                            downloadDatabaseJson(payload);
+                            setToast('Backup JSON del database esportato');
+                          }
+                        : undefined
+                    }
                 onImportDatabase={async (file) => {
                   try {
                     const raw = await file.text();
@@ -2981,6 +3954,8 @@ export default function App() {
                   window.location.reload();
                 }}
               />
+                </>
+              )}
             </main>
           </>
         )}
@@ -3032,29 +4007,38 @@ export default function App() {
         onRestoreRightsAlert={handleRestoreRightsAlert}
         onEditRightsContract={setEditingRightsContract}
         onDeleteRightsContract={handleDeleteRightsContract}
-        onEditModel={(m, tab) => setFullEditor({ mode: 'edit', model: m, tab: tab ?? 'anagrafica' })}
+        onEditModel={
+          effectivePermissions.actions.editModels
+            ? (m, tab) => setFullEditor({ mode: 'edit', model: m, tab: tab ?? 'anagrafica' })
+            : undefined
+        }
         onUpdateModel={(nextModel) => {
           updateModel(nextModel);
           setOpenModel((prev) => (prev && prev.id === nextModel.id ? nextModel : prev));
         }}
-        onDeleteModel={(id) => {
-          deleteModel(id);
-          setOpenModel(null);
-          setSelectedIds((prev) => prev.filter((x) => x !== id));
-          setManagementState((prev) => {
-            const nextGov = { ...prev.modelGovernance };
-            delete nextGov[id];
-            return {
-              ...prev,
-              modelGovernance: nextGov,
-              websiteDivisions: prev.websiteDivisions.map((d) => ({
-                ...d,
-                modelIds: d.modelIds.filter((mid) => mid !== id),
-              })),
-            };
-          });
-          setToast('Modella eliminata dal roster');
-        }}
+        canViewBankDetails={effectivePermissions.actions.viewModelBankDetails}
+        onDeleteModel={
+          effectivePermissions.actions.deleteRecords
+            ? (id) => {
+                deleteModel(id);
+                setOpenModel(null);
+                setSelectedIds((prev) => prev.filter((x) => x !== id));
+                setManagementState((prev) => {
+                  const nextGov = { ...prev.modelGovernance };
+                  delete nextGov[id];
+                  return {
+                    ...prev,
+                    modelGovernance: nextGov,
+                    websiteDivisions: prev.websiteDivisions.map((d) => ({
+                      ...d,
+                      modelIds: d.modelIds.filter((mid) => mid !== id),
+                    })),
+                  };
+                });
+                setToast('Modella eliminata dal roster');
+              }
+            : undefined
+        }
         checklistItems={managementState.config.checklistItems}
         checklistState={openModel ? managementState.modelGovernance[openModel.id]?.checklist ?? {} : {}}
         onToggleChecklistItem={handleToggleChecklistItem}
@@ -3087,6 +4071,7 @@ export default function App() {
         bookingEvents={bookingState.events}
         bookingProjects={bookingState.projects}
         accountingTransactions={accountingState.transactions}
+        agencySettings={settings}
       />
 
       {aiOpen && (
@@ -3168,8 +4153,17 @@ export default function App() {
           models={models}
           selectedModelIds={selectedIds}
           projects={bookingState.projects}
+          bookingEvents={bookingState.events}
+          clients={contactsState.clients}
+          contacts={contactsState.contacts}
+          agencyName={settings.logoText || settings.name}
           onClose={() => setCreateOpen(false)}
           onCreate={handleCreateCuratedFromSelection}
+          onOpenClientPortal={(pkgId) => openClientPortal(pkgId)}
+          onOpenEditor={(pkgId) => {
+            setActivePackageId(pkgId);
+            setView('packages');
+          }}
         />
       )}
 
@@ -3207,7 +4201,11 @@ export default function App() {
                     <AdaptiveCoverImg src={m.cover} alt={m.name} className="w-full aspect-[3/4]" />
                     <div className="p-3">
                       <p className="text-[13px] font-semibold text-[#111111]">{m.name}</p>
-                      <p className="text-[11px] text-[#6B6B6B]">{m.heightCm} cm · {m.bust}–{m.waist}–{m.hips} · Scarpa {m.shoe}</p>
+                      <p className="text-[11px] text-[#6B6B6B]">
+                        {m.heightCm} cm · {m.bust}–{m.waist}–{m.hips}
+                        {m.sizes?.it ? ` · ${formatClothingSizeFull(m.sizes.it, m.division)}` : ''}
+                        {m.shoe ? ` · Scarpa ${formatShoeSizeFull(m.shoe)}` : ''}
+                      </p>
                       <p className="text-[10.5px] text-[#8A8A8A] mt-0.5">{m.eyes} · {m.hair} ({m.hairstyle}) · {formatBoardDepartmentBadge(m)}</p>
                       <p className="text-[10px] text-[#B0B0B0] mt-1">{m.tags.join(' · ')}</p>
                     </div>
@@ -3243,10 +4241,24 @@ export default function App() {
         usageRights={usageRights}
         onClose={() => setCommandBarOpen(false)}
         onNavigateView={(next) => {
-          if (next === 'accounting') setAppMode('accounting');
-          else if (next === 'management') setAppMode('management');
-          else if (next !== 'settings') setAppMode('booking');
-          setView(next);
+          if (next === 'accounting') {
+            setAppMode('accounting');
+            setView('accounting');
+          } else if (next === 'management') {
+            setAppMode('management');
+            setView('management');
+          } else if (next === 'projects') {
+            setAppMode('booking');
+            setBookingSection('projects');
+            setView('booking');
+          } else if (next === 'booking') {
+            setAppMode('booking');
+            setBookingSection('calendar');
+            setView('booking');
+          } else {
+            if (next !== 'settings') setAppMode('booking');
+            setView(next);
+          }
         }}
         onOpenModel={setOpenModel}
         onOpenModelsInBrowser={(modelIds, label) => {
@@ -3380,11 +4392,12 @@ export default function App() {
             bankAccount={bank}
             settings={settings}
             projects={bookingState.projects}
+            contactsClients={contactsState.clients}
             initialShowReminder={previewInvoiceOpenReminder}
             onConfirmInvoice={handleConfirmInvoice}
             onTogglePaid={handleToggleInvoicePaid}
             onUpdateInvoice={handleUpdateInvoice}
-            onDeleteInvoice={handleDeleteInvoice}
+            onDeleteInvoice={effectivePermissions.actions.deleteRecords ? handleDeleteInvoice : undefined}
             onClose={() => {
               setDashReminderInvoiceId(null);
               setPreviewInvoiceOpenReminder(false);
@@ -3474,6 +4487,7 @@ export default function App() {
           model={models.find((m) => m.id === renewalContract.modelId)}
           agencyName={settings.name}
           bookerName={activeUser?.name ?? CURRENT_USER}
+          emailSignature={settings.emailSignature}
           onSend={(via, extensionMonths, proposedFeeEur) => {
             const targetId = renewalContract.id;
             const targetClient = renewalContract.client;
@@ -3508,10 +4522,16 @@ export default function App() {
 
       {fullEditor && (
         <ModelProfileEditor
-          key={fullEditor.mode === 'create' ? 'create-new-model' : `edit-${fullEditor.model.id}`}
+          key={
+            fullEditor.mode === 'create'
+              ? `create-new-model-${fullEditor.draftKey ?? 'blank'}`
+              : `edit-${fullEditor.model.id}`
+          }
           mode={fullEditor.mode}
           model={fullEditor.mode === 'edit' ? fullEditor.model : null}
           initialTab={fullEditor.tab}
+          initialDraft={fullEditor.mode === 'create' ? fullEditor.initialDraft : undefined}
+          onOpenImportFromUrl={fullEditor.mode === 'create' ? () => setImportUrlOpen(true) : undefined}
           departments={managementState.departments}
           motherAgencies={contactsState.motherAgencies}
           bookerNames={bookerNames}
@@ -3620,8 +4640,29 @@ export default function App() {
         />
       )}
 
+      {importUrlOpen && (
+        <ImportModelFromUrlModal
+          open={importUrlOpen}
+          onClose={() => setImportUrlOpen(false)}
+          onConfirmDraft={(draft) => {
+            setFullEditor({
+              mode: 'create',
+              tab: 'anagrafica',
+              initialDraft: draft,
+              draftKey: `url-${Date.now()}`,
+            });
+            setToast(
+              tr(
+                `Dati importati per "${draft.name || 'nuova modella'}": verifica e salva la scheda.`,
+                `Data imported for "${draft.name || 'new model'}": review and save the profile.`,
+              ),
+            );
+          }}
+        />
+      )}
+
       <MobileBottomNav
-        activeView={view}
+        activeView={view === 'booking' && bookingSection === 'projects' ? 'projects' : view}
         appMode={appMode}
         onNavigate={handleNavigate}
         onSwitchMode={handleSwitchMode}
@@ -3633,7 +4674,7 @@ export default function App() {
         open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
         settings={settings}
-        activeView={view}
+        activeView={view === 'booking' && bookingSection === 'projects' ? 'projects' : view}
         appMode={appMode}
         onNavigate={handleNavigate}
         onSwitchMode={handleSwitchMode}
@@ -3646,17 +4687,32 @@ export default function App() {
         onOpenClientRequests={() => setRequestsInboxOpen(true)}
         onOpenCompliance={handleOpenCompliance}
         users={managementState.users}
-        activeUserId={managementState.activeUserId}
+        activeUserId={activeUser?.id ?? managementState.activeUserId}
+        isRealAdmin={isRealAdmin}
         onSelectSimulatedUser={handleSelectSimulatedUser}
+        onOpenProfile={() => setProfileOpen(true)}
+        onLogout={handleLogout}
+        effectivePermissions={effectivePermissions}
         conflictCount={conflictCount}
         overdueCount={overdueCount}
         complianceCount={complianceCount}
         clientRequestsCount={pendingClientRequestsCount}
       />
 
+      {profileOpen && sessionUser && (
+        <ProfileSecurityModal
+          open={profileOpen}
+          user={sessionUser}
+          roleName={sessionUserPermissions?.roleName ?? sessionUser.role}
+          onClose={() => setProfileOpen(false)}
+          onSaveProfile={handleSaveOwnProfile}
+          onToast={setToast}
+        />
+      )}
+
       {toast && (
         <div className="fixed top-16 md:top-6 right-4 md:right-6 left-4 md:left-auto z-[70] px-4 py-3 bg-[#111111] text-white text-[13px] font-medium rounded-xl shadow-2xl flex items-center gap-2">
-          <Plus className="w-3.5 h-3.5 text-white/60 shrink-0" /> <span className="truncate">{toast}</span>
+          <Plus className="w-3.5 h-3.5 text-white/60 shrink-0" /> <span className="whitespace-normal break-words">{toast}</span>
         </div>
       )}
     </div>

@@ -6,12 +6,14 @@ import {
   type UsageRightsContract,
 } from '../lib/usageRightsTypes';
 import type { Model } from '../lib/types';
+import { useI18n } from '../lib/i18n';
 
 interface Props {
   contract: UsageRightsContract;
   model?: Model;
   agencyName: string;
   bookerName: string;
+  emailSignature?: string;
   onSend: (via: 'Email' | 'WhatsApp', extensionMonths: 6 | 12, proposedFeeEur: number) => void;
   onClose: () => void;
 }
@@ -21,9 +23,11 @@ export default function RenewalEmailModal({
   model,
   agencyName,
   bookerName,
+  emailSignature,
   onSend,
   onClose,
 }: Props) {
+  const { t, lang, fmt } = useI18n();
   const [extensionMonths, setExtensionMonths] = useState<6 | 12>(6);
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -38,12 +42,14 @@ export default function RenewalEmailModal({
       extensionMonths,
       agencyName,
       bookerName,
+      emailSignature,
+      lang,
     });
     setSubject(draft.subject);
     setBody(draft.body);
     setProposedFeeEur(draft.proposedFeeEur);
     setWhatsappText(draft.whatsappText);
-  }, [contract, model, extensionMonths, agencyName, bookerName]);
+  }, [contract, model, extensionMonths, agencyName, bookerName, emailSignature, lang]);
 
   const copyAll = () => {
     navigator.clipboard?.writeText(`${subject}\n\n${body}`).catch(() => {});
@@ -62,10 +68,10 @@ export default function RenewalEmailModal({
             </span>
             <div>
               <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A]">
-                AI Renewal &amp; Upsell Email Generator
+                {t.ai.renewalSubtitle}
               </p>
               <h2 className="text-[16px] font-semibold text-[#111111] tracking-tight">
-                Proponi Rinnovo — {contract.client}
+                {t.ai.renewalTitle} — {contract.client}
               </h2>
             </div>
           </div>
@@ -79,10 +85,10 @@ export default function RenewalEmailModal({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3">
             <div>
               <p className="text-[12px] font-semibold text-amber-900">
-                {contract.campaignTitle} · {model?.name ?? 'Modella'}
+                {contract.campaignTitle} · {model?.name ?? t.common.model}
               </p>
               <p className="text-[11px] text-amber-800">
-                Scadenza attuale: <strong>{formatItalianShortDate(contract.expirationDate)}</strong> ·{' '}
+                {t.ai.currentExpiry} <strong>{formatItalianShortDate(contract.expirationDate)}</strong> ·{' '}
                 {contract.territory}
               </p>
             </div>
@@ -97,7 +103,7 @@ export default function RenewalEmailModal({
                       : 'text-amber-900 hover:bg-amber-50'
                   }`}
                 >
-                  +{m} mesi
+                  {fmt(t.ai.monthsPlus, { n: m })}
                 </button>
               ))}
             </div>
@@ -105,7 +111,7 @@ export default function RenewalEmailModal({
 
           <div className="space-y-1.5">
             <label className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-              Oggetto Email
+              {t.ai.emailSubject}
             </label>
             <input
               value={subject}
@@ -116,7 +122,7 @@ export default function RenewalEmailModal({
 
           <div className="space-y-1.5">
             <label className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-              Testo Proposta (modificabile)
+              {t.ai.emailBodyEditable}
             </label>
             <textarea
               value={body}
@@ -128,7 +134,7 @@ export default function RenewalEmailModal({
 
           <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-3">
             <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-1">
-              Anteprima WhatsApp rapida
+              {t.ai.whatsappPreview}
             </p>
             <p className="text-[11.5px] text-[#525252] leading-snug">{whatsappText}</p>
           </div>
@@ -141,7 +147,7 @@ export default function RenewalEmailModal({
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111]"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? 'Copiato!' : 'Copia testo'}
+            {copied ? t.common.copied : t.common.copyText}
           </button>
 
           <div className="flex items-center gap-2">
@@ -149,13 +155,13 @@ export default function RenewalEmailModal({
               onClick={() => onSend('WhatsApp', extensionMonths, proposedFeeEur)}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-[12px] font-semibold hover:bg-emerald-700"
             >
-              <MessageCircle className="w-3.5 h-3.5" /> Invia WhatsApp
+              <MessageCircle className="w-3.5 h-3.5" /> {t.ai.sendWhatsApp}
             </button>
             <button
               onClick={() => onSend('Email', extensionMonths, proposedFeeEur)}
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A]"
             >
-              <Mail className="w-3.5 h-3.5" /> Invia Email Rinnovo
+              <Mail className="w-3.5 h-3.5" /> {t.ai.sendRenewalEmail}
             </button>
           </div>
         </div>

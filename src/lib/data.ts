@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { isSupabaseConfigured, supabase } from './supabase';
+import { SEED_AGENCY_SETTINGS } from './seedData';
 import {
+  AGENCY_PROFILE_STORAGE_KEY,
   EYE_COLORS,
   HAIR_COLORS,
   HAIRSTYLES,
@@ -415,28 +417,90 @@ interface RawModel {
   last_updated?: string;
 }
 
+const DEFAULT_AGENCY_SETTINGS: AgencySettings = {
+  name: SEED_AGENCY_SETTINGS.name,
+  city: SEED_AGENCY_SETTINGS.city,
+  logoText: SEED_AGENCY_SETTINGS.logo_text,
+  logoUrl: undefined,
+  logoNegativeUrl: undefined,
+  accentColor: SEED_AGENCY_SETTINGS.accent_color,
+  website: SEED_AGENCY_SETTINGS.website,
+  email: SEED_AGENCY_SETTINGS.email,
+  phone: SEED_AGENCY_SETTINGS.phone,
+  legalName: SEED_AGENCY_SETTINGS.legalName,
+  vatNumber: SEED_AGENCY_SETTINGS.vatNumber,
+  taxCode: SEED_AGENCY_SETTINGS.taxCode,
+  legalAddress: SEED_AGENCY_SETTINGS.legalAddress,
+  postalCode: SEED_AGENCY_SETTINGS.postalCode,
+  country: SEED_AGENCY_SETTINGS.country,
+  sdiCode: SEED_AGENCY_SETTINGS.sdiCode,
+  pec: SEED_AGENCY_SETTINGS.pec,
+  bankName: SEED_AGENCY_SETTINGS.bankName,
+  accountHolder: SEED_AGENCY_SETTINGS.accountHolder,
+  iban: SEED_AGENCY_SETTINGS.iban,
+  bic: SEED_AGENCY_SETTINGS.bic,
+  emailSignature: SEED_AGENCY_SETTINGS.emailSignature,
+};
+
+function mergeAgencySettings(raw?: Record<string, any> | null): AgencySettings {
+  if (!raw) return { ...DEFAULT_AGENCY_SETTINGS };
+  return {
+    ...DEFAULT_AGENCY_SETTINGS,
+    ...raw,
+    name: raw.name ?? DEFAULT_AGENCY_SETTINGS.name,
+    city: raw.city ?? DEFAULT_AGENCY_SETTINGS.city,
+    logoText: raw.logoText ?? raw.logo_text ?? DEFAULT_AGENCY_SETTINGS.logoText,
+    logoUrl: (raw.logoUrl ?? raw.logo_url) || undefined,
+    logoNegativeUrl: (raw.logoNegativeUrl ?? raw.logo_negative_url) || undefined,
+    publicAppUrl: (raw.publicAppUrl ?? raw.public_app_url) || undefined,
+    accentColor: raw.accentColor ?? raw.accent_color ?? DEFAULT_AGENCY_SETTINGS.accentColor,
+  };
+}
+
+function readLocalAgencyProfile(): AgencySettings | null {
+  try {
+    const raw = localStorage.getItem(AGENCY_PROFILE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return mergeAgencySettings(parsed);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function writeLocalAgencyProfile(settings: AgencySettings): void {
+  try {
+    localStorage.setItem(AGENCY_PROFILE_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 export function useAgencySettings() {
-  const [settings, setSettings] = useState<AgencySettings>({
-    name: 'MAISON NOVA Management',
-    city: 'Milano',
-    logoText: 'NOVA',
-    logoUrl: undefined,
-    accentColor: '#111111',
-  });
+  const [settings, setSettings] = useState<AgencySettings>(
+    () => readLocalAgencyProfile() ?? { ...DEFAULT_AGENCY_SETTINGS },
+  );
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      const localProfile = readLocalAgencyProfile();
+      if (localProfile) {
+        if (!cancelled) {
+          setSettings(localProfile);
+          setLoading(false);
+        }
+        return;
+      }
       const { data } = await supabase.from('agency_settings').select('*').eq('id', 1).maybeSingle();
       if (!cancelled && data) {
-        setSettings({
-          name: data.name,
-          city: data.city,
-          logoText: data.logo_text,
-          logoUrl: data.logo_url || undefined,
-          accentColor: data.accent_color,
-        });
+        const merged = mergeAgencySettings(data);
+        setSettings(merged);
+        writeLocalAgencyProfile(merged);
       }
       if (!cancelled) setLoading(false);
     })();
@@ -448,18 +512,26 @@ export function useAgencySettings() {
   const save = async (next: AgencySettings) => {
     const cleaned: AgencySettings = {
       ...next,
+      name: next.name.trim() || DEFAULT_AGENCY_SETTINGS.name,
+      city: next.city.trim(),
+      logoText: (next.logoText || next.name || DEFAULT_AGENCY_SETTINGS.logoText).trim(),
       logoUrl: next.logoUrl || undefined,
+      logoNegativeUrl: next.logoNegativeUrl || undefined,
+      publicAppUrl: next.publicAppUrl?.trim() || undefined,
+      accentColor: next.accentColor || '#111111',
     };
     setSettings(cleaned);
+    writeLocalAgencyProfile(cleaned);
     await supabase.from('agency_settings').upsert({
+      ...cleaned,
       id: 1,
-      name: cleaned.name,
-      city: cleaned.city,
-      logoText: cleaned.logoText,
       logo_text: cleaned.logoText,
       logoUrl: cleaned.logoUrl ?? null,
       logo_url: cleaned.logoUrl ?? null,
-      accentColor: cleaned.accentColor,
+      logoNegativeUrl: cleaned.logoNegativeUrl ?? null,
+      logo_negative_url: cleaned.logoNegativeUrl ?? null,
+      publicAppUrl: cleaned.publicAppUrl ?? null,
+      public_app_url: cleaned.publicAppUrl ?? null,
       accent_color: cleaned.accentColor,
       updated_at: new Date().toISOString(),
     });

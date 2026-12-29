@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Plus, Search, ShieldAlert, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Mail, Plus, Search, Send, ShieldAlert, Trash2, UserPlus, X } from 'lucide-react';
 import {
   CONTACT_DIRECTORY,
+  buildPackageMailtoUrl,
+  buildPackageShareUrl,
   createTrackingToken,
   type CuratedPackage,
   type PackageRecipient,
 } from '../../lib/packageTypes';
+import type { ClientBrand, ContactPerson } from '../../lib/contactsTypes';
 import {
   checkExclusivityConflict,
   type ExclusivityConflict,
@@ -17,6 +20,8 @@ interface Props {
   pkg: CuratedPackage;
   models?: Model[];
   usageRights?: UsageRightsContract[];
+  clients?: ClientBrand[];
+  contacts?: ContactPerson[];
   onRemoveModel?: (modelId: string) => void;
   onSaveAndSend: (patch: {
     recipients: PackageRecipient[];
@@ -24,7 +29,11 @@ interface Props {
     emailBody: string;
     status: CuratedPackage['status'];
   }) => void;
-  onGeneratePitch: () => { emailSubject: string; emailBody: string };
+  onGeneratePitch?: (options?: { recipientName?: string; packageLink?: string }) => {
+    emailSubject: string;
+    emailBody: string;
+  };
+  onOpenSendModal?: () => void;
   onClose: () => void;
 }
 
@@ -32,9 +41,11 @@ export default function AddRecipientsDrawer({
   pkg,
   models = [],
   usageRights = [],
+  clients = [],
+  contacts = [],
   onRemoveModel,
   onSaveAndSend,
-  onGeneratePitch,
+  onOpenSendModal,
   onClose,
 }: Props) {
   const [query, setQuery] = useState('');
@@ -45,6 +56,19 @@ export default function AddRecipientsDrawer({
   const [customEmail, setCustomEmail] = useState('');
   const [customCompany, setCustomCompany] = useState(pkg.client);
   const [waiverAccepted, setWaiverAccepted] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const shareUrl = buildPackageShareUrl({
+    id: pkg.id,
+    shareToken: pkg.shareToken,
+    recipients,
+  });
+  const mailtoUrl = buildPackageMailtoUrl({
+    emails: recipients.map((r) => r.email),
+    subject,
+    body,
+    url: shareUrl,
+  });
 
   const exclusivityConflicts = useMemo<ExclusivityConflict[]>(() => {
     if (!models.length || !usageRights.length) return [];
@@ -73,15 +97,33 @@ export default function AddRecipientsDrawer({
   }, [pkg.items, pkg.client, pkg.title, recipients, models, usageRights]);
 
   const filteredContacts = useMemo(() => {
+    const clientNameById = new Map(clients.map((c) => [c.id, c.name]));
+    const combined: { name: string; email: string; company: string }[] = [];
+    const seen = new Set<string>();
+    const push = (name: string, email: string, company: string) => {
+      const clean = email.trim();
+      if (!clean || seen.has(clean.toLowerCase())) return;
+      seen.add(clean.toLowerCase());
+      combined.push({ name: name.trim() || clean.split('@')[0], email: clean, company });
+    };
+    for (const ct of contacts) {
+      push(ct.name, ct.email, (ct.clientId ? clientNameById.get(ct.clientId) : '') || pkg.client);
+    }
+    for (const cl of clients) {
+      push(cl.name, cl.email, cl.name);
+    }
+    for (const d of CONTACT_DIRECTORY) {
+      push(d.name, d.email, d.company);
+    }
     const q = query.trim().toLowerCase();
-    return CONTACT_DIRECTORY.filter(
+    return combined.filter(
       (c) =>
         !q ||
         c.name.toLowerCase().includes(q) ||
         c.email.toLowerCase().includes(q) ||
         c.company.toLowerCase().includes(q),
     );
-  }, [query]);
+  }, [query, clients, contacts, pkg.client]);
 
   const addFromDirectory = (name: string, email: string, company: string) => {
     if (recipients.some((r) => r.email.toLowerCase() === email.toLowerCase())) return;
@@ -199,10 +241,10 @@ export default function AddRecipientsDrawer({
                     className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-[#FAFAF9] disabled:opacity-50 transition-colors"
                   >
                     <div className="min-w-0">
-                      <p className="text-[12px] font-semibold text-[#111111] truncate">
+                      <p className="text-[12px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                         {c.name} <span className="font-normal text-[#8A8A8A]">· {c.company}</span>
                       </p>
-                      <p className="text-[11px] text-[#8A8A8A] truncate">{c.email}</p>
+                      <p className="text-[11px] text-[#8A8A8A] break-all">{c.email}</p>
                     </div>
                     {added ? (
                       <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -278,23 +320,11 @@ export default function AddRecipientsDrawer({
             </div>
           </div>
 
-          {/* Email Composer with AI Cover Pitch */}
+          {/* Email Composer */}
           <div className="space-y-2.5 pt-2 border-t border-[#E5E5E5]">
-            <div className="flex items-center justify-between">
-              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
-                Messaggio di invio
-              </p>
-              <button
-                onClick={() => {
-                  const res = onGeneratePitch();
-                  setSubject(res.emailSubject);
-                  setBody(res.emailBody);
-                }}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[10.5px] font-semibold hover:bg-[#2A2A2A]"
-              >
-                <Sparkles className="w-3 h-3" /> AI Cover Pitch
-              </button>
-            </div>
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+              Messaggio di invio
+            </p>
             <input
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
@@ -311,25 +341,73 @@ export default function AddRecipientsDrawer({
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-[#E5E5E5] flex justify-end gap-2 shrink-0 bg-white">
-          <button onClick={onClose} className="px-4 py-2 text-[12.5px] text-[#6B6B6B]">
-            Annulla
-          </button>
-          <button
-            disabled={exclusivityConflicts.length > 0 && !waiverAccepted}
-            onClick={() => {
-              onSaveAndSend({
-                recipients,
-                emailSubject: subject,
-                emailBody: body,
-                status: recipients.length > 0 && pkg.status === 'draft' ? 'sent' : pkg.status,
-              });
-              onClose();
-            }}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40"
-          >
-            <Check className="w-3.5 h-3.5" /> Salva &amp; Genera Link Tracciati
-          </button>
+        <div className="px-6 py-4 border-t border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2 shrink-0 bg-white">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard
+                  ?.writeText(shareUrl)
+                  .then(() => {
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                  })
+                  .catch(() => {});
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111] cursor-pointer"
+            >
+              {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLink ? 'Copiato!' : 'Copia Link'}
+            </button>
+            {recipients.length > 0 && (
+              <a
+                href={mailtoUrl}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111]"
+                title="Apri bozza email precompilata"
+              >
+                <Mail className="w-3.5 h-3.5" /> Apri Email
+              </a>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={onClose} className="px-3 py-2 text-[12.5px] text-[#6B6B6B] cursor-pointer">
+              Annulla
+            </button>
+            <button
+              disabled={exclusivityConflicts.length > 0 && !waiverAccepted}
+              onClick={() => {
+                onSaveAndSend({
+                  recipients,
+                  emailSubject: subject,
+                  emailBody: body,
+                  status: pkg.status,
+                });
+                onClose();
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#111111] text-[12px] font-semibold hover:border-[#111111] disabled:opacity-40 cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" /> Salva &amp; Genera Link
+            </button>
+            {onOpenSendModal && (
+              <button
+                type="button"
+                disabled={exclusivityConflicts.length > 0 && !waiverAccepted}
+                onClick={() => {
+                  onSaveAndSend({
+                    recipients,
+                    emailSubject: subject,
+                    emailBody: body,
+                    status: pkg.status,
+                  });
+                  onClose();
+                  onOpenSendModal();
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" /> Invia Package
+              </button>
+            )}
+          </div>
         </div>
       </aside>
     </div>

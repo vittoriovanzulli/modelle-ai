@@ -41,11 +41,13 @@ import {
 import type { CuratedPackage } from '../lib/packageTypes';
 import { formatBoardDepartmentBadge, type Model } from '../lib/types';
 import type { UsageRightsContract } from '../lib/usageRightsTypes';
+import { useI18n } from '../lib/i18n';
 
 export type CommandNavView =
   | 'dashboard'
   | 'browser'
   | 'booking'
+  | 'projects'
   | 'packages'
   | 'contacts'
   | 'accounting'
@@ -96,13 +98,22 @@ interface SearchResultItem {
   action: () => void;
 }
 
-const EXAMPLE_PROMPTS = [
+const EXAMPLE_PROMPTS_IT = [
   'Chi ha i capelli biondi ed è libera questa settimana?',
   'Quanto abbiamo fatturato a Gap Multimedia?',
   'Quali passaporti sono in scadenza?',
   'Mostra tutte le fatture non pagate',
   "Crea un'opzione per Anna S. lunedì prossimo",
   'Ci sono diritti d’uso o esclusive in scadenza?',
+];
+
+const EXAMPLE_PROMPTS_EN = [
+  'Who is blonde and available this week?',
+  'How much have we billed to Gap Multimedia?',
+  'Which passports are expiring soon?',
+  'Show all unpaid invoices',
+  'Create an option for Anna S. next Monday',
+  'Are any usage rights or exclusivities expiring?',
 ];
 
 const BADGE_CLASSES: Record<NonNullable<SearchResultItem['badgeTone']>, string> = {
@@ -113,11 +124,11 @@ const BADGE_CLASSES: Record<NonNullable<SearchResultItem['badgeTone']>, string> 
   neutral: 'bg-[#F3F3F2] text-[#555555] border-[#E5E5E5]',
 };
 
-function invoiceStatusLabel(inv: Invoice, today: string): { label: string; tone: NonNullable<SearchResultItem['badgeTone']> } {
-  if (inv.status === 'paid') return { label: 'Paid', tone: 'emerald' };
-  if (inv.status === 'draft') return { label: 'Draft', tone: 'neutral' };
-  if (isInvoiceOverdue(inv, today)) return { label: 'Overdue · Unpaid', tone: 'red' };
-  return { label: 'Unpaid', tone: 'amber' };
+function invoiceStatusLabel(inv: Invoice, today: string, lang: 'it' | 'en'): { label: string; tone: NonNullable<SearchResultItem['badgeTone']> } {
+  if (inv.status === 'paid') return { label: lang === 'en' ? 'Paid' : 'Pagata', tone: 'emerald' };
+  if (inv.status === 'draft') return { label: lang === 'en' ? 'Draft' : 'Bozza', tone: 'neutral' };
+  if (isInvoiceOverdue(inv, today)) return { label: lang === 'en' ? 'Overdue · Unpaid' : 'Scaduta · Non pagata', tone: 'red' };
+  return { label: lang === 'en' ? 'Unpaid' : 'Non pagata', tone: 'amber' };
 }
 
 export default function GlobalCommandBar({
@@ -193,6 +204,7 @@ export default function GlobalCommandBar({
     [models, projects, events, clients, contacts, motherAgencies, packages, invoices, transactions, usageRights, today],
   );
 
+  const { lang, tr } = useI18n();
   const runAiInterpreter = async (rawText?: string) => {
     const text = (rawText ?? query).trim();
     if (!text) return;
@@ -200,7 +212,7 @@ export default function GlobalCommandBar({
     setAiSubmittedQuery(text);
     setAiLoading(true);
     setAiResult(null);
-    const res = await runGlobalCommandAi(text, dbSummary, today);
+    const res = await runGlobalCommandAi(text, dbSummary, today, lang);
     setAiResult(res);
     setAiLoading(false);
   };
@@ -221,7 +233,7 @@ export default function GlobalCommandBar({
         const ids = (act.modelIds ?? []).filter((id) => modelMap.has(id));
         if (ids.length > 0) {
           onCreatePackageFromModels(
-            aiSubmittedQuery ? `Selezione AI — ${aiSubmittedQuery.slice(0, 42)}` : act.label,
+            aiSubmittedQuery ? `${tr('Selezione AI', 'AI Selection')} — ${aiSubmittedQuery.slice(0, 42)}` : act.label,
             ids,
           );
         } else {
@@ -452,14 +464,15 @@ export default function GlobalCommandBar({
     const raw = query.trim();
     const q = raw.toLowerCase();
     const list: SearchResultItem[] = [];
+    const examplePrompts = lang === 'en' ? EXAMPLE_PROMPTS_EN : EXAMPLE_PROMPTS_IT;
 
     if (!q) {
-      for (const prompt of EXAMPLE_PROMPTS) {
+      for (const prompt of examplePrompts) {
         list.push({
           id: `example-${prompt}`,
-          group: 'Chiedi all’AI (esempi liberi)',
+          group: tr('Chiedi all’AI (esempi liberi)', 'Ask AI (example prompts)'),
           title: prompt,
-          subtitle: 'Premi Invio o clicca per interrogare tutto il gestionale',
+          subtitle: tr('Premi Invio o clicca per interrogare tutto il gestionale', 'Press Enter or click to query your workspace'),
           icon: <Sparkles className="w-3.5 h-3.5" />,
           action: () => {
             void runAiInterpreter(prompt);
@@ -469,7 +482,7 @@ export default function GlobalCommandBar({
       for (const m of menuEntries.slice(0, 9)) {
         list.push({
           id: m.id,
-          group: 'Voci di Menu & Funzioni',
+          group: tr('Voci di Menu & Funzioni', 'Menu & Quick Actions'),
           title: m.title,
           subtitle: m.subtitle,
           icon: m.icon,
@@ -485,10 +498,10 @@ export default function GlobalCommandBar({
     // Always place the free-text AI trigger at index 0
     list.push({
       id: 'ai-free-query',
-      group: 'Interprete AI Libero',
-      title: `Chiedi all'AI: «${raw}»`,
-      subtitle: 'Analizza modelle, calendari, fatture, diritti, clienti e esegue azioni dirette (Invio)',
-      badge: 'Invio',
+      group: tr('Interprete AI Libero', 'AI Natural Language'),
+      title: tr(`Chiedi all'AI: «${raw}»`, `Ask AI: "${raw}"`),
+      subtitle: tr('Analizza modelle, calendari, fatture, diritti, clienti e esegue azioni dirette (Invio)', 'Queries models, schedules, invoices, rights, clients and triggers actions (Enter)'),
+      badge: tr('Invio', 'Enter'),
       badgeTone: 'dark',
       icon: <Sparkles className="w-4 h-4" />,
       accent: true,
@@ -710,7 +723,7 @@ export default function GlobalCommandBar({
 
     const matchedInvoices = invoices
       .filter((inv) => {
-        const st = invoiceStatusLabel(inv, today).label;
+        const st = invoiceStatusLabel(inv, today, lang).label;
         const statusAliases =
           inv.status === 'paid'
             ? 'paid pagata saldata'
@@ -728,12 +741,12 @@ export default function GlobalCommandBar({
       .slice(0, 5);
 
     for (const inv of matchedInvoices) {
-      const st = invoiceStatusLabel(inv, today);
+      const st = invoiceStatusLabel(inv, today, lang);
       list.push({
         id: `inv-${inv.id}`,
-        group: 'Packages & Fatture',
+        group: tr('Packages & Fatture', 'Packages & Invoices'),
         title: `${inv.invoiceNumber} — ${inv.client}`,
-        subtitle: `Fattura · ${formatMoney(inv.total, inv.currency)} · Scad. ${inv.dueDate}`,
+        subtitle: `${tr('Fattura', 'Invoice')} · ${formatMoney(inv.total, inv.currency)} · ${tr('Scad.', 'Due')} ${inv.dueDate}`,
         badge: st.label,
         badgeTone: st.tone,
         icon: <FileText className="w-4 h-4" />,
@@ -777,6 +790,8 @@ export default function GlobalCommandBar({
     projectMap,
     clientMap,
     menuEntries,
+    lang,
+    tr,
     onClose,
     onOpenModel,
     onOpenProjectInBooking,
@@ -871,7 +886,7 @@ export default function GlobalCommandBar({
               }
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Cerca ovunque o scrivi qualsiasi domanda AI libera…"
+            placeholder={tr('Cerca ovunque o scrivi qualsiasi domanda AI libera…', 'Search anything or ask AI a question…')}
             className="flex-1 text-[14px] text-[#111111] placeholder:text-[#9A9A9A] bg-transparent outline-none min-w-0"
           />
           {query && (
@@ -885,7 +900,7 @@ export default function GlobalCommandBar({
                 inputRef.current?.focus();
               }}
               className="p-1 rounded-md text-[#9A9A9A] hover:text-[#111111] hover:bg-[#F3F3F2]"
-              title="Pulisci"
+              title={tr('Pulisci', 'Clear')}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -908,7 +923,7 @@ export default function GlobalCommandBar({
                 <div className="min-w-0">
                   <div className="text-[10px] font-mono uppercase tracking-[0.12em] text-[#9A9A9A] flex items-center gap-1.5">
                     <Sparkles className="w-3 h-3 text-[#111111]" />
-                    Risposta AI · {aiSubmittedQuery}
+                    {tr('Risposta AI', 'AI Answer')} · {aiSubmittedQuery}
                   </div>
                 </div>
                 <button
@@ -921,7 +936,7 @@ export default function GlobalCommandBar({
                   }}
                   className="text-[11px] font-medium text-[#6B6B6B] hover:text-[#111111] shrink-0"
                 >
-                  Torna ai risultati
+                  {tr('Torna ai risultati', 'Back to results')}
                 </button>
               </div>
 
@@ -930,10 +945,10 @@ export default function GlobalCommandBar({
                   <Loader2 className="w-5 h-5 animate-spin text-[#111111] shrink-0" />
                   <div>
                     <div className="text-[13px] font-medium text-[#111111]">
-                      Sto analizzando il database dell’agenzia…
+                      {tr('Sto analizzando il database dell’agenzia…', 'Analyzing your agency database…')}
                     </div>
                     <div className="text-[11.5px] text-[#6B6B6B]">
-                      Modelle, disponibilità calendario, clienti, fatture e scadenze diritti.
+                      {tr('Modelle, disponibilità calendario, clienti, fatture e scadenze diritti.', 'Models, calendar availability, clients, invoices, and usage rights.')}
                     </div>
                   </div>
                 </div>
@@ -959,7 +974,7 @@ export default function GlobalCommandBar({
                             {aiResult.modelUsed || 'Gemini'}
                           </>
                         ) : (
-                          'Interprete locale'
+                          tr('Interprete locale', 'Local Engine')
                         )}
                       </span>
                     </div>
@@ -973,7 +988,7 @@ export default function GlobalCommandBar({
                     aiResult.matchedPackageIds.length > 0) && (
                     <div className="space-y-1.5">
                       <div className="text-[10px] font-mono uppercase tracking-[0.12em] text-[#9A9A9A]">
-                        Elementi individuati
+                        {tr('Elementi individuati', 'Matched items')}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {aiResult.matchedModelIds.slice(0, 10).map((id) => {
@@ -1074,7 +1089,7 @@ export default function GlobalCommandBar({
                   {aiResult.actions.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="text-[10px] font-mono uppercase tracking-[0.12em] text-[#9A9A9A]">
-                        Azioni rapide
+                        {tr('Azioni rapide', 'Quick actions')}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {aiResult.actions.map((act, idx) => (
@@ -1134,9 +1149,9 @@ export default function GlobalCommandBar({
                         {entry.icon}
                       </span>
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-medium truncate">{entry.title}</div>
+                        <div className="text-[13px] font-medium whitespace-normal break-words leading-snug">{entry.title}</div>
                         <div
-                          className={`text-[11.5px] truncate ${
+                          className={`text-[11.5px] whitespace-normal break-words leading-snug ${
                             entry.accent && active ? 'text-white/75' : 'text-[#6B6B6B]'
                           }`}
                         >
@@ -1173,8 +1188,11 @@ export default function GlobalCommandBar({
         <div className="px-4 py-2.5 border-t border-[#E5E5E5] bg-[#F8F8F7] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B6B6B] shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <CornerDownLeft className="w-3 h-3 shrink-0" />
-            <span className="truncate">
-              Digita per cercare ovunque • Premi Invio per eseguire qualsiasi comando AI libero • ESC per chiudere
+            <span className="whitespace-normal break-words">
+              {tr(
+                'Digita per cercare ovunque • Premi Invio per eseguire qualsiasi comando AI libero • ESC per chiudere',
+                'Type to search anything • Press Enter to run an AI command • ESC to close',
+              )}
             </span>
           </div>
           <div className="hidden sm:flex items-center gap-1 text-[10px] font-mono text-[#9A9A9A] shrink-0">

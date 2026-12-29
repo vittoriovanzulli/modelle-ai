@@ -5,6 +5,7 @@ import {
   type Model,
   type ModelSet,
 } from './types';
+import { getTodayIso, type BookingEvent } from './bookingTypes';
 
 export type SmartListId = 'today' | 'intown' | 'mine';
 
@@ -206,19 +207,28 @@ export function isRangeFilterActive(min: number, max: number, bound: RangeBound)
   return min > bound.min || max < bound.max;
 }
 
-export function getWorkingTodayIds(models: Model[]): string[] {
+export function getWorkingTodayIds(models: Model[], bookingEvents?: BookingEvent[]): string[] {
+  const todayIso = getTodayIso();
+  const activeTodayModelIds = new Set<string>();
+  if (bookingEvents && bookingEvents.length > 0) {
+    for (const ev of bookingEvents) {
+      if (ev.canceled) continue;
+      for (const a of ev.assignments) {
+        const st = a.dayStatuses[todayIso];
+        if (st && st !== 'canceled') {
+          activeTodayModelIds.add(a.modelId);
+        }
+      }
+    }
+  }
   return models
-    .filter(
-      (m) =>
-        m.status === 'in-town' ||
-        m.castings.some((c) => c.outcome === 'confirmed' && c.date === '2026-12-26'),
-    )
+    .filter((m) => m.status === 'in-town' || activeTodayModelIds.has(m.id))
     .map((m) => m.id);
 }
 
-export function getSmartListCounts(models: Model[]): Record<SmartListId, number> {
+export function getSmartListCounts(models: Model[], bookingEvents?: BookingEvent[]): Record<SmartListId, number> {
   return {
-    today: getWorkingTodayIds(models).length,
+    today: getWorkingTodayIds(models, bookingEvents).length,
     intown: models.filter((m) => m.status === 'in-town').length,
     mine: models.filter((m) => m.booker === CURRENT_USER).length,
   };

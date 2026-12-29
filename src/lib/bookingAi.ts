@@ -1,9 +1,17 @@
-import type { AgencySettings, Model } from './types';
+import {
+  formatAgencyContactLine,
+  formatAgencyFullAddress,
+  getAgencyLegalName,
+  type AgencySettings,
+  type Model,
+} from './types';
+import { formatClothingSizeFull, formatShoeSizeFull } from './sizeCharts';
 import {
   DAY_STATUS_LABELS,
   EVENT_TYPE_LABELS,
   formatShortDay,
   getDateRange,
+  getEventFieldLabels,
   type BookingEvent,
   type BookingProject,
   type ModelDayStatus,
@@ -42,6 +50,8 @@ function statusPriority(s: ModelDayStatus): number {
       return 40;
     case 'option-4':
       return 20;
+    case 'fitting':
+      return 18;
     case 'casting':
       return 15;
     case 'travel':
@@ -53,7 +63,11 @@ function statusPriority(s: ModelDayStatus): number {
   }
 }
 
-function isBlockingStatus(s: ModelDayStatus): boolean {
+export function isLogisticsEventType(type: BookingEvent['type']): boolean {
+  return type === 'travel' || type === 'accommodation';
+}
+
+export function isBlockingStatus(s: ModelDayStatus): boolean {
   return (
     s === 'confirmed' ||
     s === 'external' ||
@@ -61,8 +75,21 @@ function isBlockingStatus(s: ModelDayStatus): boolean {
     s === 'option-2' ||
     s === 'option-3' ||
     s === 'option-4' ||
-    s === 'casting'
+    s === 'casting' ||
+    s === 'fitting'
   );
+}
+
+/**
+ * Universal conflict rule:
+ * - Every active non-canceled event (including Travel & Accommodation) counts as a commitment.
+ * - SAME projectId -> ZERO conflicts, ZERO warnings.
+ * - DIFFERENT projectId -> CONFLICT warning (non-blocking).
+ */
+export function isConflictingEntry(entry: { event: BookingEvent; status: ModelDayStatus }): boolean {
+  if (entry.event.canceled) return false;
+  if (entry.status === 'canceled') return false;
+  return true;
 }
 
 function modelSimilarity(source: Model, candidate: Model): number {
@@ -93,19 +120,30 @@ export function getModelDayEntries(
     if (hideCanceled && status === 'canceled') continue;
     result.push({ event: evt, status });
   }
-  return result;
+  return result.sort(
+    (a, b) =>
+      (a.event.startTime || '99:99').localeCompare(b.event.startTime || '99:99') ||
+      statusPriority(b.status) - statusPriority(a.status),
+  );
 }
 
-export function hasConflictOnDay(events: BookingEvent[], modelId: string, date: string): boolean {
-  const entries = getModelDayEntries(events, modelId, date, true).filter((e) =>
-    isBlockingStatus(e.status),
-  );
-  return entries.length > 1;
+export function hasConflictOnDay(
+  events: BookingEvent[],
+  modelId: string,
+  date: string,
+  referenceEvent?: Pick<BookingEvent, 'projectId' | 'type'>,
+): boolean {
+  const entries = getModelDayEntries(events, modelId, date, true).filter(isConflictingEntry);
+  if (referenceEvent) {
+    return entries.some((e) => e.event.projectId !== referenceEvent.projectId);
+  }
+  const distinctProjects = new Set(entries.map((e) => e.event.projectId));
+  return distinctProjects.size > 1;
 }
 
 export function isModelFreeOnDates(events: BookingEvent[], modelId: string, dates: string[]): boolean {
   return dates.every(
-    (d) => !getModelDayEntries(events, modelId, d, true).some((e) => isBlockingStatus(e.status)),
+    (d) => !getModelDayEntries(events, modelId, d, true).some(isConflictingEntry),
   );
 }
 
@@ -120,7 +158,7 @@ export function analyzeConflicts(
   const conflicts: BookingConflict[] = [];
   const seenPairs = new Set<string>();
 
-  // Gather all model-date pairs with >1 blocking event
+  // Gather all dates with active non-canceled events (including Travel & Accommodation)
   const activeDates = new Set<string>();
   for (const evt of events) {
     if (evt.canceled) continue;
@@ -129,14 +167,24 @@ export function analyzeConflicts(
 
   for (const model of models) {
     for (const date of Array.from(activeDates).sort()) {
-      const entries = getModelDayEntries(events, model.id, date, true).filter((e) =>
-        isBlockingStatus(e.status),
-      );
+      const entries = getModelDayEntries(events, model.id, date, true).filter(isConflictingEntry);
       if (entries.length < 2) continue;
 
       entries.sort((a, b) => statusPriority(b.status) - statusPriority(a.status));
-      const primary = entries[0];
-      const secondary = entries[1];
+
+      // Rule: Only flag conflicts across DIFFERENT projectIds
+      let pair: [typeof entries[number], typeof entries[number]] | null = null;
+      for (let i = 0; i < entries.length && !pair; i++) {
+        for (let j = i + 1; j < entries.length; j++) {
+          if (entries[i].event.projectId !== entries[j].event.projectId) {
+            pair = [entries[i], entries[j]];
+            break;
+          }
+        }
+      }
+      if (!pair) continue;
+
+      const [primary, secondary] = pair;
 
       const pairKey = `${model.id}::${[primary.event.id, secondary.event.id].sort().join('::')}`;
       if (seenPairs.has(pairKey)) continue;
@@ -231,8 +279,25 @@ export function generateCallSheet(
     ? assignedModels
         .map(
           ({ model, label }) =>
-            `• ${model.name} [${label}] — ${model.heightCm} cm | ${model.bust}-${model.waist}-${model.hips} | Scarpa ${model.shoe} | Taglia IT ${model.sizes.it}`,
+            `• ${model.name} [${label}] — ${model.heightCm} cm | ${model.bust}-${model.waist}-${model.hips} | Scarpa ${formatShoeSizeFull(model.shoe)} | Taglia ${formatClothingSizeFull(model.sizes.it, model.division)}`,
         )
+        .join('\n')
+    : '• Nessuna modella ancora assegnata';
+
+  const logisticsLines = assignedModels.length
+    ? assignedModels
+        .map(({ model }) => {
+          const isInTown = model.status === 'in-town';
+          const pickup = model.inTownAddress?.trim();
+          const base = model.city?.trim();
+          if (isInTown && pickup) {
+            return `• ${model.name}: Pickup / Alloggio In Town — ${pickup}${base ? ` (Base: ${base})` : ''}`;
+          }
+          if (isInTown) {
+            return `• ${model.name}: In Town — Alloggio temporaneo non inserito${base ? ` (Base: ${base})` : ''}`;
+          }
+          return `• ${model.name}: Base / Residenza — ${base || 'Da verificare'} (valutare volo/treno o trasferta)`;
+        })
         .join('\n')
     : '• Nessuna modella ancora assegnata';
 
@@ -240,6 +305,15 @@ export function generateCallSheet(
     .filter((a) => a.label === 'CONFIRMED')
     .map((a) => a.model.name)
     .join(', ');
+
+  const fieldLabels = getEventFieldLabels(event.type);
+
+  const agencyLegal = getAgencyLegalName(settings);
+  const agencyAddress = formatAgencyFullAddress(settings);
+  const agencyContact = formatAgencyContactLine(settings);
+  const signatureBlock = settings.emailSignature?.trim()
+    ? settings.emailSignature.trim()
+    : `${settings.name} — ${settings.city}`;
 
   if (mode === 'email_client') {
     return [
@@ -253,8 +327,8 @@ export function generateCallSheet(
       `DETTAGLI EVENTO`,
       `• Tipologia: ${EVENT_TYPE_LABELS[event.type]}`,
       `• Date: ${dateLine}`,
-      `• Call Time / Orari: ${event.startTime} – ${event.endTime}`,
-      `• Location: ${event.location || 'Da confermare'}`,
+      `• ${fieldLabels.startTimeShort} / ${fieldLabels.endTimeShort}: ${event.startTime} – ${event.endTime}`,
+      `• ${fieldLabels.locationShort}: ${event.location || 'Da confermare'}`,
       ``,
       `TALENT COINVOLTI (${assignedModels.length})`,
       rosterLines,
@@ -265,15 +339,20 @@ export function generateCallSheet(
       ``,
       `Cordiali saluti,`,
       `${project.booker}`,
-      `${settings.name} — ${settings.city}`,
+      signatureBlock,
     ]
       .filter((line) => line !== undefined)
       .join('\n');
   }
 
   if (mode === 'email_models') {
+    const pickupNotes = assignedModels
+      .filter(({ model }) => model.status === 'in-town' && model.inTownAddress?.trim())
+      .map(({ model }) => `• ${model.name}: ${model.inTownAddress!.trim()}`)
+      .join('\n');
+
     return [
-      `Oggetto: CALL TIME — ${project.client} | ${event.title} (${dateLine})`,
+      `Oggetto: ${fieldLabels.startTimeShort.toUpperCase()} — ${project.client} | ${event.title} (${dateLine})`,
       `A: ${assignedModels.map((a) => a.model.name).join(', ') || 'Roster evento'}`,
       ``,
       `Ciao ragazze/ragazzi,`,
@@ -281,8 +360,9 @@ export function generateCallSheet(
       `ecco i dettagli definitivi per il vostro impegno con ${project.client} (${event.title}).`,
       ``,
       `• Date: ${dateLine}`,
-      `• Orario di arrivo: ${event.startTime} (fino alle ${event.endTime})`,
-      `• Indirizzo: ${event.location || 'Da confermare'}`,
+      `• ${fieldLabels.startTimeLabel}: ${event.startTime} (${fieldLabels.endTimeShort}: ${event.endTime})`,
+      `• ${fieldLabels.locationLabel}: ${event.location || 'Da confermare'}`,
+      pickupNotes ? `\nPICKUP / ALLOGGIO IN TOWN\n${pickupNotes}` : '',
       ``,
       `COSA PORTARE / STYLING`,
       event.stylingNotes || 'Stile naturale, biancheria color carne, capelli puliti.',
@@ -291,25 +371,31 @@ export function generateCallSheet(
       `Confermate per favore la presa visione rispondendo a questo messaggio.`,
       ``,
       `Un abbraccio,`,
-      `${project.booker} · ${settings.name} (${settings.city})`,
+      `${project.booker}`,
+      signatureBlock,
     ].join('\n');
   }
 
   return [
     `════════════════════════════════════════════════════════`,
-    `${settings.name.toUpperCase()} — CALL SHEET`,
+    `${agencyLegal.toUpperCase()} — CALL SHEET`,
+    agencyAddress ? `${agencyAddress}${settings.vatNumber ? ` · P.IVA ${settings.vatNumber}` : ''}` : '',
+    agencyContact ? `${agencyContact}` : '',
     `════════════════════════════════════════════════════════`,
     `CLIENTE:     ${project.client}`,
     `PROGETTO:    ${project.title} (${project.category})`,
     `EVENTO:      ${event.title} · ${EVENT_TYPE_LABELS[event.type]}`,
     `DATE:        ${dateLine}`,
-    `ORARI:       ${event.startTime} – ${event.endTime}`,
-    `LOCATION:    ${event.location || 'Da confermare'}`,
+    `${fieldLabels.startTimeShort.toUpperCase()} / ${fieldLabels.endTimeShort.toUpperCase()}: ${event.startTime} – ${event.endTime}`,
+    `${fieldLabels.locationShort.toUpperCase()}: ${event.location || 'Da confermare'}`,
     `BOOKER:      ${project.booker} (${settings.city})`,
     `CONFERMATE:  ${confirmedNames || 'In attesa conferma'}`,
     `────────────────────────────────────────────────────────`,
     `ROSTER & MISURE (${assignedModels.length})`,
     rosterLines,
+    `────────────────────────────────────────────────────────`,
+    `LOGISTICA, RESIDENZA & PICKUP IN TOWN`,
+    logisticsLines,
     `────────────────────────────────────────────────────────`,
     `STYLING & BRIEF`,
     event.stylingNotes || 'Nessuna nota di styling specificata.',
@@ -317,5 +403,7 @@ export function generateCallSheet(
     `NOTE INTERNE / PRODUZIONE`,
     event.notes || 'Nessuna nota aggiuntiva.',
     `════════════════════════════════════════════════════════`,
-  ].join('\n');
+  ]
+    .filter((line, idx) => (idx === 2 || idx === 3 ? Boolean(line) : true))
+    .join('\n');
 }

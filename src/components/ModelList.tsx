@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Bookmark, Check } from 'lucide-react';
 import { formatBoardDepartmentBadge, STATUS_LABELS, CURRENT_USER, type Model, type ModelSet } from '../lib/types';
 import type { LookalikeInfo } from './ModelCard';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../lib/sizeCharts';
 
 interface Props {
   models: Model[];
@@ -67,15 +68,15 @@ export default function ModelList({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="text-[13.5px] font-semibold text-[#111111] truncate">{m.name}</p>
-                      <span className="px-1.5 py-0.5 rounded bg-[#F5F5F4] border border-[#E5E5E5] text-[9px] font-bold uppercase tracking-wider text-[#111111] shrink-0">
+                      <p className="text-[13.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{m.name}</p>
+                      <span className="px-1.5 py-0.5 rounded bg-[#F5F5F4] border border-[#E5E5E5] text-[9px] font-bold uppercase tracking-wider text-[#111111] whitespace-normal break-words leading-tight">
                         {formatBoardDepartmentBadge(m)}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[#8A8A8A] truncate">
+                    <p className="text-[11px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
                       {m.heightCm > 0 ? `${m.heightCm} cm` : '—'} · {m.bust}-{m.waist}-{m.hips}
                     </p>
-                    <p className="text-[10.5px] text-[#6B6B6B] truncate">
+                    <p className="text-[10.5px] text-[#6B6B6B] whitespace-normal break-words leading-snug">
                       {m.hair} · {m.hairstyle} · Occhi {m.eyes}{m.ethnicity ? ` · ${m.ethnicity}` : ''}
                     </p>
                   </div>
@@ -85,10 +86,10 @@ export default function ModelList({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] text-[#525252] truncate">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-[#525252] whitespace-normal break-words leading-snug">
                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_DOT[m.status]}`} />
-                    {m.statusNote || STATUS_LABELS[m.status]}
+                    {m.status === 'in-town' ? 'In Town' : (m.statusNote || STATUS_LABELS[m.status])}
                   </span>
                   <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                     {lk && onQuickAddToPackage && (
@@ -109,7 +110,7 @@ export default function ModelList({
                   </div>
                 </div>
                 {lk && (
-                  <p className="text-[10.5px] text-[#525252] line-clamp-1">
+                  <p className="text-[10.5px] text-[#525252] whitespace-normal break-words leading-snug">
                     {lk.matchedTraits?.length ? lk.matchedTraits.map((t) => `✓ ${t}`).join(' • ') : lk.why}
                   </p>
                 )}
@@ -159,8 +160,8 @@ export default function ModelList({
                     <div className="flex items-center gap-2.5">
                       <img src={m.cover} alt="" className="w-8 h-11 rounded object-cover shrink-0" />
                       <div className="min-w-0">
-                        <p className="font-semibold text-[#111111] flex items-center gap-1.5">
-                          <span className="truncate">{m.name}</span>
+                        <p className="font-semibold text-[#111111] flex flex-wrap items-center gap-1.5">
+                          <span className="whitespace-normal break-words leading-snug">{m.name}</span>
                           {lk && (
                             <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9px] font-bold shrink-0">
                               {lk.pct}% Match
@@ -168,7 +169,7 @@ export default function ModelList({
                           )}
                         </p>
                         {lk && (
-                          <p className="text-[10px] text-[#6B6B6B] max-w-[260px] truncate">
+                          <p className="text-[10px] text-[#6B6B6B] whitespace-normal break-words leading-snug mt-0.5">
                             {lk.matchedTraits?.length
                               ? lk.matchedTraits.map((t) => `✓ ${t}`).join(' • ')
                               : lk.why}
@@ -190,11 +191,18 @@ export default function ModelList({
                   <td className="px-3 py-2.5">
                     <span className="flex items-center gap-1.5 text-[#111111] whitespace-nowrap">
                       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_DOT[m.status]}`} />
-                      {m.statusNote || STATUS_LABELS[m.status]}
+                      {m.status === 'in-town' ? 'In Town' : (m.statusNote || STATUS_LABELS[m.status])}
                     </span>
                   </td>
                   <td className="px-3 py-2.5 text-[#6B6B6B] whitespace-nowrap">
-                    {m.heightCm} · {m.bust}–{m.waist}–{m.hips} · {m.shoe}
+                    <div>{m.heightCm} · {m.bust}–{m.waist}–{m.hips}</div>
+                    {(m.sizes?.it || m.shoe) && (
+                      <div className="text-[10.5px] text-[#8A8A8A] mt-0.5">
+                        {m.sizes?.it ? formatClothingSizeFull(m.sizes.it, m.division) : ''}
+                        {m.sizes?.it && m.shoe ? ' · ' : ''}
+                        {m.shoe ? formatShoeSizeFull(m.shoe) : ''}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     <span className={m.booker === CURRENT_USER ? 'font-semibold text-[#111111]' : 'text-[#6B6B6B]'}>{m.booker}</span>
@@ -238,7 +246,7 @@ export default function ModelList({
                               onClick={() => onToggleInSet(m.id, s.id)}
                               className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-[11.5px] text-[#111111] hover:bg-[#F8F8F7] transition-colors text-left"
                             >
-                              <span className="truncate">{s.name}</span>
+                              <span className="whitespace-normal break-words leading-snug">{s.name}</span>
                               {active && <Check className="w-3.5 h-3.5 text-[#111111] shrink-0" />}
                             </button>
                           );

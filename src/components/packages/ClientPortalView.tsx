@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  CalendarDays,
   CalendarPlus,
   Check,
   ChevronLeft,
@@ -10,19 +11,25 @@ import {
   Heart,
   Link2,
   Maximize2,
+  ShieldCheck,
   X,
 } from 'lucide-react';
-import type { AgencySettings, Model } from '../../lib/types';
+import { formatAgencyContactLine, getPublicAppBaseUrl, type AgencySettings, type Model } from '../../lib/types';
 import type { BookingEvent } from '../../lib/bookingTypes';
-import type {
-  ClientFeedbackState,
-  CuratedPackage,
+import {
+  PACKAGE_AVAILABILITY_META,
+  computePackageModelAvailability,
+  formatPackageDateRangeLabel,
+  getPackageShootDates,
+  type ClientFeedbackState,
+  type CuratedPackage,
 } from '../../lib/packageTypes';
 import type { ClientRequest } from '../../lib/clientRequestsTypes';
 import ComparisonStudioModal from './ComparisonStudioModal';
 import ClientBookingRequestDrawer from './ClientBookingRequestDrawer';
 import SocialLinksBar from '../SocialLinksBar';
 import { buildSocialLinks, isSocialRoleOrDivision } from '../../lib/socialLinks';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../../lib/sizeCharts';
 import {
   getLandscapeAspectClass,
   getUniformCoverFitClass,
@@ -33,6 +40,15 @@ import {
   getPolaroidsForCategories,
   usePolasCategories,
 } from '../../lib/polasCategories';
+import {
+  LanguageSwitcher,
+  translateEthnicity,
+  translateEyeColor,
+  translateHairColor,
+  translateHairstyle,
+  translatePackageAvailability,
+  useI18n,
+} from '../../lib/i18n';
 
 interface Props {
   pkg: CuratedPackage;
@@ -141,12 +157,12 @@ function EditorialGalleryTile({
 }
 
 function buildDirectModelUrl(pkgId: string, modelId: string): string {
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const base = getPublicAppBaseUrl();
   return `${base}#/package/${encodeURIComponent(pkgId)}/model/${encodeURIComponent(modelId)}`;
 }
 
 function buildPackageUrl(pkgId: string): string {
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const base = getPublicAppBaseUrl();
   return `${base}#/package/${encodeURIComponent(pkgId)}`;
 }
 
@@ -178,11 +194,7 @@ function fallbackCopy(text: string): boolean {
 }
 
 function formatSizeSummary(m: Model): string {
-  const parts: string[] = [];
-  if (m.sizes?.it) parts.push(`IT ${m.sizes.it}`);
-  if (m.sizes?.us) parts.push(`US ${m.sizes.us}`);
-  if (m.sizes?.uk) parts.push(`UK ${m.sizes.uk}`);
-  return parts.join(' / ');
+  return formatClothingSizeFull(m.sizes?.it, m.division);
 }
 
 export default function ClientPortalView({
@@ -199,6 +211,7 @@ export default function ClientPortalView({
   onSubmitClientRequest,
   onToast,
 }: Props) {
+  const { t, lang, tr, fmt } = useI18n();
   const [recipientId, setRecipientId] = useState<string>(
     initialRecipientId ?? pkg.recipients[0]?.id ?? 'preview-guest',
   );
@@ -226,6 +239,17 @@ export default function ClientPortalView({
     () => new Map(orderedItems.map((it) => [it.modelId, it])),
     [orderedItems],
   );
+
+  const packageShootDates = useMemo(
+    () => getPackageShootDates(pkg),
+    [pkg.shootStartDate, pkg.shootEndDate],
+  );
+  const shootDateLabel = useMemo(
+    () => formatPackageDateRangeLabel(pkg.shootStartDate, pkg.shootEndDate),
+    [pkg.shootStartDate, pkg.shootEndDate],
+  );
+  const shouldShowAvailability =
+    pkg.showAvailabilityToClient !== false && packageShootDates.length > 0;
 
   const feedbackFor = useCallback(
     (modelId: string) =>
@@ -446,18 +470,19 @@ export default function ClientPortalView({
     settings.logoUrl ? (
       <img
         src={settings.logoUrl}
-        alt={settings.name}
+        alt={settings.name || settings.logoText}
         referrerPolicy="no-referrer"
-        className="h-7 max-w-[110px] object-contain shrink-0"
+        className="h-7 max-w-[140px] object-contain shrink-0"
       />
     ) : (
       <span
-        className="text-[13px] font-semibold tracking-[0.14em] uppercase whitespace-nowrap shrink-0"
+        className="font-serif text-[15px] font-medium tracking-[0.14em] uppercase whitespace-nowrap shrink-0"
         style={{ color: settings.accentColor || '#111111' }}
       >
-        {settings.name}
+        {settings.name || settings.logoText}
       </span>
     );
+  const agencyContactLine = formatAgencyContactLine(settings);
 
   // =========================================================================
   // 3. DEDICATED FULL-PAGE MODEL VIEW (#/package/:packageId/model/:modelId)
@@ -470,21 +495,21 @@ export default function ClientPortalView({
       buildSocialLinks(activeModel).length > 0;
 
     const specs: { label: string; value: string }[] = [
-      { label: 'Altezza', value: activeModel.heightCm ? `${activeModel.heightCm} cm` : '' },
-      { label: 'Busto', value: activeModel.bust ? `${activeModel.bust} cm` : '' },
-      { label: 'Vita', value: activeModel.waist ? `${activeModel.waist} cm` : '' },
-      { label: 'Fianchi', value: activeModel.hips ? `${activeModel.hips} cm` : '' },
-      { label: 'Taglia', value: formatSizeSummary(activeModel) },
-      { label: 'Scarpe', value: activeModel.shoe ? String(activeModel.shoe) : '' },
-      { label: 'Occhi', value: activeModel.eyes || '' },
-      { label: 'Capelli', value: activeModel.hair || '' },
-      { label: 'Hairstyle', value: activeModel.hairstyle || '' },
-      { label: 'Ethnicity', value: activeModel.ethnicity || '' },
+      { label: t.packages.clientPortal.height, value: activeModel.heightCm ? `${activeModel.heightCm} cm` : '' },
+      { label: t.packages.clientPortal.bust, value: activeModel.bust ? `${activeModel.bust} cm` : '' },
+      { label: t.packages.clientPortal.waist, value: activeModel.waist ? `${activeModel.waist} cm` : '' },
+      { label: t.packages.clientPortal.hips, value: activeModel.hips ? `${activeModel.hips} cm` : '' },
+      { label: t.packages.clientPortal.size, value: formatSizeSummary(activeModel) },
+      { label: t.packages.clientPortal.shoes, value: activeModel.shoe ? formatShoeSizeFull(activeModel.shoe) : '' },
+      { label: t.packages.clientPortal.eyes, value: activeModel.eyes ? translateEyeColor(activeModel.eyes, lang) : '' },
+      { label: t.packages.clientPortal.hair, value: activeModel.hair ? translateHairColor(activeModel.hair, lang) : '' },
+      { label: t.packages.clientPortal.hairstyle, value: activeModel.hairstyle ? translateHairstyle(activeModel.hairstyle, lang) : '' },
+      { label: t.packages.clientPortal.ethnicity, value: activeModel.ethnicity ? translateEthnicity(activeModel.ethnicity, lang) : '' },
     ].filter((s) => Boolean(s.value));
 
     const availableTabs: { id: 'portfolio' | 'digitals' | 'video'; label: string }[] = [];
     if (activeItem.books.portfolio || activeModel.photos.length > 0 || activeItem.selectedPhotos.length > 0) {
-      availableTabs.push({ id: 'portfolio', label: 'Portfolio' });
+      availableTabs.push({ id: 'portfolio', label: t.packages.clientPortal.portfolio });
     }
     if (activeItem.books.digitals && allowedPolaroids.length > 0) {
       availableTabs.push({ id: 'digitals', label: 'Digitals / Polaroids' });
@@ -492,7 +517,7 @@ export default function ClientPortalView({
       availableTabs.push({ id: 'digitals', label: 'Digitals / Polaroids' });
     }
     if (activeItem.books.video || modelVideos.length > 0) {
-      availableTabs.push({ id: 'video', label: 'Video' });
+      availableTabs.push({ id: 'video', label: t.packages.clientPortal.video });
     }
 
     return (
@@ -500,18 +525,23 @@ export default function ClientPortalView({
         {/* Minimal Sticky Top Bar */}
         <header className="sticky top-0 z-30 bg-[#FCFCFB]/95 backdrop-blur-sm border-b border-[#E8E8E4]">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-8 h-14 flex items-center justify-between gap-4">
-            <button
-              type="button"
-              onClick={closeModelPage}
-              className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[#111111] hover:text-[#6B6B6B] transition-colors min-w-0 whitespace-nowrap"
-            >
-              <ArrowLeft className="w-4 h-4 shrink-0" />
-              <span className="truncate max-w-[52vw] sm:max-w-[40vw]">
-                Torna al Package {pkg.title}
-              </span>
-            </button>
+            <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+              {renderAgencyMark()}
+              <span className="hidden sm:inline-block h-4 w-px bg-[#E0E0DC] shrink-0" />
+              <button
+                type="button"
+                onClick={closeModelPage}
+                className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#111111] hover:text-[#6B6B6B] transition-colors min-w-fit whitespace-normal break-words text-left leading-tight"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>
+                  {tr(`Torna al Package ${pkg.title}`, `Back to ${pkg.title}`)}
+                </span>
+              </button>
+            </div>
 
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <LanguageSwitcher compact />
               <button
                 type="button"
                 onClick={() => handleCopyModelLink(activeModel.id, activeModel.name)}
@@ -522,8 +552,10 @@ export default function ClientPortalView({
                 }`}
               >
                 {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{copiedLink ? 'Link copiato' : 'Copia Link Modella'}</span>
-                <span className="sm:hidden">{copiedLink ? 'Copiato' : 'Copia Link'}</span>
+                <span className="hidden sm:inline">
+                  {copiedLink ? t.common.copied : tr('Copia Link Modella', 'Copy Model Link')}
+                </span>
+                <span className="sm:hidden">{copiedLink ? t.common.copied : t.common.copyLink}</span>
               </button>
 
               {orderedItems.length > 1 && (
@@ -531,8 +563,8 @@ export default function ClientPortalView({
                   <button
                     type="button"
                     onClick={() => prevModel && openModelPage(prevModel.id)}
-                    aria-label="Modella precedente"
-                    title={prevModel ? `Precedente: ${prevModel.name}` : undefined}
+                    aria-label={tr('Modella precedente', 'Previous model')}
+                    title={prevModel ? `${tr('Precedente', 'Previous')}: ${prevModel.name}` : undefined}
                     className="w-8 h-8 rounded-md border border-[#E0E0DC] bg-white flex items-center justify-center text-[#111111] hover:border-[#111111] transition-colors"
                   >
                     <ChevronLeft className="w-4 h-4" />
@@ -540,8 +572,8 @@ export default function ClientPortalView({
                   <button
                     type="button"
                     onClick={() => nextModel && openModelPage(nextModel.id)}
-                    aria-label="Modella successiva"
-                    title={nextModel ? `Successiva: ${nextModel.name}` : undefined}
+                    aria-label={tr('Modella successiva', 'Next model')}
+                    title={nextModel ? `${tr('Successiva', 'Next')}: ${nextModel.name}` : undefined}
                     className="w-8 h-8 rounded-md border border-[#E0E0DC] bg-white flex items-center justify-center text-[#111111] hover:border-[#111111] transition-colors"
                   >
                     <ChevronRight className="w-4 h-4" />
@@ -587,7 +619,9 @@ export default function ClientPortalView({
                   }`}
                 >
                   <Heart className={`w-4 h-4 ${activeFeedback?.state === 'shortlist' ? 'fill-current' : ''}`} />
-                  {activeFeedback?.state === 'shortlist' ? 'In Shortlist' : 'Shortlist'}
+                  {activeFeedback?.state === 'shortlist'
+                    ? tr('In Shortlist', 'Shortlisted')
+                    : t.packages.clientPortal.shortlist}
                 </button>
                 <button
                   type="button"
@@ -595,7 +629,7 @@ export default function ClientPortalView({
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-[#111111] text-white text-[12.5px] font-medium hover:bg-[#2B2B2B] transition-colors whitespace-nowrap shrink-0"
                 >
                   <CalendarPlus className="w-4 h-4" />
-                  Request Option / Book
+                  {tr('Richiedi Opzione / Booking', 'Request Option / Book')}
                 </button>
               </div>
             </div>
@@ -606,7 +640,7 @@ export default function ClientPortalView({
                 {specs.map((spec) => (
                   <div key={spec.label} className="min-w-0">
                     <dt className="text-[11px] text-[#737373] tracking-wide">{spec.label}</dt>
-                    <dd className="text-[15px] font-medium text-[#111111] mt-0.5 tabular-nums truncate">
+                    <dd className="text-[14px] sm:text-[15px] font-medium text-[#111111] mt-0.5 tabular-nums whitespace-normal break-words leading-snug">
                       {spec.value}
                     </dd>
                   </div>
@@ -614,12 +648,77 @@ export default function ClientPortalView({
               </dl>
             )}
 
+            {/* Day-by-Day Privacy-Safe Availability Breakdown */}
+            {shouldShowAvailability && (() => {
+              const avail = computePackageModelAvailability(activeModel.id, pkg, bookingEvents);
+              if (!avail) return null;
+              const overallMeta = PACKAGE_AVAILABILITY_META[avail.overall];
+              const overallLabel = translatePackageAvailability(avail.overall, lang);
+              const overallHint =
+                lang === 'en'
+                  ? avail.overall === 'available'
+                    ? 'Available for all selected dates with no overlapping bookings.'
+                    : avail.overall === 'optioned'
+                      ? 'Existing option hold on one or more dates (other clients stay private).'
+                      : 'Confirmed booking on one or more selected dates.'
+                  : overallMeta.hintText;
+              return (
+                <div className="rounded-xl border border-[#E8E8E4] bg-white p-4 sm:p-5 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#111111]">
+                        <CalendarDays className="w-4 h-4 text-[#6B6B6B]" />
+                        {fmt(t.packages.clientPortal.availabilityLabel, { dates: shootDateLabel })}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${overallMeta.badgeClass}`}
+                      >
+                        <span aria-hidden="true">{overallMeta.symbol}</span>
+                        <span>{overallLabel}</span>
+                      </span>
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-[10.5px] text-[#737373]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      {tr('Privacy clienti protetta', 'Client privacy protected')}
+                    </span>
+                  </div>
+
+                  <p className="text-[12px] text-[#525252] leading-relaxed">
+                    {overallHint}
+                  </p>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                    {avail.days.map((day) => {
+                      const dMeta = PACKAGE_AVAILABILITY_META[day.status];
+                      return (
+                        <div
+                          key={day.date}
+                          className={`rounded-lg border px-3 py-2 flex flex-col gap-0.5 ${dMeta.dayCardClass}`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[10.5px] opacity-80">
+                            <span>{day.weekday}</span>
+                            <span className={`w-2 h-2 rounded-full ${dMeta.dotClass}`} aria-hidden="true" />
+                          </div>
+                          <span className="text-[13px] font-semibold tabular-nums leading-tight">
+                            {day.shortLabel}
+                          </span>
+                          <span className="text-[10.5px] font-medium mt-0.5">
+                            {dMeta.symbol} {translatePackageAvailability(day.status, lang)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Optional Booker Note & Social Links */}
             {(activeItem.note || showSocial) && (
               <div className="flex flex-wrap items-center justify-between gap-4">
                 {activeItem.note && (
                   <p className="text-[13.5px] text-[#525252] leading-relaxed max-w-2xl">
-                    <span className="text-[#8A8A8A] mr-1.5">Nota booker:</span>
+                    <span className="text-[#8A8A8A] mr-1.5">{tr('Nota booker:', 'Booker note:')}</span>
                     {activeItem.note}
                   </p>
                 )}
@@ -782,7 +881,7 @@ export default function ClientPortalView({
                 <ArrowLeft className="w-4 h-4 text-[#737373] group-hover:text-[#111111] transition-colors shrink-0" />
                 <div className="min-w-0">
                   <p className="text-[11px] text-[#737373]">Modella Precedente</p>
-                  <p className="font-editorial text-[18px] text-[#111111] truncate group-hover:underline underline-offset-4">
+                  <p className="font-editorial text-[18px] text-[#111111] whitespace-normal break-words leading-snug group-hover:underline underline-offset-4">
                     {prevModel.name}
                   </p>
                 </div>
@@ -795,7 +894,7 @@ export default function ClientPortalView({
               >
                 <div className="min-w-0">
                   <p className="text-[11px] text-[#737373]">Modella Successiva</p>
-                  <p className="font-editorial text-[18px] text-[#111111] truncate group-hover:underline underline-offset-4">
+                  <p className="font-editorial text-[18px] text-[#111111] whitespace-normal break-words leading-snug group-hover:underline underline-offset-4">
                     {nextModel.name}
                   </p>
                 </div>
@@ -879,6 +978,8 @@ export default function ClientPortalView({
             recipientEmail={recipientEmail}
             selectedModels={bookingDrawerModels}
             bookingEvents={bookingEvents}
+            defaultDates={packageShootDates}
+            excludeProjectId={pkg.projectId}
             onSubmit={(req) => {
               onSubmitClientRequest(req);
               req.modelIds.forEach((mid) => {
@@ -946,13 +1047,15 @@ export default function ClientPortalView({
               </select>
             )}
 
+            <LanguageSwitcher compact />
+
             <button
               type="button"
               onClick={onBack}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[12px] font-medium text-[#6B6B6B] hover:text-[#111111] transition-colors whitespace-nowrap shrink-0"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Vista Agenzia</span>
+              <span className="hidden sm:inline">{tr('Vista Agenzia', 'Agency View')}</span>
             </button>
           </div>
         </div>
@@ -960,17 +1063,23 @@ export default function ClientPortalView({
 
       {/* Main Content */}
       <main className="max-w-[1440px] w-full mx-auto px-4 sm:px-8 pt-8 sm:pt-12 pb-24 flex-1 space-y-10">
-        {/* Clean Editorial Masthead: Strictly the Project / Package Title */}
-        <div className="text-center pb-8 border-b border-[#E8E8E4]">
+        {/* Clean Editorial Masthead: Strictly the Project / Package Title + Reference Dates */}
+        <div className="text-center pb-8 border-b border-[#E8E8E4] space-y-2.5">
           <h1 className="font-editorial text-[clamp(1.85rem,3.6vw,3rem)] leading-[1.12] font-normal tracking-tight text-[#111111] mx-auto max-w-3xl [text-wrap:balance]">
             {pkg.title}
           </h1>
+          {shouldShowAvailability && (
+            <p className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#6B6B6B] bg-white border border-[#E8E8E4] rounded-full px-3.5 py-1">
+              <CalendarDays className="w-3.5 h-3.5 text-[#8A8A8A]" />
+              <span>{fmt(t.packages.clientPortal.availabilityFor, { dates: shootDateLabel })}</span>
+            </p>
+          )}
         </div>
 
         {/* Unified Compact Editorial Grid */}
         {orderedItems.length === 0 ? (
           <div className="py-24 text-center text-[13.5px] text-[#737373]">
-            Nessuna modella inclusa in questo package.
+            {t.packages.clientPortal.noTalents}
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
@@ -1022,33 +1131,33 @@ export default function ClientPortalView({
                             <div className="pt-1.5 border-t border-white/25 space-y-1 text-[12px] sm:text-[12.5px] leading-snug text-white/95">
                               {m.sizes?.it && (
                                 <p className="tabular-nums">
-                                  <span className="text-white/65">Taglia </span>
-                                  <strong className="font-semibold">{m.sizes.it}</strong>
+                                  <span className="text-white/65">{t.packages.clientPortal.size} </span>
+                                  <strong className="font-semibold">{formatClothingSizeFull(m.sizes.it, m.division)}</strong>
                                 </p>
                               )}
                               {m.shoe && (
                                 <p className="tabular-nums">
-                                  <span className="text-white/65">Scarpe </span>
-                                  <strong className="font-semibold">{m.shoe}</strong>
+                                  <span className="text-white/65">{t.packages.clientPortal.shoes} </span>
+                                  <strong className="font-semibold">{formatShoeSizeFull(m.shoe)}</strong>
                                 </p>
                               )}
                               {m.eyes && (
                                 <p>
-                                  <span className="text-white/65">Occhi </span>
-                                  <strong className="font-semibold">{m.eyes}</strong>
+                                  <span className="text-white/65">{t.packages.clientPortal.eyes} </span>
+                                  <strong className="font-semibold">{translateEyeColor(m.eyes, lang)}</strong>
                                 </p>
                               )}
                               {m.hair && (
                                 <p>
-                                  <span className="text-white/65">Capelli </span>
-                                  <strong className="font-semibold">{m.hair}</strong>
+                                  <span className="text-white/65">{t.packages.clientPortal.hair} </span>
+                                  <strong className="font-semibold">{translateHairColor(m.hair, lang)}</strong>
                                 </p>
                               )}
                             </div>
                           </div>
                         ) : (
                           <span className="text-[12.5px] font-medium tracking-wide text-white">
-                            Apri profilo
+                            {tr('Apri profilo', 'Open profile')}
                           </span>
                         )}
                       </div>
@@ -1099,15 +1208,36 @@ export default function ClientPortalView({
                     </button>
                   </div>
 
-                  {/* Clean Caption: Strictly Model Name */}
+                  {/* Clean Caption: Model Name + Optional Privacy-Safe Availability Badge */}
                   <button
                     type="button"
                     onClick={() => openModelPage(m.id)}
-                    className="pt-3 text-left min-w-0"
+                    className="pt-3 text-left min-w-0 space-y-1.5"
                   >
-                    <p className="text-base md:text-lg font-medium tracking-wide text-[#111111] truncate group-hover:underline underline-offset-4">
+                    <p className="text-base md:text-lg font-medium tracking-wide text-[#111111] whitespace-normal break-words leading-snug group-hover:underline underline-offset-4">
                       {m.name}
                     </p>
+                    {shouldShowAvailability && (() => {
+                      const avail = computePackageModelAvailability(m.id, pkg, bookingEvents);
+                      if (!avail) return null;
+                      const meta = PACKAGE_AVAILABILITY_META[avail.overall];
+                      return (
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            title={avail.breakdownText}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-semibold leading-tight w-auto whitespace-normal break-words ${meta.badgeClass}`}
+                          >
+                            <span aria-hidden="true">{meta.symbol}</span>
+                            <span>{translatePackageAvailability(avail.overall, lang)}</span>
+                          </span>
+                          {avail.isMixed && (
+                            <span className="text-[10px] leading-snug text-[#6B6B6B] whitespace-normal break-words">
+                              {avail.breakdownText}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </button>
                 </article>
               );
@@ -1131,14 +1261,14 @@ export default function ClientPortalView({
             ))}
           </div>
           <span className="text-[12px] font-medium whitespace-nowrap tabular-nums">
-            Confronto ({compareIds.length}/3)
+            {t.packages.clientPortal.compare} ({compareIds.length}/3)
           </span>
           <button
             type="button"
             onClick={() => setCompareOpen(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white text-[#111111] text-[12px] font-semibold hover:bg-neutral-100 whitespace-nowrap"
           >
-            <Columns3 className="w-3.5 h-3.5" /> Apri
+            <Columns3 className="w-3.5 h-3.5" /> {t.common.open}
           </button>
           <button
             type="button"
@@ -1185,6 +1315,8 @@ export default function ClientPortalView({
           recipientEmail={recipientEmail}
           selectedModels={bookingDrawerModels}
           bookingEvents={bookingEvents}
+          defaultDates={packageShootDates}
+          excludeProjectId={pkg.projectId}
           onSubmit={(req) => {
             onSubmitClientRequest(req);
             req.modelIds.forEach((mid) => {
@@ -1198,6 +1330,12 @@ export default function ClientPortalView({
           }}
           onClose={() => setBookingDrawerModelIds(null)}
         />
+      )}
+      {(settings.name || agencyContactLine) && (
+        <footer className="border-t border-[#E8E8E4] py-5 px-4 sm:px-8 text-center text-[11px] text-[#8A8A8A] mt-auto">
+          <strong className="font-semibold text-[#525252]">{settings.name || settings.logoText}</strong>
+          {agencyContactLine ? ` · ${agencyContactLine}` : ''}
+        </footer>
       )}
     </div>
   );

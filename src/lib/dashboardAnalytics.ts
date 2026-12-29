@@ -1,9 +1,19 @@
-import { getTransactionAgencyProfit, isInvoiceOverdue, type AccountingState, type Invoice } from './accountingTypes';
-import { ACCOUNTING_TODAY } from './accountingSeed';
+import {
+  getInvoiceBucket,
+  getTodayRealInvoiceIso,
+  getTransactionAgencyProfit,
+  type AccountingState,
+  type Invoice,
+} from './accountingTypes';
 import { analyzeConflicts, type BookingConflict } from './bookingAi';
 import {
   addDays,
   getDateRange,
+  getEffectiveProjectStatus,
+  getProjectEndDate,
+  getTodayIso,
+  getWeekStart,
+  isProjectNeedingMoveToBillable,
   type BookingEvent,
   type BookingProject,
   type BookingState,
@@ -15,12 +25,18 @@ import type { CuratedPackage } from './packageTypes';
 import type { FilterState, Model } from './types';
 import { getExpiringRightsAlerts, type UsageRightsContract } from './usageRightsTypes';
 
-export const DASHBOARD_TODAY = ACCOUNTING_TODAY; // '2026-12-24'
+export const DASHBOARD_TODAY = getTodayIso();
 
 export interface DashboardExpiringRight {
   contract: UsageRightsContract;
   daysRemaining: number;
   modelName: string;
+}
+
+export interface CompletedToBillableItem {
+  project: BookingProject;
+  endDate: string;
+  unbilledTxCount: number;
 }
 
 export interface TodayOnSetItem {
@@ -68,7 +84,8 @@ export interface DashboardMetrics {
   projectedWeekRevenue: number;
   kpis: {
     activeBookingsCount: number;
-    activeBookingsDeltaPct: number;
+    jobsThisWeekCount: number;
+    pendingOptionsCount: number;
     conversionRatePct: number;
     projectedAgencyRevenue: number;
     rosterUtilizationPct: number;
@@ -86,6 +103,7 @@ export interface DashboardMetrics {
     complianceAlerts: ComplianceAlert[];
     overdueInvoices: Invoice[];
     expiringRights: DashboardExpiringRight[];
+    completedToBillable: CompletedToBillableItem[];
   };
 }
 
@@ -125,23 +143,43 @@ export function computeExecutiveDashboardMetrics(params: {
     clientRequests,
   } = params;
 
+  const todayIso = getTodayIso();
   const modelMap = new Map(models.map((m) => [m.id, m]));
   const projectMap = new Map(bookingState.projects.map((p) => [p.id, p]));
-  const activeEvents = bookingState.events.filter((e) => !e.canceled);
-  const currentMonthPrefix = DASHBOARD_TODAY.slice(0, 7); // '2026-12'
-  const weekEnd = addDays(DASHBOARD_TODAY, 6);
+  const confirmedProjects = bookingState.projects.filter(
+    (p) => getEffectiveProjectStatus(p, bookingState.events) === 'confirmed',
+  );
+  const optionsProjects = bookingState.projects.filter(
+    (p) => getEffectiveProjectStatus(p, bookingState.events) === 'option',
+  );
+  const requestProjects = bookingState.projects.filter(
+    (p) => getEffectiveProjectStatus(p, bookingState.events) === 'request',
+  );
+  const activeProjectIds = new Set([
+    ...confirmedProjects.map((p) => p.id),
+    ...optionsProjects.map((p) => p.id),
+    ...requestProjects.map((p) => p.id),
+  ]);
+  const activeEvents = bookingState.events.filter(
+    (e) => !e.canceled && activeProjectIds.has(e.projectId),
+  );
+  const weekStart = getWeekStart(todayIso);
+  const currentWeekEnd = addDays(weekStart, 6);
+  const weekEnd = addDays(todayIso, 6);
 
-  // Active bookings & jobs in current month
-  const monthBookings = activeEvents.filter(
+  // Active Bookings & Jobs KPI: exact count of projects in status 'confirmed'
+  const activeBookingsCount = confirmedProjects.length;
+
+  // Working jobs on the calendar this week (excluding purely logistical Travel & Accommodation)
+  const jobsThisWeekCount = activeEvents.filter(
     (e) =>
-      (e.type === 'job' || e.type === 'option' || e.type === 'external') &&
-      (e.startDate.startsWith(currentMonthPrefix) || e.endDate.startsWith(currentMonthPrefix)),
-  );
-  const activeBookingsCount = monthBookings.length;
-  const baselinePrevMonth = Math.max(1, activeBookingsCount - 2);
-  const activeBookingsDeltaPct = Math.round(
-    ((activeBookingsCount - baselinePrevMonth) / baselinePrevMonth) * 100,
-  );
+      (e.type === 'job' || e.type === 'external') &&
+      e.endDate >= weekStart &&
+      e.startDate <= currentWeekEnd,
+  ).length;
+
+  // Pending option projects ('option' status — excluding confirmed, completed, canceled, request)
+  const pendingOptionsCount = optionsProjects.length;
 
   // Option-to-Job Conversion Rate
   let jobAssignments = 0;
@@ -165,7 +203,7 @@ export function computeExecutiveDashboardMetrics(params: {
   // Real Agency Revenue for projects touching [today, today + 6]
   const weekProjectIds = new Set(
     activeEvents
-      .filter((e) => e.endDate >= DASHBOARD_TODAY && e.startDate <= weekEnd)
+      .filter((e) => e.endDate >= todayIso && e.startDate <= weekEnd)
       .map((e) => e.projectId),
   );
   const projectedWeekRevenue = Math.round(
@@ -181,15 +219,28 @@ export function computeExecutiveDashboardMetrics(params: {
 
   for (const ev of activeEvents) {
     const dates = getDateRange(ev.startDate, ev.endDate);
-    if (dates.includes(DASHBOARD_TODAY) && (ev.type === 'job' || ev.type === 'external' || ev.type === 'casting')) {
-      ev.assignments.forEach((a) => onSetTodayIds.add(a.modelId));
+    if (dates.includes(todayIso)) {
+      for (const a of ev.assignments) {
+        const st = a.dayStatuses[todayIso];
+        if (!st || st === 'canceled') continue;
+        if (st === 'confirmed' || st === 'external' || st === 'casting') {
+          onSetTodayIds.add(a.modelId);
+        }
+      }
     }
-    if (
-      ev.endDate >= DASHBOARD_TODAY &&
-      ev.startDate <= weekEnd &&
-      (ev.type === 'job' || ev.type === 'option' || ev.type === 'external')
-    ) {
-      ev.assignments.forEach((a) => busyModelIdsThisWeek.add(a.modelId));
+    const weekDates = dates.filter((d) => d >= todayIso && d <= weekEnd);
+    if (weekDates.length > 0) {
+      for (const a of ev.assignments) {
+        const engaged = weekDates.some((d) => {
+          const st = a.dayStatuses[d];
+          return Boolean(
+            st &&
+              st !== 'canceled' &&
+              (st === 'confirmed' || st === 'external' || st.startsWith('option-')),
+          );
+        });
+        if (engaged) busyModelIdsThisWeek.add(a.modelId);
+      }
     }
   }
   const inTownBusy = inTownModels.filter((m) => busyModelIdsThisWeek.has(m.id)).length;
@@ -198,23 +249,45 @@ export function computeExecutiveDashboardMetrics(params: {
 
   // Today on Set (Live Agenda)
   const shootCandidates = activeEvents
-    .filter((e) => e.type === 'job' || e.type === 'external' || e.type === 'casting')
+    .filter((e) => {
+      const dates = getDateRange(e.startDate, e.endDate);
+      return e.assignments.some((a) =>
+        dates.some((d) => {
+          const st = a.dayStatuses[d];
+          return st === 'confirmed' || st === 'external' || st === 'casting';
+        }),
+      );
+    })
     .sort((a, b) => a.startDate.localeCompare(b.startDate));
 
   const todayEvents = shootCandidates.filter((e) =>
-    getDateRange(e.startDate, e.endDate).includes(DASHBOARD_TODAY),
+    e.assignments.some((a) => {
+      const st = a.dayStatuses[todayIso];
+      return st === 'confirmed' || st === 'external' || st === 'casting';
+    }),
   );
-  const upcomingEvents = shootCandidates.filter((e) => e.startDate > DASHBOARD_TODAY).slice(0, 4);
+  const upcomingEvents = shootCandidates.filter((e) => e.startDate > todayIso).slice(0, 4);
   const agendaSource = todayEvents.length >= 2 ? todayEvents : [...todayEvents, ...upcomingEvents].slice(0, 4);
 
   const todayOnSet: TodayOnSetItem[] = agendaSource
     .map((event) => {
       const project = projectMap.get(event.projectId);
       if (!project) return null;
+      const dates = getDateRange(event.startDate, event.endDate);
+      const isToday = dates.includes(todayIso);
       const evModels = event.assignments
+        .filter((a) => {
+          if (isToday) {
+            const st = a.dayStatuses[todayIso];
+            return st === 'confirmed' || st === 'external' || st === 'casting';
+          }
+          return dates.some((d) => {
+            const st = a.dayStatuses[d];
+            return st === 'confirmed' || st === 'external' || st === 'casting';
+          });
+        })
         .map((a) => modelMap.get(a.modelId))
         .filter((m): m is Model => Boolean(m));
-      const isToday = getDateRange(event.startDate, event.endDate).includes(DASHBOARD_TODAY);
       return {
         event,
         project,
@@ -250,9 +323,10 @@ export function computeExecutiveDashboardMetrics(params: {
   const pendingRequests = clientRequests.filter((r) => r.status === 'pending');
   const conflicts = analyzeConflicts(bookingState.projects, bookingState.events, models);
   const complianceAlerts = computeComplianceAlerts(models, managementState, bookingState);
-  const overdueInvoices = accountingState.invoices.filter((inv) =>
-    isInvoiceOverdue(inv, DASHBOARD_TODAY),
-  );
+  const liveTodayIso = getTodayRealInvoiceIso();
+  const overdueInvoices = accountingState.invoices
+    .filter((inv) => getInvoiceBucket(inv, liveTodayIso) === 'overdue')
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   const expiringRights: DashboardExpiringRight[] = getExpiringRightsAlerts(usageRights, 30).map(
     ({ contract, daysRemaining }) => ({
       contract,
@@ -260,6 +334,23 @@ export function computeExecutiveDashboardMetrics(params: {
       modelName: modelMap.get(contract.modelId)?.name ?? 'Modella',
     }),
   );
+  const completedToBillable: CompletedToBillableItem[] = bookingState.projects
+    .filter((project) =>
+      isProjectNeedingMoveToBillable({
+        project,
+        events: bookingState.events,
+        transactions: accountingState.transactions,
+        invoices: accountingState.invoices,
+      }),
+    )
+    .map((project) => {
+      const endDate = getProjectEndDate(project, bookingState.events) ?? project.createdAt.slice(0, 10);
+      const unbilledTxCount = accountingState.transactions.filter(
+        (t) => t.projectId === project.id && !t.invoiced && !t.billable,
+      ).length;
+      return { project, endDate, unbilledTxCount };
+    })
+    .sort((a, b) => b.endDate.localeCompare(a.endDate));
 
   // Pipeline Funnel
   const packagesSent = curatedPackages.filter((p) => p.status !== 'draft').length || curatedPackages.length;
@@ -354,7 +445,8 @@ export function computeExecutiveDashboardMetrics(params: {
     projectedWeekRevenue,
     kpis: {
       activeBookingsCount,
-      activeBookingsDeltaPct,
+      jobsThisWeekCount,
+      pendingOptionsCount,
       conversionRatePct,
       projectedAgencyRevenue,
       rosterUtilizationPct,
@@ -372,6 +464,7 @@ export function computeExecutiveDashboardMetrics(params: {
       complianceAlerts,
       overdueInvoices,
       expiringRights,
+      completedToBillable,
     },
   };
 }

@@ -3,7 +3,9 @@ import type { Board, RosterDepartment } from './types';
 export type ManagementTab = 'roster' | 'website' | 'config' | 'rbac';
 export type ConfigSection = 'tags' | 'categories' | 'charts' | 'features';
 
-export type UserRole = 'Agency Manager' | 'Senior Booker' | 'Junior Booker';
+export type UserRole = string;
+export type UserStatus = 'active' | 'suspended';
+export type ModelsAccessScope = 'all' | 'assigned' | 'none';
 export type PermissionLevel = 'ALL' | 'PERSONAL' | 'NO_ACCESS';
 
 export type PermissionPolicyKey =
@@ -13,6 +15,370 @@ export type PermissionPolicyKey =
   | 'DeleteModels'
   | 'EditWebsite'
   | 'ManageUsers';
+
+export interface ModuleAccessConfig {
+  dashboard: boolean;
+  booking: boolean;
+  models: ModelsAccessScope;
+  packages: boolean;
+  contacts: boolean;
+  accounting: boolean;
+  management: boolean;
+  settings: boolean;
+}
+
+export interface ActionPermissionsConfig {
+  editModels: boolean;
+  deleteRecords: boolean;
+  viewModelBankDetails: boolean;
+  confirmJobsAndInvoice: boolean;
+  exportData: boolean;
+}
+
+export interface GranularPermissions {
+  moduleAccess: ModuleAccessConfig;
+  actions: ActionPermissionsConfig;
+}
+
+export interface AgencyRoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  isSystem?: boolean;
+  isAdmin?: boolean;
+  moduleAccess: ModuleAccessConfig;
+  actions: ActionPermissionsConfig;
+}
+
+export interface EffectiveUserPermissions {
+  isAdmin: boolean;
+  isSuspended: boolean;
+  roleId: string;
+  roleName: string;
+  moduleAccess: ModuleAccessConfig;
+  actions: ActionPermissionsConfig;
+  isCustomOverride: boolean;
+}
+
+export const MODULE_ACCESS_ITEMS: Array<{
+  key: Exclude<keyof ModuleAccessConfig, 'models'>;
+  label: string;
+  desc: string;
+}> = [
+  { key: 'dashboard', label: 'Dashboard & KPI', desc: 'Panoramica agenzia, utilizzo roster e metriche principali' },
+  { key: 'booking', label: 'Booking & Calendario', desc: 'Calendario eventi, opzioni, casting, job e progetti' },
+  { key: 'packages', label: 'Smart Packages', desc: 'Creazione, curatela e invio package clienti' },
+  { key: 'contacts', label: 'Contacts / CRM', desc: 'Anagrafiche clienti, brand, referenti e dati fatturazione' },
+  { key: 'accounting', label: 'Accounting (Fatture, Compensi & Reports)', desc: 'Fatturazione, incassi, estratti conto modelle e report finanziari' },
+  { key: 'management', label: 'Management & Governance', desc: 'Governance roster, Website CMS, configurazioni e team RBAC' },
+  { key: 'settings', label: 'Settings & Configurazioni Agenzia', desc: 'Brand agenzia, logo, tabelle taglie e backup database (solo Admin)' },
+];
+
+export const ACTION_PERMISSION_ITEMS: Array<{
+  key: keyof ActionPermissionsConfig;
+  label: string;
+  desc: string;
+}> = [
+  { key: 'editModels', label: 'Può creare/modificare schede Modelle', desc: 'Aggiunta nuovi talenti e modifica profilo completo' },
+  { key: 'deleteRecords', label: 'Può eliminare Modelle, Progetti o Fatture', desc: 'Cancellazione definitiva di record operativi o contabili' },
+  { key: 'viewModelBankDetails', label: 'Può visualizzare IBAN e Dati Bancari delle Modelle', desc: 'Accesso alle coordinate bancarie e fiscali riservate' },
+  { key: 'confirmJobsAndInvoice', label: 'Può confermare Job ed emettere Fatture', desc: 'Passaggio ad opzione confermata ed emissione fatture clienti' },
+  { key: 'exportData', label: 'Può esportare Database / Reports', desc: 'Esportazione CSV, report finanziari e backup completo JSON' },
+];
+
+export const DEFAULT_ROLES: AgencyRoleDefinition[] = [
+  {
+    id: 'role-admin',
+    name: 'Admin / Direzione',
+    description: 'Accesso completo a tutti i moduli, dati bancari, impostazioni agenzia e gestione team.',
+    color: '#111111',
+    isSystem: true,
+    isAdmin: true,
+    moduleAccess: {
+      dashboard: true,
+      booking: true,
+      models: 'all',
+      packages: true,
+      contacts: true,
+      accounting: true,
+      management: true,
+      settings: true,
+    },
+    actions: {
+      editModels: true,
+      deleteRecords: true,
+      viewModelBankDetails: true,
+      confirmJobsAndInvoice: true,
+      exportData: true,
+    },
+  },
+  {
+    id: 'role-head-booker',
+    name: 'Head Booker',
+    description: 'Coordinamento booking, roster completo, pacchetti clienti e gestione operativa senior.',
+    color: '#1D4ED8',
+    isSystem: true,
+    moduleAccess: {
+      dashboard: true,
+      booking: true,
+      models: 'all',
+      packages: true,
+      contacts: true,
+      accounting: true,
+      management: true,
+      settings: false,
+    },
+    actions: {
+      editModels: true,
+      deleteRecords: false,
+      viewModelBankDetails: false,
+      confirmJobsAndInvoice: true,
+      exportData: true,
+    },
+  },
+  {
+    id: 'role-booker',
+    name: 'Booker',
+    description: 'Gestione quotidiana di booking, modelle, smart packages e contatti clienti senza accesso contabile.',
+    color: '#0369A1',
+    isSystem: true,
+    moduleAccess: {
+      dashboard: true,
+      booking: true,
+      models: 'all',
+      packages: true,
+      contacts: true,
+      accounting: false,
+      management: false,
+      settings: false,
+    },
+    actions: {
+      editModels: true,
+      deleteRecords: false,
+      viewModelBankDetails: false,
+      confirmJobsAndInvoice: false,
+      exportData: false,
+    },
+  },
+  {
+    id: 'role-junior-booker',
+    name: 'Junior Booker / Assistant',
+    description: 'Supporto operativo con visibilità limitata alle sole modelle assegnate e nessun dato sensibile.',
+    color: '#059669',
+    isSystem: true,
+    moduleAccess: {
+      dashboard: true,
+      booking: true,
+      models: 'assigned',
+      packages: true,
+      contacts: true,
+      accounting: false,
+      management: false,
+      settings: false,
+    },
+    actions: {
+      editModels: false,
+      deleteRecords: false,
+      viewModelBankDetails: false,
+      confirmJobsAndInvoice: false,
+      exportData: false,
+    },
+  },
+  {
+    id: 'role-accounting',
+    name: 'Accounting / Amministrazione',
+    description: 'Gestione fatturazione, incassi, compensi modelle, IBAN e reportistica finanziaria.',
+    color: '#7C3AED',
+    isSystem: true,
+    moduleAccess: {
+      dashboard: true,
+      booking: false,
+      models: 'all',
+      packages: false,
+      contacts: true,
+      accounting: true,
+      management: false,
+      settings: false,
+    },
+    actions: {
+      editModels: false,
+      deleteRecords: false,
+      viewModelBankDetails: true,
+      confirmJobsAndInvoice: true,
+      exportData: true,
+    },
+  },
+  {
+    id: 'role-scouting',
+    name: 'Scouting & Image',
+    description: 'Inserimento e aggiornamento schede talenti, portfolio e selezioni casting.',
+    color: '#D97706',
+    isSystem: true,
+    moduleAccess: {
+      dashboard: true,
+      booking: false,
+      models: 'all',
+      packages: true,
+      contacts: false,
+      accounting: false,
+      management: false,
+      settings: false,
+    },
+    actions: {
+      editModels: true,
+      deleteRecords: false,
+      viewModelBankDetails: false,
+      confirmJobsAndInvoice: false,
+      exportData: false,
+    },
+  },
+];
+
+export function cloneRolePermissions(role: Pick<AgencyRoleDefinition, 'moduleAccess' | 'actions'>): GranularPermissions {
+  return {
+    moduleAccess: { ...role.moduleAccess },
+    actions: { ...role.actions },
+  };
+}
+
+export function resolveLegacyRoleId(roleName: string | undefined, roles: AgencyRoleDefinition[] = DEFAULT_ROLES): string {
+  const clean = (roleName ?? '').trim().toLowerCase();
+  const exact = roles.find((r) => r.name.toLowerCase() === clean || r.id.toLowerCase() === clean);
+  if (exact) return exact.id;
+  if (clean.includes('admin') || clean.includes('manager') || clean.includes('direzione')) return 'role-admin';
+  if (clean.includes('head')) return 'role-head-booker';
+  if (clean.includes('accounting') || clean.includes('amministra') || clean.includes('finance')) return 'role-accounting';
+  if (clean.includes('junior') || clean.includes('assistant')) return 'role-junior-booker';
+  if (clean.includes('scout') || clean.includes('image')) return 'role-scouting';
+  if (clean.includes('senior') || clean.includes('booker')) return 'role-booker';
+  return roles[0]?.id ?? 'role-booker';
+}
+
+export function syncLegacyPermissionsFromGranular(
+  perms: GranularPermissions,
+  isAdmin: boolean,
+): Record<PermissionPolicyKey, PermissionLevel> {
+  if (isAdmin) {
+    return {
+      AccessAccounting: 'ALL',
+      ChangeModelCommission: 'ALL',
+      CreateInvoices: 'ALL',
+      DeleteModels: 'ALL',
+      EditWebsite: 'ALL',
+      ManageUsers: 'ALL',
+    };
+  }
+  return {
+    AccessAccounting: perms.moduleAccess.accounting ? 'ALL' : 'NO_ACCESS',
+    ChangeModelCommission: perms.actions.confirmJobsAndInvoice ? 'ALL' : 'NO_ACCESS',
+    CreateInvoices: perms.actions.confirmJobsAndInvoice ? 'ALL' : 'NO_ACCESS',
+    DeleteModels: perms.actions.deleteRecords ? 'ALL' : 'NO_ACCESS',
+    EditWebsite: perms.actions.editModels ? 'ALL' : 'NO_ACCESS',
+    ManageUsers: perms.moduleAccess.management && perms.moduleAccess.settings ? 'ALL' : 'NO_ACCESS',
+  };
+}
+
+export function getEffectiveUserPermissions(
+  user: AgencyUser | undefined | null,
+  roles: AgencyRoleDefinition[] = DEFAULT_ROLES,
+): EffectiveUserPermissions {
+  const safeRoles = roles.length > 0 ? roles : DEFAULT_ROLES;
+  if (!user) {
+    const admin = safeRoles.find((r) => r.isAdmin) ?? DEFAULT_ROLES[0];
+    return {
+      isAdmin: true,
+      isSuspended: false,
+      roleId: admin.id,
+      roleName: admin.name,
+      moduleAccess: { ...admin.moduleAccess },
+      actions: { ...admin.actions },
+      isCustomOverride: false,
+    };
+  }
+
+  const matchedRole =
+    safeRoles.find((r) => r.id === user.roleId) ??
+    safeRoles.find((r) => r.id === resolveLegacyRoleId(user.role, safeRoles)) ??
+    safeRoles[0];
+
+  const isAdmin = Boolean(matchedRole.isAdmin);
+  const base = user.customPermissions ?? {
+    moduleAccess: matchedRole.moduleAccess,
+    actions: matchedRole.actions,
+  };
+
+  return {
+    isAdmin,
+    isSuspended: user.status === 'suspended',
+    roleId: matchedRole.id,
+    roleName: user.role || matchedRole.name,
+    moduleAccess: isAdmin
+      ? {
+          dashboard: true,
+          booking: true,
+          models: 'all',
+          packages: true,
+          contacts: true,
+          accounting: true,
+          management: true,
+          settings: true,
+        }
+      : { ...base.moduleAccess },
+    actions: isAdmin
+      ? {
+          editModels: true,
+          deleteRecords: true,
+          viewModelBankDetails: true,
+          confirmJobsAndInvoice: true,
+          exportData: true,
+        }
+      : { ...base.actions },
+    isCustomOverride: !isAdmin && Boolean(user.customPermissions),
+  };
+}
+
+export function canUserAccessView(
+  perms: EffectiveUserPermissions,
+  view: string,
+): boolean {
+  if (perms.isAdmin) return true;
+  switch (view) {
+    case 'dashboard':
+      return perms.moduleAccess.dashboard;
+    case 'browser':
+      return perms.moduleAccess.models !== 'none';
+    case 'packages':
+      return perms.moduleAccess.packages;
+    case 'contacts':
+      return perms.moduleAccess.contacts;
+    case 'booking':
+    case 'projects':
+      return perms.moduleAccess.booking;
+    case 'accounting':
+      return perms.moduleAccess.accounting;
+    case 'management':
+      return perms.moduleAccess.management;
+    case 'settings':
+      return perms.moduleAccess.settings;
+    default:
+      return true;
+  }
+}
+
+export function getFirstAllowedRoute(
+  perms: EffectiveUserPermissions,
+): { view: string; appMode: 'booking' | 'accounting' | 'management' } {
+  if (perms.moduleAccess.dashboard) return { view: 'dashboard', appMode: 'booking' };
+  if (perms.moduleAccess.booking) return { view: 'booking', appMode: 'booking' };
+  if (perms.moduleAccess.models !== 'none') return { view: 'browser', appMode: 'booking' };
+  if (perms.moduleAccess.packages) return { view: 'packages', appMode: 'booking' };
+  if (perms.moduleAccess.contacts) return { view: 'contacts', appMode: 'booking' };
+  if (perms.moduleAccess.accounting) return { view: 'accounting', appMode: 'accounting' };
+  if (perms.moduleAccess.management) return { view: 'management', appMode: 'management' };
+  if (perms.moduleAccess.settings) return { view: 'settings', appMode: 'booking' };
+  return { view: 'dashboard', appMode: 'booking' };
+}
 
 export const PERMISSION_LABELS: Record<PermissionPolicyKey, { title: string; desc: string }> = {
   AccessAccounting: {
@@ -61,11 +427,25 @@ export interface AgencyUser {
   id: string;
   name: string;
   email: string;
+  phone?: string;
+  avatarUrl?: string;
   role: UserRole;
+  roleId?: string;
+  status?: UserStatus;
   departmentIds: string[];
   color: string;
   maxCapacityModels: number;
   permissions: Record<PermissionPolicyKey, PermissionLevel>;
+  /** Override individuale opzionale dei permessi rispetto al ruolo assegnato */
+  customPermissions?: GranularPermissions;
+  /** Hash SHA-256 salato della password personale (formato salt:hash) */
+  passwordHash?: string;
+  /** Codice invito univoco per il primo accesso del dipendente */
+  inviteCode?: string;
+  /** Vero se l'account è stato invitato ma non ha ancora completato l'attivazione */
+  invitePending?: boolean;
+  inviteActivatedAt?: string;
+  lastLoginAt?: string;
 }
 
 export interface ModelGovernanceRecord {
@@ -233,6 +613,7 @@ export interface AgencyConfig {
 export interface ManagementState {
   departments: Department[];
   users: AgencyUser[];
+  roles?: AgencyRoleDefinition[];
   activeUserId: string;
   modelGovernance: Record<string, ModelGovernanceRecord>;
   websiteDivisions: WebsiteDivision[];

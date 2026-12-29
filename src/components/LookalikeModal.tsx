@@ -270,7 +270,7 @@ export default function LookalikeModal({
             <h3 className="text-[14px] font-semibold text-[#111111] whitespace-nowrap">
               AI Visual Lookalike
             </h3>
-            <span className="text-[11px] text-[#8A8A8A] truncate hidden sm:inline">
+            <span className="text-[11px] text-[#8A8A8A] whitespace-normal break-words hidden sm:inline">
               Gemini Vision · Analisi multimodale del volto
             </span>
           </div>
@@ -396,7 +396,7 @@ export default function LookalikeModal({
                 <div className="flex-1 min-w-0 flex flex-col justify-between">
                   <div>
                     <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                      <p className="text-[14px] font-semibold text-[#111111] truncate">
+                      <p className="text-[14px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                         {analysis.title}
                       </p>
                       {analysis.source === 'gemini' && (
@@ -608,7 +608,7 @@ export default function LookalikeModal({
                           : 'bg-white text-[#6B6B6B] border-[#E5E5E5] hover:border-[#B0B0B0]'
                       }`}
                     >
-                      <span className="truncate">{label}</span>
+                      <span className="whitespace-normal break-words">{label}</span>
                       <span
                         className={`w-6 h-3.5 rounded-full relative shrink-0 transition-colors ${
                           active ? 'bg-white/30' : 'bg-[#E5E5E5]'

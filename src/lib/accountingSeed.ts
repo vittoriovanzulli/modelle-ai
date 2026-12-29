@@ -549,6 +549,8 @@ function migrateAccountingState(parsed: AccountingState): AccountingState {
         clientAgencyFeePct,
         billable: tx.billable,
         paidBy,
+        expensePaidBy: tx.expensePaidBy,
+        expenseChargedTo: tx.expenseChargedTo,
       });
       const invoiceId =
         tx.id === 'tx-mm-1' && tx.invoiceId === 'inv-2026-041' ? 'inv-2026-040' : tx.invoiceId;

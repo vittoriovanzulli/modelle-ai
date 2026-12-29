@@ -1,6 +1,5 @@
 import type { TodoTask } from './modelDetail';
 import { isSupabaseConfigured, supabase } from './supabase';
-import { isSeedDisabled } from './seedControl';
 
 export const TODOS_STORAGE_KEY = 'maison_nova_todos_v1';
 
@@ -15,31 +14,7 @@ export interface TodosState {
   agency: TodoTask[];
 }
 
-export function getDefaultAgencyTodos(): TodoTask[] {
-  return [
-    {
-      id: 'ag-t1',
-      label: 'Verificare opzioni in scadenza questa settimana',
-      dueDate: '2026-12-27',
-      visibility: 'team',
-      done: false,
-    },
-    {
-      id: 'ag-t2',
-      label: 'Richiedere certificati medici mancanti per onboarding',
-      dueDate: '2026-12-30',
-      visibility: 'team',
-      done: false,
-    },
-    {
-      id: 'ag-t3',
-      label: 'Inviare call sheet aggiornata ai clienti Prada',
-      dueDate: '2026-12-26',
-      visibility: 'personal',
-      done: true,
-    },
-  ];
-}
+const LEGACY_DEMO_AGENCY_TODO_IDS = new Set(['ag-t1', 'ag-t2', 'ag-t3']);
 
 export function createEmptyTodosState(): TodosState {
   return {
@@ -50,11 +25,7 @@ export function createEmptyTodosState(): TodosState {
 }
 
 export function createInitialTodosState(): TodosState {
-  return {
-    byModel: {},
-    byProject: {},
-    agency: getDefaultAgencyTodos(),
-  };
+  return createEmptyTodosState();
 }
 
 function isValidTodoArray(val: unknown): val is TodoTask[] {
@@ -64,7 +35,7 @@ function isValidTodoArray(val: unknown): val is TodoTask[] {
 export function loadTodosState(): TodosState {
   try {
     const raw = localStorage.getItem(TODOS_STORAGE_KEY);
-    if (!raw) return isSeedDisabled() ? createEmptyTodosState() : createInitialTodosState();
+    if (!raw) return createEmptyTodosState();
     const parsed = JSON.parse(raw) as Partial<TodosState>;
     const byModel: Record<string, TodoTask[]> = {};
     if (parsed.byModel && typeof parsed.byModel === 'object') {
@@ -79,13 +50,11 @@ export function loadTodosState(): TodosState {
       }
     }
     const agency = isValidTodoArray(parsed.agency)
-      ? parsed.agency
-      : isSeedDisabled()
-        ? []
-        : getDefaultAgencyTodos();
+      ? parsed.agency.filter((task) => !LEGACY_DEMO_AGENCY_TODO_IDS.has(task.id))
+      : [];
     return { byModel, byProject, agency };
   } catch {
-    return isSeedDisabled() ? createEmptyTodosState() : createInitialTodosState();
+    return createEmptyTodosState();
   }
 }
 

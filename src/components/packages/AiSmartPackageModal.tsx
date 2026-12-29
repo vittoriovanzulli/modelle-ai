@@ -126,12 +126,11 @@ export default function AiSmartPackageModal({
                         <img src={m.cover} alt={m.name} className="w-10 h-13 rounded-lg object-cover shrink-0" />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <p className="text-[12.5px] font-semibold text-[#111111] truncate">{m.name}</p>
+                            <p className="text-[12.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{m.name}</p>
                             <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold">
                               {item.role}
                             </span>
                           </div>
-                          <p className="text-[11px] text-[#6B6B6B] mt-0.5">{item.aiMicroNote}</p>
                         </div>
                       </div>
                     );

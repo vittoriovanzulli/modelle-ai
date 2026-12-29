@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bookmark, Check, RotateCcw, Search, SlidersHorizontal, X,
+  Bookmark, Calendar, Check, RotateCcw, Search, SlidersHorizontal, X,
 } from 'lucide-react';
 import FilterSidebar, { type SmartListId } from '../FilterSidebar';
 import {
@@ -21,11 +21,18 @@ import {
   getWorkingTodayIds,
   syncFiltersWithBounds,
 } from '../../lib/modelFilter';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../../lib/sizeCharts';
 import {
   DEFAULT_PACKAGE_ROLES,
   type PackageModelBooks,
   type PackageModelItem,
 } from '../../lib/packageTypes';
+import {
+  DAY_STATUS_LABELS,
+  getTodayIso,
+  type BookingEvent,
+} from '../../lib/bookingTypes';
+import { getModelDayEntries } from '../../lib/bookingAi';
 
 const STATUS_BADGE_STYLES: Record<Status, string> = {
   'in-town': 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -37,6 +44,7 @@ const STATUS_BADGE_STYLES: Record<Status, string> = {
 interface Props {
   models: Model[];
   sets: ModelSet[];
+  bookingEvents?: BookingEvent[];
   savedSearches?: SavedSearch[];
   onSaveSearch?: (name: string, filters: FilterState) => void;
   onDeleteSavedSearch?: (id: string) => void;
@@ -51,6 +59,7 @@ interface Props {
 export default function AddModelsToPackageModal({
   models,
   sets,
+  bookingEvents = [],
   savedSearches = [],
   onSaveSearch,
   onDeleteSavedSearch,
@@ -68,6 +77,7 @@ export default function AddModelsToPackageModal({
   const [activeSetId, setActiveSetId] = useState<string | null>(null);
   const [activeSmartList, setActiveSmartList] = useState<SmartListId | null>(null);
   const [onlySelected, setOnlySelected] = useState(false);
+  const [availabilityDate, setAvailabilityDate] = useState<string>(() => getTodayIso());
   const [defaultRole, setDefaultRole] = useState<string>('MODELS');
   const [draft, setDraft] = useState<PackageModelItem[]>(() =>
     existingItems.map((i) => ({ ...i, books: { ...i.books }, selectedPhotos: [...i.selectedPhotos] })),
@@ -86,8 +96,14 @@ export default function AddModelsToPackageModal({
     return Array.from(s);
   }, [availableRoles, draft]);
 
-  const workingTodayIds = useMemo(() => getWorkingTodayIds(models), [models]);
-  const smartListCounts = useMemo(() => getSmartListCounts(models), [models]);
+  const workingTodayIds = useMemo(
+    () => getWorkingTodayIds(models, bookingEvents),
+    [models, bookingEvents],
+  );
+  const smartListCounts = useMemo(
+    () => getSmartListCounts(models, bookingEvents),
+    [models, bookingEvents],
+  );
 
   const filteredModels = useMemo(() => {
     const matched = filterModels(models, filters, {
@@ -169,7 +185,7 @@ export default function AddModelsToPackageModal({
         <div className="flex items-center justify-between px-5 h-14 border-b border-[#E5E5E5] shrink-0">
           <div className="min-w-0">
             <h3 className="text-[14px] font-semibold text-[#111111]">Add Models &amp; Selezione Book</h3>
-            <p className="text-[11px] text-[#8A8A8A] truncate">
+            <p className="text-[11px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
               Usa tutti i filtri fisici, misure, disponibilità, tag e Smart Sets per selezionare i talenti e i book.
             </p>
           </div>
@@ -210,6 +226,17 @@ export default function AddModelsToPackageModal({
               className="w-full pl-8 pr-3 py-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
             />
           </div>
+
+          <label className="flex items-center gap-1.5 px-2.5 py-1 bg-white border border-[#E5E5E5] rounded-lg text-[11px] font-medium text-[#6B6B6B] shrink-0">
+            <Calendar className="w-3.5 h-3.5 text-[#8A8A8A]" />
+            <span className="hidden sm:inline">Disponibilità:</span>
+            <input
+              type="date"
+              value={availabilityDate}
+              onChange={(e) => setAvailabilityDate(e.target.value)}
+              className="text-[11.5px] font-semibold text-[#111111] bg-transparent outline-none"
+            />
+          </label>
 
           <select
             value={defaultRole}
@@ -351,7 +378,7 @@ export default function AddModelsToPackageModal({
                         />
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <p className="text-[12.5px] font-semibold text-[#111111] truncate">{m.name}</p>
+                            <p className="text-[12.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{m.name}</p>
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span
@@ -359,15 +386,47 @@ export default function AddModelsToPackageModal({
                             >
                               {STATUS_LABELS[m.status]}
                             </span>
+                            {availabilityDate && (() => {
+                              const entries = getModelDayEntries(bookingEvents, m.id, availabilityDate, true);
+                              if (entries.length === 0) {
+                                return (
+                                  <span
+                                    title={`Libera il ${availabilityDate}`}
+                                    className="px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  >
+                                    Libera
+                                  </span>
+                                );
+                              }
+                              const top = entries[0];
+                              const isBusy = top.status === 'confirmed' || top.status === 'external' || top.status === 'travel';
+                              const tooltip = entries
+                                .map((en) => `${en.event.title} (${DAY_STATUS_LABELS[en.status]})`)
+                                .join(' · ');
+                              return (
+                                <span
+                                  title={tooltip}
+                                  className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold border ${
+                                    isBusy
+                                      ? 'bg-red-50 text-red-700 border-red-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  }`}
+                                >
+                                  {DAY_STATUS_LABELS[top.status]}
+                                </span>
+                              );
+                            })()}
                             <span className="text-[10px] text-[#8A8A8A]">{m.division}</span>
                           </div>
                           <p className="text-[10.5px] text-[#6B6B6B] tabular-nums">
-                            {m.heightCm} cm · {m.bust}-{m.waist}-{m.hips} · {m.shoe}
+                            {m.heightCm} cm · {m.bust}-{m.waist}-{m.hips}
+                            {m.shoe ? ` · ${formatShoeSizeFull(m.shoe)}` : ''}
                           </p>
-                          <p className="text-[10px] text-[#8A8A8A] truncate">
-                            {m.eyes} · {m.hair} · {m.hairstyle}{m.ethnicity ? ` · ${m.ethnicity}` : ''} · IT {m.sizes.it}
+                          <p className="text-[10px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
+                            {m.eyes} · {m.hair} · {m.hairstyle}{m.ethnicity ? ` · ${m.ethnicity}` : ''}
+                            {m.sizes?.it ? ` · ${formatClothingSizeFull(m.sizes.it, m.division)}` : ''}
                           </p>
-                          <p className="text-[10px] text-[#B0B0B0] truncate">{m.tags.join(' · ')}</p>
+                          <p className="text-[10px] text-[#B0B0B0] whitespace-normal break-words leading-snug">{m.tags.join(' · ')}</p>
                         </div>
                         <span
                           className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 mt-0.5 ${

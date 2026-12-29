@@ -8,6 +8,7 @@ import {
   Mail,
   MessageCircle,
   Pencil,
+  Send,
   Trash2,
 } from 'lucide-react';
 import type { Model } from '../../lib/types';
@@ -16,11 +17,15 @@ import {
   PACKAGE_BUCKET_LABELS,
   PACKAGE_STATUS_LABELS,
   PACKAGE_STATUS_STYLES,
+  buildPackageMailtoUrl,
+  buildPackageShareUrl,
+  formatPackageDateRangeLabel,
   getPackageBucket,
   isPackageExpired,
   type CuratedPackage,
   type PackageBucket,
 } from '../../lib/packageTypes';
+import { useI18n, translatePackageStatus } from '../../lib/i18n';
 
 const BUCKET_ORDER: PackageBucket[] = ['draft', 'sent', 'archived'];
 
@@ -31,11 +36,17 @@ interface TabsProps {
 }
 
 export function PackageStatusTabs({ activeBucket, counts, onChange }: TabsProps) {
+  const { tr } = useI18n();
+  const bucketLabels: Record<PackageBucket, string> = {
+    draft: tr('Bozze', 'Drafts'),
+    sent: tr('Inviati', 'Sent'),
+    archived: tr('Archiviati', 'Archived'),
+  };
   return (
     <div
       role="tablist"
-      aria-label="Stato Smart Packages"
-      className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EFEFED] border border-[#E5E5E5]/70"
+      aria-label={tr('Stato Smart Packages', 'Smart Packages Status')}
+      className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#EFEFED] border border-[#E5E5E5]/70 max-w-full w-fit"
     >
       {BUCKET_ORDER.map((bucket) => {
         const active = activeBucket === bucket;
@@ -46,13 +57,13 @@ export function PackageStatusTabs({ activeBucket, counts, onChange }: TabsProps)
             role="tab"
             aria-selected={active}
             onClick={() => onChange(bucket)}
-            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-[12px] font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-[12px] font-semibold transition-all whitespace-nowrap shrink-0 min-w-fit w-auto cursor-pointer ${
               active
                 ? 'bg-white text-[#111111] shadow-sm'
                 : 'text-[#6B6B6B] hover:text-[#111111]'
             }`}
           >
-            <span>{PACKAGE_BUCKET_LABELS[bucket]}</span>
+            <span>{bucketLabels[bucket] ?? PACKAGE_BUCKET_LABELS[bucket]}</span>
             <span
               className={`tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${
                 active ? 'bg-[#111111] text-white' : 'bg-[#E5E5E5]/80 text-[#6B6B6B]'
@@ -75,17 +86,18 @@ interface CardProps {
   onOpenEditor?: () => void;
   onOpenClientPortal?: () => void;
   onOpenRecipients?: () => void;
+  onSendPackage?: () => void;
   onToggleArchive?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
   onToast?: (msg: string) => void;
 }
 
-function formatShortDate(dateValue: string): string {
+function formatShortDate(dateValue: string, locale = 'it-IT'): string {
   if (!dateValue) return '—';
   const dt = new Date(dateValue.length === 10 ? `${dateValue}T00:00:00` : dateValue);
   if (Number.isNaN(dt.getTime())) return dateValue;
-  return dt.toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' });
+  return dt.toLocaleDateString(locale, { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
 function ThumbnailTile({ model }: { model: Model }) {
@@ -132,11 +144,13 @@ export default function PackageListCard({
   onOpenEditor,
   onOpenClientPortal,
   onOpenRecipients,
+  onSendPackage,
   onToggleArchive,
   onDuplicate,
   onDelete,
   onToast,
 }: CardProps) {
+  const { lang, locale, t, tr } = useI18n();
   const [copied, setCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -154,18 +168,16 @@ export default function PackageListCard({
   const visitedCount = pkg.recipients.filter((r) => r.status === 'visited').length;
   const shortlistCount = pkg.feedbacks.filter((f) => f.state !== 'none').length;
 
-  const primaryToken = pkg.recipients[0]?.token;
-  const trackedUrl = `${window.location.origin}${window.location.pathname}#/package/${pkg.id}${
-    primaryToken ? `?t=${primaryToken}` : ''
-  }`;
+  const trackedUrl = buildPackageShareUrl(pkg);
   const waText = encodeURIComponent(
     `Ciao! Ecco lo Smart Package "${pkg.title}" per ${pkg.client} (${pkg.items.length} talenti): ${trackedUrl}`,
   );
-  const mailTo = `mailto:${encodeURIComponent(
-    pkg.recipients.map((r) => r.email).join(','),
-  )}?subject=${encodeURIComponent(pkg.emailSubject)}&body=${encodeURIComponent(
-    `${pkg.emailBody}\n\nLink riservato: ${trackedUrl}`,
-  )}`;
+  const mailTo = buildPackageMailtoUrl({
+    emails: pkg.recipients.map((r) => r.email),
+    subject: pkg.emailSubject,
+    body: pkg.emailBody,
+    url: trackedUrl,
+  });
 
   const handleCopyLink = () => {
     navigator.clipboard?.writeText(trackedUrl).catch(() => {});
@@ -183,26 +195,26 @@ export default function PackageListCard({
             <button
               type="button"
               onClick={onOpenEditor}
-              className="text-left text-[15px] font-semibold text-[#111111] tracking-tight hover:underline truncate max-w-full cursor-pointer"
+              className="text-left text-[15px] font-semibold text-[#111111] tracking-tight hover:underline whitespace-normal break-words leading-snug cursor-pointer"
             >
               {pkg.title}
             </button>
           ) : (
-            <h3 className="text-[15px] font-semibold text-[#111111] tracking-tight truncate max-w-full">
+            <h3 className="text-[15px] font-semibold text-[#111111] tracking-tight whitespace-normal break-words leading-snug">
               {pkg.title}
             </h3>
           )}
 
           <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap shrink-0 ${PACKAGE_STATUS_STYLES[isArchived && pkg.status !== 'expired' ? 'archived' : pkg.status]}`}
+            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border w-auto min-w-fit whitespace-nowrap shrink-0 ${PACKAGE_STATUS_STYLES[isArchived && pkg.status !== 'expired' ? 'archived' : pkg.status]}`}
           >
             {isArchived && pkg.status !== 'expired'
-              ? PACKAGE_STATUS_LABELS.archived
-              : PACKAGE_STATUS_LABELS[pkg.status]}
+              ? tr('Archiviato', 'Archived')
+              : translatePackageStatus(pkg.status, lang) || PACKAGE_STATUS_LABELS[pkg.status]}
           </span>
 
           {project && !hideProjectBadge && (
-            <span className="px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-medium text-[#525252] whitespace-nowrap shrink-0">
+            <span className="px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-medium text-[#525252] w-auto whitespace-normal break-words leading-tight">
               {project.client}
             </span>
           )}
@@ -217,7 +229,7 @@ export default function PackageListCard({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-medium text-[#111111] hover:border-[#111111] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Pencil className="w-3.5 h-3.5 text-[#6B6B6B]" />
-              <span>Apri Editor</span>
+              <span>{tr('Apri Editor', 'Open Editor')}</span>
             </button>
           )}
 
@@ -228,14 +240,14 @@ export default function PackageListCard({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-medium hover:bg-[#2A2A2A] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5" />
-              <span>Preview</span>
+              <span>{t.common.preview}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={handleCopyLink}
-            title="Copia link tracciato"
+            title={tr('Copia link tracciato', 'Copy tracked link')}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-medium text-[#111111] hover:border-[#111111] whitespace-nowrap shrink-0 cursor-pointer"
           >
             {copied ? (
@@ -243,16 +255,27 @@ export default function PackageListCard({
             ) : (
               <Copy className="w-3.5 h-3.5 text-[#6B6B6B]" />
             )}
-            <span>{copied ? 'Copiato' : 'Copia Link'}</span>
+            <span>{copied ? t.common.copied : t.common.copyLink}</span>
           </button>
+
+          {onSendPackage && !isArchived && (
+            <button
+              type="button"
+              onClick={onSendPackage}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{t.packages.sendPackage}</span>
+            </button>
+          )}
 
           {onOpenRecipients ? (
             <button
               type="button"
               onClick={onOpenRecipients}
-              title="Invia via Email e gestisci destinatari"
+              title="Gestisci destinatari e link tracciati"
               className="inline-flex items-center justify-center p-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[#525252] hover:text-[#111111] hover:border-[#111111] cursor-pointer"
-              aria-label={`Email e destinatari per ${pkg.title}`}
+              aria-label={`Destinatari per ${pkg.title}`}
             >
               <Mail className="w-3.5 h-3.5" />
             </button>
@@ -351,26 +374,34 @@ export default function PackageListCard({
 
       {/* Row 2: Clean Metadata Line (unboxed text with typographic separators) */}
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[#737373] tabular-nums">
-        <span>Creato {formatShortDate(pkg.createdAt)}</span>
+        <span>{tr('Creato', 'Created')} {formatShortDate(pkg.createdAt, locale)}</span>
         <span aria-hidden="true" className="text-[#D4D4D4]">·</span>
         <span className={expired && !isArchived ? 'text-red-600 font-medium' : ''}>
-          {expired ? 'Scaduto il' : 'Scade'} {formatShortDate(pkg.expiresAt)}
+          {expired ? tr('Scaduto il', 'Expired') : tr('Scade', 'Expires')} {formatShortDate(pkg.expiresAt, locale)}
         </span>
         <span aria-hidden="true" className="text-[#D4D4D4]">·</span>
         <span>
-          {pkg.items.length} {pkg.items.length === 1 ? 'talento' : 'talenti'}
+          {pkg.items.length} {pkg.items.length === 1 ? t.common.talent : t.common.talents}
         </span>
         <span aria-hidden="true" className="text-[#D4D4D4]">·</span>
         <span>
           {pkg.recipients.length === 0
-            ? 'Nessun destinatario'
-            : `${visitedCount}/${pkg.recipients.length} aperture`}
+            ? tr('Nessun destinatario', 'No recipients')
+            : `${visitedCount}/${pkg.recipients.length} ${tr('aperture', 'views')}`}
         </span>
+        {pkg.shootStartDate && (
+          <>
+            <span aria-hidden="true" className="text-[#D4D4D4]">·</span>
+            <span className="text-[#111111] font-medium">
+              {tr('Shooting', 'Shoot')} {formatPackageDateRangeLabel(pkg.shootStartDate, pkg.shootEndDate)}
+            </span>
+          </>
+        )}
         {shortlistCount > 0 && (
           <>
             <span aria-hidden="true" className="text-[#D4D4D4]">·</span>
             <span className="text-[#111111] font-medium">
-              {shortlistCount} {shortlistCount === 1 ? 'preferenza cliente' : 'preferenze cliente'}
+              {shortlistCount} {shortlistCount === 1 ? tr('preferenza cliente', 'client pick') : tr('preferenze cliente', 'client picks')}
             </span>
           </>
         )}

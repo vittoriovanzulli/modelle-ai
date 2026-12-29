@@ -7,6 +7,8 @@ import type { AccountingState } from '../../lib/accountingTypes';
 import type { BookingState } from '../../lib/bookingTypes';
 import type {
   AgencyConfig,
+  AgencyRoleDefinition,
+  AgencyUser,
   ConfigSection,
   Department,
   ManagementState,
@@ -22,6 +24,7 @@ import {
   generateComplianceReminder,
   type ComplianceAlert,
 } from '../../lib/managementAi';
+import { useI18n } from '../../lib/i18n';
 
 const DISMISSED_INSIGHTS_KEY = 'maison_nova_dismissed_roster_insights_v1';
 const OPTIMIZER_COLLAPSED_KEY = 'maison_nova_optimizer_collapsed_v1';
@@ -73,9 +76,15 @@ interface Props {
     newValue: string,
   ) => void;
   onSelectSimulatedUser: (userId: string) => void;
-  onUpdatePermission: (userId: string, key: PermissionPolicyKey, level: PermissionLevel) => void;
+  onUpdatePermission?: (userId: string, key: PermissionPolicyKey, level: PermissionLevel) => void;
   onToggleUserDepartment: (userId: string, deptId: string) => void;
+  onUpsertUser?: (user: AgencyUser, isNew: boolean) => void;
+  onDeleteUser?: (userId: string) => void;
+  onToggleUserStatus?: (userId: string) => void;
+  onUpsertRole?: (role: AgencyRoleDefinition, isNew: boolean) => void;
+  onDeleteRole?: (roleId: string) => void;
   onOpenModelDocs?: (model: Model, highlightDocTypes?: string[]) => void;
+  onOpenSubtypes?: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -99,11 +108,17 @@ export default function ManagementModule({
   onUpdateConfig,
   onRenameConfigItem,
   onSelectSimulatedUser,
-  onUpdatePermission,
   onToggleUserDepartment,
+  onUpsertUser,
+  onDeleteUser,
+  onToggleUserStatus,
+  onUpsertRole,
+  onDeleteRole,
   onOpenModelDocs,
+  onOpenSubtypes,
   onToast,
 }: Props) {
+  const { tr } = useI18n();
   const [selectedAlert, setSelectedAlert] = useState<{
     alert: ComplianceAlert;
     recipient: 'model' | 'mother_agency';
@@ -136,7 +151,7 @@ export default function ManagementModule({
       }
       return next;
     });
-    onToast('Suggerimento AI ignorato');
+    onToast(tr('Suggerimento AI ignorato', 'AI suggestion dismissed'));
   };
 
   const restoreDismissedInsights = () => {
@@ -146,7 +161,7 @@ export default function ManagementModule({
     } catch {
       // Ignore storage quota errors
     }
-    onToast('Suggerimenti AI ripristinati');
+    onToast(tr('Suggerimenti AI ripristinati', 'AI suggestions restored'));
   };
 
   const setOptimizerHidden = (collapsed: boolean) => {
@@ -204,10 +219,10 @@ export default function ManagementModule({
       <div className="px-4 lg:px-6 py-2.5 min-h-[56px] bg-white border-b border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5">
           {([
-            ['roster', 'Roster Governance', Users],
-            ['website', 'Website CMS', Globe],
-            ['config', 'Configurations', SlidersHorizontal],
-            ['rbac', 'Users & RBAC', ShieldCheck],
+            ['roster', tr('Roster Governance', 'Roster Governance'), Users],
+            ['website', tr('Website CMS', 'Website CMS'), Globe],
+            ['config', tr('Configurazioni', 'Configurations'), SlidersHorizontal],
+            ['rbac', tr('Team, Ruoli & Permessi', 'Team, Roles & Permissions'), ShieldCheck],
           ] as Array<[ManagementTab, string, typeof Users]>).map(([id, label, Icon]) => (
             <button
               key={id}
@@ -231,7 +246,7 @@ export default function ManagementModule({
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] font-semibold border border-[#E5E5E5] bg-white text-[#111111] hover:border-[#111111] transition-colors whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Mostra AI Insights ({insights.length})</span>
+              <span className="hidden sm:inline">{tr(`Mostra AI Insights (${insights.length})`, `Show AI Insights (${insights.length})`)}</span>
               <span className="sm:hidden">AI ({insights.length})</span>
             </button>
           )}
@@ -244,7 +259,7 @@ export default function ManagementModule({
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium border border-[#E5E5E5] bg-white text-[#6B6B6B] hover:border-[#111111] hover:text-[#111111] transition-colors whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Ripristina AI Insights ({dismissedActiveCount})</span>
+              <span className="hidden sm:inline">{tr(`Ripristina AI Insights (${dismissedActiveCount})`, `Restore AI Insights (${dismissedActiveCount})`)}</span>
               <span className="sm:hidden">AI ({dismissedActiveCount})</span>
             </button>
           )}
@@ -290,16 +305,16 @@ export default function ManagementModule({
                       onClick={restoreDismissedInsights}
                       className="text-[11px] font-medium text-[#8A8A8A] hover:text-[#111111] transition-colors"
                     >
-                      Ripristina ignorati ({dismissedActiveCount})
+                      {tr(`Ripristina ignorati (${dismissedActiveCount})`, `Restore dismissed (${dismissedActiveCount})`)}
                     </button>
                   )}
                   <button
                     onClick={() => setOptimizerHidden(true)}
-                    title="Nascondi Optimizer"
+                    title={tr('Nascondi Optimizer', 'Hide Optimizer')}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E5E5E5] bg-[#FAFAF9] text-[11px] font-semibold text-[#6B6B6B] hover:border-[#111111] hover:text-[#111111] transition-colors whitespace-nowrap"
                   >
                     <X className="w-3.5 h-3.5" />
-                    <span>Nascondi Optimizer</span>
+                    <span>{tr('Nascondi Optimizer', 'Hide Optimizer')}</span>
                   </button>
                 </div>
               </div>
@@ -315,12 +330,12 @@ export default function ManagementModule({
                       </p>
                       <button
                         onClick={() => dismissInsight(ins.id)}
-                        title="Ignora suggerimento"
-                        aria-label={`Ignora ${ins.title}`}
+                        title={tr('Ignora suggerimento', 'Dismiss suggestion')}
+                        aria-label={tr(`Ignora ${ins.title}`, `Dismiss ${ins.title}`)}
                         className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 transition-colors"
                       >
                         <X className="w-3 h-3" />
-                        <span className="hidden lg:inline">Ignora</span>
+                        <span className="hidden lg:inline">{tr('Ignora', 'Dismiss')}</span>
                       </button>
                     </div>
                     <p className="text-[11.5px] text-[#6B6B6B] leading-relaxed flex-1">
@@ -374,6 +389,8 @@ export default function ManagementModule({
               onSectionChange={onConfigSectionChange}
               onUpdateConfig={onUpdateConfig}
               onRenameConfigItem={onRenameConfigItem}
+              subtypes={booking.subtypes}
+              onOpenSubtypes={onOpenSubtypes}
               onToast={onToast}
             />
           )}
@@ -381,12 +398,17 @@ export default function ManagementModule({
           {activeTab === 'rbac' && (
             <RbacView
               users={management.users}
+              roles={management.roles}
               departments={management.departments}
               activeUserId={management.activeUserId}
-              manageUsersPermission={activeUser.permissions.ManageUsers}
               onSelectSimulatedUser={onSelectSimulatedUser}
-              onUpdatePermission={onUpdatePermission}
+              onUpsertUser={onUpsertUser ?? (() => {})}
+              onDeleteUser={onDeleteUser ?? (() => {})}
+              onToggleUserStatus={onToggleUserStatus ?? (() => {})}
               onToggleUserDepartment={onToggleUserDepartment}
+              onUpsertRole={onUpsertRole ?? (() => {})}
+              onDeleteRole={onDeleteRole ?? (() => {})}
+              onToast={onToast}
             />
           )}
         </div>
@@ -403,7 +425,10 @@ export default function ManagementModule({
                 <div>
                   <h3 className="text-[14px] font-semibold text-[#111111]">AI Compliance &amp; Contract Sentinel</h3>
                   <p className="text-[11px] text-[#8A8A8A]">
-                    Monitoraggio scadenze passaporti, visti, contratti e certificati medici incrociato con i booking confermati.
+                    {tr(
+                      'Monitoraggio scadenze passaporti, visti, contratti e certificati medici incrociato con i booking confermati.',
+                      'Monitoring expiring passports, visas, contracts, and medical certificates cross-checked with confirmed bookings.',
+                    )}
                   </p>
                 </div>
               </div>
@@ -415,7 +440,7 @@ export default function ManagementModule({
               <div className="space-y-2.5">
                 {complianceAlerts.length === 0 ? (
                   <p className="text-[13px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-4">
-                    Tutti i documenti obbligatori risultano in regola!
+                    {tr('Tutti i documenti obbligatori risultano in regola!', 'All required documents are up to date!')}
                   </p>
                 ) : (
                   complianceAlerts.map((al) => {
@@ -458,13 +483,13 @@ export default function ManagementModule({
                                   al.severity === 'critical' ? 'bg-red-600 text-white' : 'bg-amber-500 text-white'
                                 }`}
                               >
-                                {al.severity === 'critical' ? 'Critico' : 'Attenzione'}
+                                {al.severity === 'critical' ? tr('Critico', 'Critical') : tr('Attenzione', 'Warning')}
                               </span>
                             </div>
                             <p className="text-[11px] text-[#8A8A8A]">Mother Agency: {al.model.motherAgency}</p>
                             {al.upcomingConfirmedEventTitle && (
                               <p className="text-[11px] font-semibold text-red-700 mt-1">
-                                ⚠ Impegno confermato: {al.upcomingConfirmedEventTitle} ({al.upcomingDate})
+                                ⚠ {tr('Impegno confermato:', 'Confirmed booking:')} {al.upcomingConfirmedEventTitle} ({al.upcomingDate})
                               </p>
                             )}
                           </div>
@@ -493,7 +518,7 @@ export default function ManagementModule({
                               }}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[11px] font-semibold hover:bg-[#2A2A2A] transition-colors"
                             >
-                              Apri Scheda &amp; Documenti <ArrowRight className="w-3 h-3" />
+                              {tr('Apri Scheda & Documenti', 'Open Profile & Docs')} <ArrowRight className="w-3 h-3" />
                             </button>
                           )}
                           <button
@@ -504,7 +529,7 @@ export default function ManagementModule({
                             }}
                             className="px-2.5 py-1 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                           >
-                            Sollecito Modella
+                            {tr('Sollecito Modella', 'Remind Model')}
                           </button>
                           <button
                             type="button"
@@ -514,7 +539,7 @@ export default function ManagementModule({
                             }}
                             className="px-2.5 py-1 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                           >
-                            Sollecito Mother Agency
+                            {tr('Sollecito Mother Agency', 'Remind Mother Agency')}
                           </button>
                         </div>
                       </div>
@@ -525,11 +550,11 @@ export default function ManagementModule({
 
               <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 flex flex-col space-y-3 h-fit">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-                  Generatore Email Sollecito
+                  {tr('Generatore Email Sollecito', 'Reminder Email Generator')}
                 </p>
                 {!reminderCopy ? (
                   <p className="text-[12px] text-[#8A8A8A] py-8 text-center">
-                    Seleziona un profilo a sinistra per generare subito la bozza di sollecito documenti.
+                    {tr('Seleziona un profilo a sinistra per generare subito la bozza di sollecito documenti.', 'Select a profile on the left to generate a document reminder draft.')}
                   </p>
                 ) : (
                   <>
@@ -548,13 +573,13 @@ export default function ManagementModule({
                       onClick={() => {
                         navigator.clipboard?.writeText(`${reminderCopy.subject}\n\n${reminderCopy.body}`).catch(() => {});
                         setCopiedEmail(true);
-                        onToast('Email di sollecito compliance copiata');
+                        onToast(tr('Email di sollecito compliance copiata', 'Compliance reminder email copied'));
                         setTimeout(() => setCopiedEmail(false), 1800);
                       }}
                       className="flex items-center justify-center gap-1.5 w-full py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold"
                     >
                       {copiedEmail ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copiedEmail ? 'Copiato negli appunti' : 'Copia email pronta'}
+                      {copiedEmail ? tr('Copiato negli appunti', 'Copied to clipboard') : tr('Copia email pronta', 'Copy ready email')}
                     </button>
                   </>
                 )}

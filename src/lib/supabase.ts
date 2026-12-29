@@ -47,13 +47,28 @@ function normalizeAgencySettings(payload: Row): Row {
   const nextLogoUrl = hasLogoUrlProp
     ? (payload.logoUrl ?? payload.logo_url ?? null)
     : (payload.logo_url ?? null);
+  const hasLogoNegUrlProp =
+    Object.prototype.hasOwnProperty.call(payload, 'logoNegativeUrl') ||
+    Object.prototype.hasOwnProperty.call(payload, 'logo_negative_url');
+  const nextLogoNegUrl = hasLogoNegUrlProp
+    ? (payload.logoNegativeUrl ?? payload.logo_negative_url ?? null)
+    : (payload.logo_negative_url ?? null);
+  const hasPublicAppUrlProp =
+    Object.prototype.hasOwnProperty.call(payload, 'publicAppUrl') ||
+    Object.prototype.hasOwnProperty.call(payload, 'public_app_url');
+  const nextPublicAppUrl = hasPublicAppUrlProp
+    ? (payload.publicAppUrl ?? payload.public_app_url ?? null)
+    : (payload.public_app_url ?? null);
   return {
+    ...SEED_AGENCY_SETTINGS,
     ...payload,
     id: payload.id ?? 1,
     name: payload.name ?? SEED_AGENCY_SETTINGS.name,
     city: payload.city ?? SEED_AGENCY_SETTINGS.city,
     logo_text: payload.logo_text ?? payload.logoText ?? SEED_AGENCY_SETTINGS.logo_text,
     logo_url: nextLogoUrl || null,
+    logo_negative_url: nextLogoNegUrl || null,
+    public_app_url: nextPublicAppUrl || null,
     accent_color: payload.accent_color ?? payload.accentColor ?? SEED_AGENCY_SETTINGS.accent_color,
     updated_at: payload.updated_at ?? new Date().toISOString(),
   };

@@ -1,20 +1,40 @@
 import { useMemo, useState } from 'react';
-import { Check, FileText, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Building2,
+  Check,
+  CheckCircle2,
+  FileText,
+  Link2,
+  Lock,
+  Plus,
+  ShieldAlert,
+  UserPen,
+  X,
+} from 'lucide-react';
 import type { Model } from '../../lib/types';
 import { getProjectBillingClient, type BookingProject } from '../../lib/bookingTypes';
-import type { ClientBrand } from '../../lib/contactsTypes';
 import {
-  CLIENT_BILLING_DIRECTORY,
+  CLIENT_VAT_REGIME_SHORT_LABELS,
+  FISCAL_AREA_SHORT_LABELS,
+  findClientInCrm,
+  isBillingClientValid,
+  type ClientBrand,
+} from '../../lib/contactsTypes';
+import {
   computeDueDate,
-  CURRENCY_RATES,
+  DEFAULT_EXCHANGE_RATE_TO_EUR,
   DEFAULT_PAYMENT_TERMS_OPTIONS,
+  foldAgencyFeeLinesForClient,
   formatMoney,
+  getClientInvoiceFiscalPreset,
   getInvoiceLineSection,
   getTransactionCategoryBadge,
   getTransactionCategoryLabel,
-  getTransactionClientAgencyFee,
   getTransactionClientBilled,
+  INVOICE_LEGAL_NOTES,
   isExpenseCategory,
+  isExpenseClientBillable,
   round2,
   type AccountingTransaction,
   type BankAccount,
@@ -24,6 +44,7 @@ import {
   type PaymentTerms,
 } from '../../lib/accountingTypes';
 import { ACCOUNTING_TODAY } from '../../lib/accountingSeed';
+import ClientSelector from '../ClientSelector';
 
 interface Props {
   transactions: AccountingTransaction[];
@@ -31,12 +52,15 @@ interface Props {
   projects: BookingProject[];
   bankAccounts: BankAccount[];
   contactsClients?: ClientBrand[];
+  clientTypes?: string[];
   existingInvoicesCount: number;
   initialClient?: string;
   initialProjectIds?: string[];
   initialSelectedIds?: string[];
   paymentTermsOptions?: string[];
   onCreate: (invoice: Invoice, txIds: string[]) => void;
+  onSaveClient?: (client: ClientBrand) => void;
+  onUpdateProject?: (projectId: string, patch: Partial<BookingProject>) => void;
   onClose: () => void;
 }
 
@@ -46,26 +70,37 @@ function getTxProjectKey(tx: AccountingTransaction): string {
   return tx.projectId || UNASSIGNED_PROJECT_KEY;
 }
 
+function isItalianClientRecord(c?: ClientBrand | null): boolean {
+  return getClientInvoiceFiscalPreset(c).vatPct > 0;
+}
+
 export default function CreateInvoiceModal({
   transactions,
   models,
   projects,
   bankAccounts,
   contactsClients = [],
+  clientTypes = ['Brand', 'Casa di produzione', 'Casting Director', 'Fotografo'],
   existingInvoicesCount,
   initialClient,
   initialProjectIds,
   initialSelectedIds,
   paymentTermsOptions = [],
   onCreate,
+  onSaveClient,
+  onUpdateProject,
   onClose,
 }: Props) {
   const availablePaymentTerms = useMemo(
     () => (paymentTermsOptions.length > 0 ? paymentTermsOptions : DEFAULT_PAYMENT_TERMS_OPTIONS),
     [paymentTermsOptions],
   );
+
   const billableUninvoiced = useMemo(
-    () => transactions.filter((t) => t.billable && !t.invoiced),
+    () =>
+      transactions.filter(
+        (t) => t.billable && !t.invoiced && isExpenseClientBillable(t),
+      ),
     [transactions],
   );
 
@@ -74,61 +109,78 @@ export default function CreateInvoiceModal({
     [projects],
   );
 
-  const getTxBillingClient = (tx: AccountingTransaction): string => {
-    const proj = tx.projectId ? projectMap.get(tx.projectId) : undefined;
-    return proj ? getProjectBillingClient(proj) : tx.client;
-  };
+  // Local immediate overrides so linking/creating a client never empties the current modal selection
+  const [projectOverrides, setProjectOverrides] = useState<
+    Record<string, { billingClient: string; billingClientId?: string }>
+  >({});
+  const [txClientOverrides, setTxClientOverrides] = useState<Record<string, string>>({});
 
-  const resolveClientFiscal = (billingName: string): { vat: string; address: string; isItalianVat: boolean } => {
-    const key = billingName.trim().toLowerCase();
-    const fromContacts = contactsClients.find(
-      (c) =>
-        (c.legalName?.trim().toLowerCase() === key && key.length > 0) ||
-        c.name.trim().toLowerCase() === key,
-    );
-    if (fromContacts) {
-      const vat = fromContacts.vatNumber?.trim() || 'Da completare';
-      const address = fromContacts.billingAddress?.trim() || 'Indirizzo cliente';
-      const isItalianVat =
-        vat.toUpperCase().startsWith('IT') ||
-        (fromContacts.country?.trim().toLowerCase() === 'italia' || !fromContacts.country);
-      return { vat, address, isItalianVat };
-    }
-    const dirMatch =
-      CLIENT_BILLING_DIRECTORY[billingName] ??
-      Object.values(CLIENT_BILLING_DIRECTORY).find((d) => d.client.toLowerCase() === key);
-    if (dirMatch) {
+  const getEffectiveTxBillingInfo = (
+    tx: AccountingTransaction,
+  ): { name: string; clientId?: string } => {
+    const overrideTx = txClientOverrides[tx.id];
+    if (tx.projectId && projectOverrides[tx.projectId]) {
       return {
-        vat: dirMatch.vat,
-        address: dirMatch.address,
-        isItalianVat: dirMatch.vat.toUpperCase().startsWith('IT'),
+        name: projectOverrides[tx.projectId].billingClient,
+        clientId: projectOverrides[tx.projectId].billingClientId,
       };
     }
-    return {
-      vat: 'Da completare',
-      address: 'Indirizzo cliente',
-      isItalianVat: billingName !== 'Dior',
-    };
+    const proj = tx.projectId ? projectMap.get(tx.projectId) : undefined;
+    if (proj) {
+      return {
+        name: getProjectBillingClient(proj),
+        clientId: proj.billingClientId,
+      };
+    }
+    return { name: overrideTx || tx.client };
   };
 
-  const clients = useMemo(
-    () => Array.from(new Set(billableUninvoiced.map((t) => getTxBillingClient(t)))).sort(),
-    [billableUninvoiced, projectMap],
-  );
+  const getTxBillingClient = (tx: AccountingTransaction): string =>
+    getEffectiveTxBillingInfo(tx).name;
+
+  // Groups of uninvoiced billable items by raw billing client label
+  const pendingBillingGroups = useMemo(() => {
+    const map = new Map<string, { name: string; count: number; total: number }>();
+    for (const tx of billableUninvoiced) {
+      const name = getTxBillingClient(tx).trim() || 'Senza Cliente';
+      const existing = map.get(name);
+      const billed = getTransactionClientBilled(tx);
+      if (existing) {
+        existing.count += 1;
+        existing.total = round2(existing.total + billed);
+      } else {
+        map.set(name, { name, count: 1, total: round2(billed) });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [billableUninvoiced, projectMap, projectOverrides, txClientOverrides]);
 
   const initialResolvedClient = (() => {
-    if (initialClient && clients.includes(initialClient)) return initialClient;
+    if (initialClient !== undefined) return initialClient.trim();
     if (initialProjectIds?.length) {
       const proj = projectMap.get(initialProjectIds[0]);
-      const bc = getProjectBillingClient(proj);
-      if (bc && clients.includes(bc)) return bc;
+      if (proj) return getProjectBillingClient(proj);
     }
-    return initialClient || clients[0] || '';
+    const firstGroup = pendingBillingGroups[0]?.name || '';
+    return firstGroup === 'Senza Cliente' ? '' : firstGroup;
   })();
 
+  const initialCrmMatch = useMemo(() => {
+    const proj = initialProjectIds?.length ? projectMap.get(initialProjectIds[0]) : undefined;
+    return findClientInCrm(contactsClients, {
+      clientId: proj?.billingClientId,
+      clientName: initialResolvedClient,
+    });
+  }, []);
+
   const [client, setClient] = useState<string>(initialResolvedClient);
+  const [linkedClientId, setLinkedClientId] = useState<string | undefined>(initialCrmMatch?.id);
+
+  // Track initial transactions tied to the modal session so associating/creating a CRM client keeps them selected
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>(() => {
-    const forClient = billableUninvoiced.filter((t) => getTxBillingClient(t) === initialResolvedClient);
+    const forClient = billableUninvoiced.filter(
+      (t) => getTxBillingClient(t).trim().toLowerCase() === initialResolvedClient.toLowerCase(),
+    );
     const availableKeys = Array.from(new Set(forClient.map(getTxProjectKey)));
     if (initialProjectIds?.length) {
       const matched = initialProjectIds.filter((pid) => availableKeys.includes(pid));
@@ -146,8 +198,11 @@ export default function CreateInvoiceModal({
     }
     return availableKeys;
   });
+
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
-    const forClient = billableUninvoiced.filter((t) => getTxBillingClient(t) === initialResolvedClient);
+    const forClient = billableUninvoiced.filter(
+      (t) => getTxBillingClient(t).trim().toLowerCase() === initialResolvedClient.toLowerCase(),
+    );
     if (initialSelectedIds?.length) {
       return forClient.filter((t) => initialSelectedIds.includes(t.id)).map((t) => t.id);
     }
@@ -156,28 +211,79 @@ export default function CreateInvoiceModal({
     }
     return forClient.map((t) => t.id);
   });
-  const [currency, setCurrency] = useState<Currency>('EUR');
+
+  // Guided resolution inline panels inside the blocking banner
+  const [resolutionPanel, setResolutionPanel] = useState<'none' | 'complete' | 'create'>('none');
+
+  // Inline "Completa Dati" form (when client exists in CRM but has missing fiscal fields)
+  const [editLegalName, setEditLegalName] = useState('');
+  const [editVat, setEditVat] = useState('');
+  const [editAddress, setEditAddress] = useState('');
+  const [editSdi, setEditSdi] = useState('');
+
+  // Inline "Crea Nuova Anagrafica" form (when client does NOT exist in CRM)
+  const [newName, setNewName] = useState('');
+  const [newLegalName, setNewLegalName] = useState('');
+  const [newClientType, setNewClientType] = useState(clientTypes[0] ?? 'Brand');
+  const [newVat, setNewVat] = useState('');
+  const [newAddress, setNewAddress] = useState('');
+  const [newSdi, setNewSdi] = useState('');
+  const [newTerms, setNewTerms] = useState(
+    availablePaymentTerms.find((t) => t.toUpperCase() === 'NET 30') ?? availablePaymentTerms[0] ?? 'NET 30',
+  );
+  const [newEmail, setNewEmail] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+
+  // Invoice config — initialized automatically from CRM client fiscal profile
+  const initialFiscalPreset = getClientInvoiceFiscalPreset(initialCrmMatch);
+  const [currency, setCurrency] = useState<Currency>(initialFiscalPreset.defaultCurrency);
+  const [exchangeRateToEur, setExchangeRateToEur] = useState<number>(
+    initialFiscalPreset.defaultExchangeRateToEur,
+  );
   const [paymentTerms, setPaymentTerms] = useState<PaymentTerms>(
-    () => availablePaymentTerms.find((t) => t.toUpperCase() === 'NET 30') ?? availablePaymentTerms[0] ?? 'NET 30',
+    () =>
+      initialCrmMatch?.defaultPaymentTerms ||
+      availablePaymentTerms.find((t) => t.toUpperCase() === 'NET 30') ||
+      availablePaymentTerms[0] ||
+      'NET 30',
   );
   const [bankAccountId, setBankAccountId] = useState(bankAccounts[0]?.id ?? '');
-  const [groupAgencyFees, setGroupAgencyFees] = useState(true);
   const [issueDate, setIssueDate] = useState(ACCOUNTING_TODAY);
-  const [vatPct, setVatPct] = useState(
-    resolveClientFiscal(initialResolvedClient).isItalianVat ? 22 : 0,
-  );
+  const [vatPct, setVatPct] = useState(initialFiscalPreset.vatPct);
   const [invoiceNumber, setInvoiceNumber] = useState(
     `MN-2026-${String(42 + existingInvoicesCount).padStart(3, '0')}`,
   );
+  const [poReference, setPoReference] = useState('');
   const [notes, setNotes] = useState('');
+  const [resolvedBannerMsg, setResolvedBannerMsg] = useState<string | null>(null);
 
-  const modelMap = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
-  const clientTxs = useMemo(
-    () => billableUninvoiced.filter((t) => getTxBillingClient(t) === client),
-    [billableUninvoiced, client, projectMap],
+  // REAL CRM VALIDATION — single centralized gate
+  const validation = useMemo(
+    () =>
+      isBillingClientValid({
+        clientId: linkedClientId,
+        clientName: client,
+        clients: contactsClients,
+      }),
+    [linkedClientId, client, contactsClients],
   );
 
-  // All projects belonging to the selected billing client with ready-to-bill items
+  const modelMap = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
+
+  const clientTxs = useMemo(() => {
+    const key = client.trim().toLowerCase();
+    return billableUninvoiced.filter((t) => {
+      const txClientName = getTxBillingClient(t).trim().toLowerCase();
+      const txInfo = getEffectiveTxBillingInfo(t);
+      if (linkedClientId && txInfo.clientId === linkedClientId) return true;
+      if (key && txClientName === key) return true;
+      // Always keep transactions explicitly checked during this modal session
+      if (selectedIds.includes(t.id)) return true;
+      if (selectedProjectIds.includes(getTxProjectKey(t))) return true;
+      return false;
+    });
+  }, [billableUninvoiced, client, linkedClientId, projectMap, projectOverrides, txClientOverrides, selectedIds, selectedProjectIds]);
+
   const clientProjects = useMemo(() => {
     const grouped = new Map<string, { key: string; title: string; brand: string; count: number; totalEur: number }>();
     for (const tx of clientTxs) {
@@ -200,18 +306,178 @@ export default function CreateInvoiceModal({
     return Array.from(grouped.values()).sort((a, b) => a.title.localeCompare(b.title));
   }, [clientTxs, projectMap]);
 
-  // Transactions strictly matching the checked project(s)
   const visibleTxs = useMemo(
     () => clientTxs.filter((t) => selectedProjectIds.includes(getTxProjectKey(t))),
     [clientTxs, selectedProjectIds],
   );
 
-  const handleClientChange = (nextClient: string) => {
-    setClient(nextClient);
-    const forClient = billableUninvoiced.filter((t) => getTxBillingClient(t) === nextClient);
+  // Links the currently selected project(s) / transactions to a real CRM ClientBrand
+  const linkCurrentProjectsToClient = (target: ClientBrand) => {
+    const targetName = target.name;
+    const realProjectIds = Array.from(
+      new Set([
+        ...selectedProjectIds.filter((k) => k !== UNASSIGNED_PROJECT_KEY),
+        ...selectedIds
+          .map((id) => billableUninvoiced.find((t) => t.id === id)?.projectId)
+          .filter((pid): pid is string => Boolean(pid)),
+      ]),
+    );
+
+    if (realProjectIds.length > 0) {
+      setProjectOverrides((prev) => {
+        const next = { ...prev };
+        for (const pid of realProjectIds) {
+          next[pid] = { billingClient: targetName, billingClientId: target.id };
+        }
+        return next;
+      });
+      if (onUpdateProject) {
+        for (const pid of realProjectIds) {
+          onUpdateProject(pid, {
+            billingClient: targetName,
+            billingClientId: target.id,
+          });
+        }
+      }
+    }
+
+    if (selectedIds.length > 0) {
+      setTxClientOverrides((prev) => {
+        const next = { ...prev };
+        for (const tid of selectedIds) {
+          next[tid] = targetName;
+        }
+        return next;
+      });
+    }
+
+    setClient(targetName);
+    setLinkedClientId(target.id);
+    if (target.defaultPaymentTerms) {
+      setPaymentTerms(target.defaultPaymentTerms);
+    }
+    const preset = getClientInvoiceFiscalPreset(target);
+    setVatPct(preset.vatPct);
+    setCurrency(preset.defaultCurrency);
+    setExchangeRateToEur(preset.defaultExchangeRateToEur);
+    setResolutionPanel('none');
+  };
+
+  // Switching to a different pending billing group pill
+  const handleSelectPendingGroup = (groupName: string) => {
+    const cleanName = groupName === 'Senza Cliente' ? '' : groupName;
+    const crmMatch = cleanName ? findClientInCrm(contactsClients, { clientName: cleanName }) : undefined;
+    const forClient = billableUninvoiced.filter((t) => {
+      const label = getTxBillingClient(t).trim() || 'Senza Cliente';
+      return label.toLowerCase() === groupName.trim().toLowerCase();
+    });
+    setClient(cleanName);
+    setLinkedClientId(crmMatch?.id);
     setSelectedProjectIds(Array.from(new Set(forClient.map(getTxProjectKey))));
     setSelectedIds(forClient.map((t) => t.id));
-    setVatPct(resolveClientFiscal(nextClient).isItalianVat ? 22 : 0);
+    const preset = getClientInvoiceFiscalPreset(crmMatch);
+    setVatPct(preset.vatPct);
+    setCurrency(preset.defaultCurrency);
+    setExchangeRateToEur(preset.defaultExchangeRateToEur);
+    if (crmMatch?.defaultPaymentTerms) setPaymentTerms(crmMatch.defaultPaymentTerms);
+    setResolutionPanel('none');
+    setResolvedBannerMsg(null);
+  };
+
+  // Selecting a real client from ClientSelector (header OR "Associa un Cliente Esistente")
+  const handleAssociateExistingClient = (clientId: string, clientName: string) => {
+    const record = findClientInCrm(contactsClients, { clientId, clientName });
+    if (record) {
+      linkCurrentProjectsToClient(record);
+      const check = isBillingClientValid({
+        clientId: record.id,
+        clientName: record.name,
+        clients: contactsClients,
+      });
+      if (check.valid) {
+        setResolvedBannerMsg(`Progetto collegato a "${record.legalName || record.name}". Fatturazione sbloccata.`);
+      } else {
+        setResolvedBannerMsg(null);
+      }
+      return;
+    }
+    setClient(clientName);
+    setLinkedClientId(undefined);
+    setResolutionPanel('none');
+  };
+
+  const handleCreatedFromSelector = (created: ClientBrand) => {
+    onSaveClient?.(created);
+    linkCurrentProjectsToClient(created);
+    setResolvedBannerMsg(`Anagrafica "${created.legalName || created.name}" creata e collegata. Fatturazione sbloccata.`);
+  };
+
+  const openCompletePanel = () => {
+    if (!validation.client) return;
+    setEditLegalName(validation.client.legalName || validation.client.name || '');
+    setEditVat(validation.client.vatNumber || '');
+    setEditAddress(validation.client.billingAddress || '');
+    setEditSdi(validation.client.sdiOrPec || '');
+    setResolutionPanel('complete');
+  };
+
+  const handleSaveCompletedClient = () => {
+    if (!validation.client) return;
+    if (!editLegalName.trim() || !editVat.trim() || !editAddress.trim() || !editSdi.trim()) return;
+    const updated: ClientBrand = {
+      ...validation.client,
+      legalName: editLegalName.trim(),
+      vatNumber: editVat.trim(),
+      billingAddress: editAddress.trim(),
+      sdiOrPec: editSdi.trim(),
+    };
+    onSaveClient?.(updated);
+    linkCurrentProjectsToClient(updated);
+    setResolutionPanel('none');
+    setResolvedBannerMsg(`Dati fiscali di "${updated.name}" completati e salvati nel CRM. Fatturazione sbloccata.`);
+  };
+
+  const openCreatePanel = () => {
+    setNewName(client.trim());
+    setNewLegalName(client.trim());
+    setNewClientType(clientTypes[0] ?? 'Brand');
+    setNewVat('');
+    setNewAddress('');
+    setNewSdi('');
+    setNewTerms(
+      availablePaymentTerms.find((t) => t.toUpperCase() === 'NET 30') ?? availablePaymentTerms[0] ?? 'NET 30',
+    );
+    setNewEmail('');
+    setNewPhone('');
+    setResolutionPanel('create');
+  };
+
+  const canSaveNewClient =
+    Boolean(newName.trim()) &&
+    Boolean(newLegalName.trim()) &&
+    Boolean(newVat.trim()) &&
+    Boolean(newAddress.trim()) &&
+    Boolean(newSdi.trim());
+
+  const handleSaveNewClient = () => {
+    if (!canSaveNewClient) return;
+    const created: ClientBrand = {
+      id: `cli-${Date.now()}`,
+      name: newName.trim(),
+      legalName: newLegalName.trim(),
+      clientType: newClientType,
+      vatNumber: newVat.trim(),
+      billingAddress: newAddress.trim(),
+      sdiOrPec: newSdi.trim(),
+      defaultPaymentTerms: newTerms,
+      email: newEmail.trim(),
+      phone: newPhone.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    onSaveClient?.(created);
+    linkCurrentProjectsToClient(created);
+    setResolutionPanel('none');
+    setResolvedBannerMsg(`Nuova anagrafica "${created.legalName}" creata e associata. Fatturazione sbloccata.`);
   };
 
   const toggleProject = (projKey: string) => {
@@ -245,7 +511,18 @@ export default function CreateInvoiceModal({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const rate = CURRENCY_RATES[currency];
+  const activeFiscalPreset = useMemo(
+    () => getClientInvoiceFiscalPreset(validation.client),
+    [validation.client],
+  );
+  const effectiveLegalNote =
+    vatPct === 0
+      ? (activeFiscalPreset.legalNote || INVOICE_LEGAL_NOTES.EXTRA_EU_OUT_OF_SCOPE)
+      : '';
+  const safeExchangeRateToEur =
+    currency === 'EUR' ? 1 : (exchangeRateToEur > 0 ? exchangeRateToEur : DEFAULT_EXCHANGE_RATE_TO_EUR[currency]);
+  // Base transactions are in EUR; convert EUR -> Invoice currency using 1 / (CUR -> EUR)
+  const rate = currency === 'EUR' ? 1 : 1 / safeExchangeRateToEur;
   const selectedTxs = visibleTxs.filter((t) => selectedIds.includes(t.id));
   const includedProjectTitles = useMemo(() => {
     const ids = Array.from(new Set(selectedTxs.map((t) => t.projectId).filter(Boolean)));
@@ -260,89 +537,49 @@ export default function CreateInvoiceModal({
   }, [selectedTxs, projectMap]);
 
   const lines = useMemo<InvoiceLine[]>(() => {
-    const honorariumLines: InvoiceLine[] = [];
-    const agencyFeeLines: InvoiceLine[] = [];
-    const expenseLines: InvoiceLine[] = [];
-    let groupedFee = 0;
+    const rawLines: InvoiceLine[] = [];
 
     for (const tx of selectedTxs) {
       const m = modelMap.get(tx.modelId);
-      const convertedAmount = round2(tx.amount * rate);
 
       if (tx.category === 'agency_fee') {
-        if (groupAgencyFees) {
-          groupedFee += convertedAmount;
-        } else {
-          agencyFeeLines.push({
-            id: `il-fee-${tx.id}`,
-            description: `${m ? `${m.name} — ` : ''}${tx.description}`,
-            modelId: tx.modelId,
-            category: 'agency_fee',
-            amount: convertedAmount,
-            isAgencyFee: true,
-            section: 'agency_fee',
-          });
-        }
+        rawLines.push({
+          id: `il-fee-${tx.id}`,
+          description: `${m ? `${m.name} — ` : ''}${tx.description}`,
+          modelId: tx.modelId,
+          category: 'agency_fee',
+          amount: round2(tx.amount * rate),
+          isAgencyFee: true,
+          section: 'agency_fee',
+        });
         continue;
       }
 
       if (isExpenseCategory(tx.category)) {
-        expenseLines.push({
+        rawLines.push({
           id: `il-exp-${tx.id}`,
           description: `${m ? `${m.name} — ` : ''}${tx.description}`,
           modelId: tx.modelId,
           category: tx.category,
-          amount: convertedAmount,
+          amount: round2(getTransactionClientBilled(tx) * rate),
           section: 'expense',
         });
         continue;
       }
 
-      // Tipo A: Work Day / Work Day + Usages / Buyout — emit Honorarium + inline Client Agency Fee
-      const usageSuffix = tx.usageDetails ? ` (${tx.usageDetails})` : '';
-      const lineDesc = `${m ? `${m.name} — ` : ''}${tx.description}${usageSuffix}`;
-      honorariumLines.push({
+      const lineDesc = `${m ? `${m.name} — ` : ''}${tx.description}`;
+      rawLines.push({
         id: `il-${tx.id}`,
         description: lineDesc,
         modelId: tx.modelId,
         category: tx.category,
-        amount: convertedAmount,
+        amount: round2(getTransactionClientBilled(tx) * rate),
         section: 'honorarium',
       });
-
-      const inlineFeeEur = getTransactionClientAgencyFee(tx);
-      if (inlineFeeEur > 0) {
-        const convertedFee = round2(inlineFeeEur * rate);
-        if (groupAgencyFees) {
-          groupedFee += convertedFee;
-        } else {
-          const pctLabel = typeof tx.clientAgencyFeePct === 'number' ? ` ${tx.clientAgencyFeePct}%` : '';
-          agencyFeeLines.push({
-            id: `il-fee-${tx.id}`,
-            description: `Agency Service Fee${pctLabel} — ${m ? `${m.name} · ` : ''}${tx.description}${usageSuffix}`,
-            modelId: tx.modelId,
-            category: 'agency_fee',
-            amount: convertedFee,
-            isAgencyFee: true,
-            section: 'agency_fee',
-          });
-        }
-      }
     }
 
-    if (groupAgencyFees && groupedFee > 0) {
-      agencyFeeLines.push({
-        id: 'il-grouped-fee',
-        description: 'Agency Service Fees (raggruppate)',
-        category: 'grouped_agency_fee',
-        amount: round2(groupedFee),
-        isAgencyFee: true,
-        section: 'agency_fee',
-      });
-    }
-
-    return [...honorariumLines, ...agencyFeeLines, ...expenseLines];
-  }, [selectedTxs, modelMap, rate, groupAgencyFees]);
+    return foldAgencyFeeLinesForClient(rawLines);
+  }, [selectedTxs, modelMap, rate]);
 
   const sectionTotals = useMemo(() => {
     let honorariums = 0;
@@ -365,51 +602,80 @@ export default function CreateInvoiceModal({
   const subtotal = round2(lines.reduce((s, l) => s + l.amount, 0));
   const vatAmount = round2((subtotal * vatPct) / 100);
   const total = round2(subtotal + vatAmount);
+  const subtotalEur = currency === 'EUR' ? subtotal : round2(subtotal * safeExchangeRateToEur);
+  const vatAmountEur = currency === 'EUR' ? vatAmount : round2(vatAmount * safeExchangeRateToEur);
+  const totalEur = currency === 'EUR' ? total : round2(total * safeExchangeRateToEur);
   const dueDate = computeDueDate(issueDate, paymentTerms);
 
   const handleSubmit = () => {
-    if (!client || selectedTxs.length === 0) return;
-    const billing = resolveClientFiscal(client);
+    // Hard gate: never allow creating an invoice without a validated real CRM client record
+    if (!validation.valid || !validation.client || selectedTxs.length === 0) return;
+    const crm = validation.client;
     const brandSummary = includedBrandNames.join(', ');
+    const sdiNote = crm.sdiOrPec ? `SDI/PEC: ${crm.sdiOrPec}` : '';
+    const userNote = notes.trim();
+    const combinedNotes = [userNote, sdiNote].filter(Boolean).join(' · ');
+
     const invoice: Invoice = {
       id: `inv-${Date.now()}`,
       invoiceNumber: invoiceNumber.trim() || `MN-2026-${Date.now().toString().slice(-3)}`,
       issueDate,
       dueDate,
-      client,
+      client: crm.legalName?.trim() || crm.name,
       brandClient: brandSummary || undefined,
-      clientVat: billing.vat,
-      clientAddress: billing.address,
+      clientVat: crm.vatNumber.trim(),
+      clientAddress: crm.billingAddress.trim(),
       projectIds: Array.from(new Set(selectedTxs.map((t) => t.projectId).filter(Boolean))),
       transactionIds: selectedTxs.map((t) => t.id),
       currency,
       paymentTerms,
       bankAccountId,
-      groupAgencyFees,
+      groupAgencyFees: false,
       status: 'draft',
       lines,
       subtotal,
       vatPct,
       vatAmount,
       total,
-      notes:
-        notes.trim() ||
-        (vatPct === 0 ? 'Operazione non soggetta ad IVA — Reverse Charge UE.' : undefined),
+      fiscalArea: activeFiscalPreset.fiscalArea,
+      vatRegime: activeFiscalPreset.vatRegime,
+      legalNote: effectiveLegalNote || undefined,
+      exchangeRateToEur: currency === 'EUR' ? 1 : safeExchangeRateToEur,
+      subtotalEur,
+      vatAmountEur,
+      totalEur,
+      poReference: poReference.trim() || undefined,
+      notes: combinedNotes || undefined,
     };
     onCreate(invoice, selectedTxs.map((t) => t.id));
     onClose();
   };
 
+  const canCompleteSave =
+    Boolean(editLegalName.trim()) &&
+    Boolean(editVat.trim()) &&
+    Boolean(editAddress.trim()) &&
+    Boolean(editSdi.trim());
+
+  const isSubmitBlocked = !validation.valid || selectedTxs.length === 0;
+
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative w-full max-w-3xl max-h-[90vh] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="relative w-full max-w-3xl max-h-[92vh] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-6 h-14 border-b border-[#E5E5E5] shrink-0">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <FileText className="w-4 h-4 text-[#111111]" />
             <div>
-              <h3 className="text-[14.5px] font-semibold text-[#111111]">Create Invoice</h3>
-              <p className="text-[11px] text-[#8A8A8A]">Seleziona le voci fatturabili e configura valuta, termini e banca.</p>
+              <div className="flex items-center gap-2">
+                <h3 className="text-[14.5px] font-semibold text-[#111111]">Create Invoice</h3>
+                <span className="px-2 py-0.5 rounded-full bg-[#111111] text-white text-[9.5px] font-bold tracking-wide">
+                  Client Selector v2
+                </span>
+              </div>
+              <p className="text-[11px] text-[#8A8A8A]">
+                Verifica fiscale reale sul CRM Contacts prima dell&apos;emissione fattura.
+              </p>
             </div>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-md hover:bg-[#F8F8F7]" aria-label="Chiudi">
@@ -418,26 +684,388 @@ export default function CreateInvoiceModal({
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-          {clients.length === 0 ? (
+          {billableUninvoiced.length === 0 ? (
             <div className="py-12 text-center text-[13px] text-[#8A8A8A]">
               Non ci sono voci marcate come <strong>Billable</strong> in attesa di fatturazione.
             </div>
           ) : (
             <>
+              {/* Quick pending groups switcher if multiple billing clients have uninvoiced items */}
+              {pendingBillingGroups.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] mr-1">
+                    Da fatturare:
+                  </span>
+                  {pendingBillingGroups.map((grp) => {
+                    const grpName = grp.name === 'Senza Cliente' ? '' : grp.name;
+                    const active = grpName.toLowerCase() === client.trim().toLowerCase();
+                    const grpValid = Boolean(grpName) && isBillingClientValid({
+                      clientName: grpName,
+                      clients: contactsClients,
+                    }).valid;
+                    return (
+                      <button
+                        type="button"
+                        key={grp.name}
+                        onClick={() => handleSelectPendingGroup(grp.name)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                          active
+                            ? 'bg-[#111111] text-white border-[#111111]'
+                            : 'bg-white text-[#111111] border-[#E5E5E5] hover:border-[#111111]'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            grpValid ? 'bg-emerald-500' : 'bg-amber-500'
+                          }`}
+                        />
+                        {grp.name} ({grp.count})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Success unlock message after fixing CRM record */}
+              {validation.valid && resolvedBannerMsg && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center gap-2.5 text-[12.5px] text-emerald-900">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="font-medium">{resolvedBannerMsg}</span>
+                </div>
+              )}
+
+              {/* Hard Blocking Validation Box with 3 Guided Immediate Actions */}
+              {!validation.valid && (
+                <div className="rounded-xl border-2 border-red-300 bg-red-50/80 p-4 space-y-3.5">
+                  <div className="flex items-start gap-3">
+                    <div className="w-8 h-8 rounded-lg bg-red-600 text-white flex items-center justify-center shrink-0">
+                      <ShieldAlert className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p className="text-[13px] font-bold text-red-900">
+                        Fatturazione Bloccata — Dati Cliente Mancanti o Incompleti
+                      </p>
+                      <p className="text-[12px] text-red-800">{validation.reason}</p>
+                      {validation.missingFields.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="text-[10.5px] font-semibold text-red-900 uppercase tracking-wide">
+                            Dati mancanti:
+                          </span>
+                          {validation.missingFields.map((field) => (
+                            <span
+                              key={field}
+                              className="px-2 py-0.5 rounded-full bg-white border border-red-200 text-red-800 text-[10.5px] font-semibold"
+                            >
+                              {field}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 3 Immediate Guided Actions */}
+                  <div className="grid sm:grid-cols-2 gap-2.5 pt-2 border-t border-red-200/80">
+                    {/* Action 1: Associa Cliente Esistente */}
+                    <div className="bg-white rounded-lg border border-red-200 p-3 space-y-1.5 sm:col-span-2">
+                      <p className="text-[11px] font-bold text-[#111111] flex items-center gap-1.5">
+                        <Link2 className="w-3.5 h-3.5 text-[#111111]" />
+                        Associa Cliente Esistente
+                      </p>
+                      <ClientSelector
+                        clients={contactsClients}
+                        selectedClientId={linkedClientId || ''}
+                        onSelectClient={handleAssociateExistingClient}
+                        onCreateClient={handleCreatedFromSelector}
+                        clientTypes={clientTypes}
+                        paymentTermsOptions={availablePaymentTerms}
+                        defaultClientName={client}
+                        placeholder="Seleziona un'anagrafica reale da Contacts…"
+                      />
+                    </div>
+
+                    {/* Action 2: Completa Dati Cliente (if client exists in CRM but incomplete) */}
+                    {validation.client && (
+                      <button
+                        type="button"
+                        onClick={openCompletePanel}
+                        className="sm:col-span-2 flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-amber-600 text-white text-[12px] font-semibold hover:bg-amber-700 transition-colors"
+                      >
+                        <UserPen className="w-3.5 h-3.5" />
+                        Completa Dati Cliente ({validation.client.name})
+                      </button>
+                    )}
+
+                    {/* Action 3: + Crea Nuovo Cliente */}
+                    {!validation.client && (
+                      <button
+                        type="button"
+                        onClick={openCreatePanel}
+                        className="sm:col-span-2 flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        {client.trim() ? `+ Crea Nuovo Cliente (${client.trim()})` : '+ Crea Nuovo Cliente'}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Inline Form for Action 2: Completa Dati Cliente Esistente */}
+                  {resolutionPanel === 'complete' && validation.client && (
+                    <div className="rounded-xl border border-amber-300 bg-white p-4 space-y-3">
+                      <div className="flex items-center justify-between pb-2 border-b border-[#EFEFED]">
+                        <p className="text-[12.5px] font-bold text-[#111111] flex items-center gap-1.5">
+                          <Building2 className="w-3.5 h-3.5" />
+                          Completa Dati Fiscali — {validation.client.name}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setResolutionPanel('none')}
+                          className="p-1 rounded hover:bg-[#F8F8F7] text-[#6B6B6B]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-2.5">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Ragione Sociale Completa *
+                          </label>
+                          <input
+                            value={editLegalName}
+                            onChange={(e) => setEditLegalName(e.target.value)}
+                            placeholder="Es. Prada S.p.A."
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Partita IVA / VAT Number *
+                          </label>
+                          <input
+                            value={editVat}
+                            onChange={(e) => setEditVat(e.target.value)}
+                            placeholder="IT10115350158"
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Codice SDI / PEC *
+                          </label>
+                          <input
+                            value={editSdi}
+                            onChange={(e) => setEditSdi(e.target.value)}
+                            placeholder="M5UXCR1 o amministrazione@pec.it"
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Indirizzo Completo di Fatturazione *
+                          </label>
+                          <input
+                            value={editAddress}
+                            onChange={(e) => setEditAddress(e.target.value)}
+                            placeholder="Via Antonio Fogazzaro 28, 20135 Milano MI"
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setResolutionPanel('none')}
+                          className="px-3 py-1.5 rounded-lg border border-[#E5E5E5] text-[12px] font-semibold text-[#6B6B6B]"
+                        >
+                          Annulla
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canCompleteSave}
+                          onClick={handleSaveCompletedClient}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold disabled:opacity-40"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Salva e Sblocca Fatturazione
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Inline Form for Action 3: Crea Nuova Anagrafica Cliente */}
+                  {resolutionPanel === 'create' && !validation.client && (
+                    <div className="rounded-xl border border-[#111111]/25 bg-white p-4 space-y-3">
+                      <div className="flex items-center justify-between pb-2 border-b border-[#EFEFED]">
+                        <p className="text-[12.5px] font-bold text-[#111111] flex items-center gap-1.5">
+                          <Plus className="w-3.5 h-3.5" />
+                          Nuova Anagrafica Cliente nel CRM
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setResolutionPanel('none')}
+                          className="p-1 rounded hover:bg-[#F8F8F7] text-[#6B6B6B]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Nome Brand / Cliente *
+                          </label>
+                          <input
+                            value={newName}
+                            onChange={(e) => setNewName(e.target.value)}
+                            placeholder="Es. Armani"
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Tipologia Cliente
+                          </label>
+                          <select
+                            value={newClientType}
+                            onChange={(e) => setNewClientType(e.target.value)}
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          >
+                            {clientTypes.map((t) => (
+                              <option key={t} value={t}>{t}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Ragione Sociale Completa *
+                          </label>
+                          <input
+                            value={newLegalName}
+                            onChange={(e) => setNewLegalName(e.target.value)}
+                            placeholder="Es. Giorgio Armani S.p.A."
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Partita IVA / VAT Number *
+                          </label>
+                          <input
+                            value={newVat}
+                            onChange={(e) => setNewVat(e.target.value)}
+                            placeholder="IT02342870155"
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Codice SDI / PEC *
+                          </label>
+                          <input
+                            value={newSdi}
+                            onChange={(e) => setNewSdi(e.target.value)}
+                            placeholder="M5UXCR1 o pec@brand.it"
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Indirizzo Completo *
+                          </label>
+                          <input
+                            value={newAddress}
+                            onChange={(e) => setNewAddress(e.target.value)}
+                            placeholder="Via Borgonuovo 21, 20121 Milano MI"
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Termini di Pagamento
+                          </label>
+                          <select
+                            value={newTerms}
+                            onChange={(e) => setNewTerms(e.target.value)}
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          >
+                            {availablePaymentTerms.map((term) => (
+                              <option key={term} value={term}>{term}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-[#6B6B6B] mb-0.5">
+                            Email Amministrazione
+                          </label>
+                          <input
+                            value={newEmail}
+                            onChange={(e) => setNewEmail(e.target.value)}
+                            placeholder="fatture@brand.com"
+                            className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[10.5px] text-[#8A8A8A]">
+                          Verrà salvata in Contacts e collegata subito al progetto.
+                        </span>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setResolutionPanel('none')}
+                            className="px-3 py-1.5 rounded-lg border border-[#E5E5E5] text-[12px] font-semibold text-[#6B6B6B]"
+                          >
+                            Annulla
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canSaveNewClient}
+                            onClick={handleSaveNewClient}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold disabled:opacity-40"
+                          >
+                            <Check className="w-3.5 h-3.5" /> Salva, Collega e Sblocca
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Invoice Header Fields */}
               <div className="grid sm:grid-cols-3 gap-3">
-                <div>
+                <div className="sm:col-span-3">
                   <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
-                    Intestatario Fattura (Billing Client)
+                    Intestatario Fattura (Anagrafica Reale CRM)
                   </label>
-                  <select
-                    value={client}
-                    onChange={(e) => handleClientChange(e.target.value)}
-                    className="w-full px-3 py-2 text-[12.5px] font-medium bg-[#F8F8F7] rounded-lg outline-none border border-transparent focus:bg-white focus:border-[#E5E5E5]"
-                  >
-                    {clients.map((c) => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
+                  <ClientSelector
+                    clients={contactsClients}
+                    selectedClientId={linkedClientId || client}
+                    onSelectClient={handleAssociateExistingClient}
+                    onCreateClient={handleCreatedFromSelector}
+                    clientTypes={clientTypes}
+                    paymentTermsOptions={availablePaymentTerms}
+                    defaultClientName={client}
+                  />
+                  {validation.valid && validation.client && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#525252]">
+                      <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold uppercase tracking-wider">
+                        {FISCAL_AREA_SHORT_LABELS[activeFiscalPreset.fiscalArea]}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 text-[9.5px] font-semibold">
+                        {CLIENT_VAT_REGIME_SHORT_LABELS[activeFiscalPreset.vatRegime]}
+                      </span>
+                      <span>
+                        <strong className="text-[#111111]">{validation.client.legalName}</strong> ·{' '}
+                        {activeFiscalPreset.fiscalArea === 'EXTRA_EU' ? 'Tax ID' : 'P.IVA'}{' '}
+                        <span className="font-mono">{validation.client.vatNumber || '—'}</span>
+                        {activeFiscalPreset.fiscalArea !== 'EXTRA_EU' && (
+                          <>
+                            {' '}· SDI/PEC <span className="font-mono">{validation.client.sdiOrPec || 'XXXXXXX'}</span>
+                          </>
+                        )}{' '}
+                        · {validation.client.billingAddress}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
@@ -466,14 +1094,58 @@ export default function CreateInvoiceModal({
                   </label>
                   <select
                     value={currency}
-                    onChange={(e) => setCurrency(e.target.value as Currency)}
+                    onChange={(e) => {
+                      const nextCur = e.target.value as Currency;
+                      setCurrency(nextCur);
+                      setExchangeRateToEur(DEFAULT_EXCHANGE_RATE_TO_EUR[nextCur]);
+                    }}
                     className="w-full px-3 py-2 text-[12.5px] font-medium bg-[#F8F8F7] rounded-lg outline-none"
                   >
                     <option value="EUR">EUR (€)</option>
-                    <option value="USD">USD ($ — 1.08)</option>
-                    <option value="GBP">GBP (£ — 0.85)</option>
+                    <option value="USD">USD ($)</option>
+                    <option value="GBP">GBP (£)</option>
+                    <option value="CHF">CHF (Fr.)</option>
                   </select>
                 </div>
+                <div className="sm:col-span-3">
+                  <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
+                    PO / Numero d'Ordine / Causale
+                  </label>
+                  <input
+                    value={poReference}
+                    onChange={(e) => setPoReference(e.target.value)}
+                    placeholder="Inserisci numero PO, riferimento ordine cliente o causale personalizzata..."
+                    className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg outline-none border border-transparent focus:bg-white focus:border-[#E5E5E5]"
+                  />
+                </div>
+                {currency !== 'EUR' && (
+                  <div className="sm:col-span-3 rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[10.5px] font-bold uppercase tracking-wider text-indigo-900">
+                        Tasso di Cambio Multi-Valuta
+                      </p>
+                      <p className="text-[11px] text-indigo-800/80 mt-0.5">
+                        La fattura viene emessa in <strong>{currency}</strong>; nei report e negli estratti conto viene registrato il controvalore in <strong>EUR</strong>.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[12px] font-semibold text-indigo-950">1 {currency} =</span>
+                      <input
+                        type="number"
+                        step="0.0001"
+                        min="0.0001"
+                        value={exchangeRateToEur}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          setExchangeRateToEur(Number.isFinite(v) && v > 0 ? v : 0);
+                        }}
+                        aria-label={`Tasso di cambio da ${currency} a EUR`}
+                        className="w-24 px-2.5 py-1.5 text-[12.5px] font-semibold bg-white border border-indigo-300 rounded-lg text-right tabular-nums outline-none focus:border-indigo-600"
+                      />
+                      <span className="text-[12px] font-semibold text-indigo-950">EUR</span>
+                    </div>
+                  </div>
+                )}
                 <div>
                   <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
                     Termini di Pagamento
@@ -483,9 +1155,15 @@ export default function CreateInvoiceModal({
                     onChange={(e) => setPaymentTerms(e.target.value as PaymentTerms)}
                     className="w-full px-3 py-2 text-[12.5px] font-medium bg-[#F8F8F7] rounded-lg outline-none"
                   >
-                    {availablePaymentTerms.map((term) => {
-                      const netMatch = /net\s*(\d+)/i.exec(term);
-                      const label = netMatch
+                    {Array.from(
+                      new Set([
+                        ...availablePaymentTerms,
+                        ...(paymentTerms ? [paymentTerms] : []),
+                      ]),
+                    ).map((term) => {
+                      const hasOffset =
+                        /net\s*\d+/i.test(term) || /\d+\s*(?:gg|giorni|days?)/i.test(term);
+                      const label = hasOffset
                         ? `${term} (scad. ${computeDueDate(issueDate, term)})`
                         : term;
                       return (
@@ -495,6 +1173,9 @@ export default function CreateInvoiceModal({
                       );
                     })}
                   </select>
+                  <p className="text-[10.5px] text-[#8A8A8A] mt-1">
+                    Scadenza calcolata: <strong className="text-[#111111] tabular-nums">{dueDate}</strong>
+                  </p>
                 </div>
                 <div>
                   <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
@@ -508,8 +1189,13 @@ export default function CreateInvoiceModal({
                     onChange={(e) => setVatPct(Math.max(0, Math.min(30, Number(e.target.value) || 0)))}
                     className="w-full px-3 py-2 text-[12.5px] bg-[#F8F8F7] rounded-lg outline-none"
                   />
+                  {validation.client && (
+                    <p className="text-[10.5px] text-[#8A8A8A] mt-1">
+                      Profilo cliente: <strong className="text-[#111111]">{FISCAL_AREA_SHORT_LABELS[activeFiscalPreset.fiscalArea]} · {CLIENT_VAT_REGIME_SHORT_LABELS[activeFiscalPreset.vatRegime]}</strong>
+                    </p>
+                  )}
                 </div>
-                <div className="sm:col-span-2">
+                <div>
                   <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
                     Conto Bancario
                   </label>
@@ -525,17 +1211,6 @@ export default function CreateInvoiceModal({
                     ))}
                   </select>
                 </div>
-                <div className="flex items-end">
-                  <label className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-[#E5E5E5] bg-[#FAFAF9] cursor-pointer text-[11.5px] font-medium text-[#111111]">
-                    <input
-                      type="checkbox"
-                      checked={groupAgencyFees}
-                      onChange={(e) => setGroupAgencyFees(e.target.checked)}
-                      className="accent-[#111111]"
-                    />
-                    Group agency fees in a single line
-                  </label>
-                </div>
               </div>
 
               {/* Project / Campaign Selector linked to Client */}
@@ -546,7 +1221,7 @@ export default function CreateInvoiceModal({
                       Progetto / Campagna associata ({selectedProjectIds.length}/{clientProjects.length})
                     </p>
                     <p className="text-[11px] text-[#8A8A8A]">
-                      Seleziona un singolo progetto o spuntane più d&apos;uno di {client} per una fattura cumulativa.
+                      Seleziona un singolo progetto o spuntane più d&apos;uno per una fattura cumulativa.
                     </p>
                   </div>
                   {clientProjects.length > 1 && (
@@ -590,12 +1265,15 @@ export default function CreateInvoiceModal({
                             className="accent-[#111111] shrink-0"
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="text-[12.5px] font-semibold text-[#111111] truncate">
+                            <p className="text-[12.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                               {proj.title}
                             </p>
-                            <p className="text-[10.5px] text-[#8A8A8A] tabular-nums truncate">
-                              {proj.brand && proj.brand.toLowerCase() !== client.toLowerCase() ? `Brand: ${proj.brand} · ` : ''}
-                              {proj.count} {proj.count === 1 ? 'voce' : 'voci'} · {formatMoney(proj.totalEur * rate, currency)}
+                            <p className="text-[10.5px] text-[#8A8A8A] tabular-nums whitespace-normal break-words leading-snug">
+                              {proj.brand && proj.brand.toLowerCase() !== client.toLowerCase()
+                                ? `Brand: ${proj.brand} · `
+                                : ''}
+                              {proj.count} {proj.count === 1 ? 'voce' : 'voci'} ·{' '}
+                              {formatMoney(proj.totalEur * rate, currency)}
                             </p>
                           </div>
                         </label>
@@ -642,29 +1320,22 @@ export default function CreateInvoiceModal({
                             onChange={() => toggleId(tx.id)}
                             className="accent-[#111111]"
                           />
-                          <span className="text-[11px] text-[#8A8A8A] w-20 shrink-0 tabular-nums">{tx.date}</span>
-                          <span className={`px-2 py-0.5 rounded border text-[9.5px] font-semibold shrink-0 ${getTransactionCategoryBadge(tx.category)}`}>
+                          <span className="text-[11px] text-[#8A8A8A] min-w-fit w-auto shrink-0 tabular-nums whitespace-nowrap">{tx.date}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[9.5px] font-semibold shrink-0 whitespace-nowrap ${getTransactionCategoryBadge(tx.category)}`}
+                          >
                             {getTransactionCategoryLabel(tx.category)}
                           </span>
                           <span className="flex-1 min-w-0 text-[#111111] font-medium">
-                            <span className="block truncate">
-                              {m ? `${m.name} · ` : ''}{tx.description}
+                            <span className="block whitespace-normal break-words leading-snug">
+                              {m ? `${m.name} · ` : ''}
+                              {tx.description}
                               {selectedProjectIds.length > 1 && txProjTitle && (
                                 <span className="ml-1.5 text-[10px] font-normal text-[#8A8A8A]">
                                   [{txProjTitle}]
                                 </span>
                               )}
-                              {!isExpenseCategory(tx.category) && getTransactionClientAgencyFee(tx) > 0 && (
-                                <span className="ml-1.5 text-[10px] font-normal text-[#8A8A8A]">
-                                  (+{formatMoney(getTransactionClientAgencyFee(tx) * rate, currency)} Agency Fee)
-                                </span>
-                              )}
                             </span>
-                            {tx.usageDetails && (
-                              <span className="block text-[10px] font-normal text-indigo-700 truncate">
-                                {tx.usageDetails}
-                              </span>
-                            )}
                           </span>
                           <span className="font-semibold text-[#111111] tabular-nums">
                             {formatMoney(getTransactionClientBilled(tx) * rate, currency)}
@@ -681,12 +1352,13 @@ export default function CreateInvoiceModal({
                 <div className="flex-1 min-w-[220px] space-y-2">
                   {(includedBrandNames.length > 0 || includedProjectTitles.length > 0) && (
                     <div className="text-[11px] text-[#525252] space-y-0.5">
-                      {includedBrandNames.length > 0 && includedBrandNames.some((b) => b.toLowerCase() !== client.toLowerCase()) && (
-                        <p>
-                          <strong className="text-[#111111]">Rif. Brand / Referente:</strong>{' '}
-                          {includedBrandNames.join(', ')}
-                        </p>
-                      )}
+                      {includedBrandNames.length > 0 &&
+                        includedBrandNames.some((b) => b.toLowerCase() !== client.toLowerCase()) && (
+                          <p>
+                            <strong className="text-[#111111]">Rif. Brand / Referente:</strong>{' '}
+                            {includedBrandNames.join(', ')}
+                          </p>
+                        )}
                       {includedProjectTitles.length > 0 && (
                         <p>
                           <strong className="text-[#111111]">
@@ -697,6 +1369,14 @@ export default function CreateInvoiceModal({
                       )}
                     </div>
                   )}
+                  {effectiveLegalNote && (
+                    <div className="rounded-lg bg-white border border-[#E5E5E5] px-3 py-2 text-[11px] text-[#525252]">
+                      <span className="font-bold text-[#111111] uppercase tracking-wider text-[9.5px] block mb-0.5">
+                        Dicitura di legge automatica in fattura
+                      </span>
+                      <em>{effectiveLegalNote}</em>
+                    </div>
+                  )}
                   <div>
                     <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
                       Note in fattura
@@ -704,36 +1384,45 @@ export default function CreateInvoiceModal({
                     <input
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
-                      placeholder="Es. Riferimento PO cliente, Reverse Charge…"
+                      placeholder="Note aggiuntive in fattura..."
                       className="w-full px-3 py-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none"
                     />
                   </div>
                 </div>
-                <div className="text-right space-y-0.5 text-[12px] min-w-[230px]">
+                <div className="text-right space-y-0.5 text-[12px] min-w-[240px]">
                   <p className="text-[#6B6B6B] flex justify-between gap-4">
-                    <span>Onorari &amp; Agency Fee:</span>
-                    <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(sectionTotals.feesTotal, currency)}</span>
-                  </p>
-                  <p className="text-[#6B6B6B] flex justify-between gap-4 text-[11px]">
-                    <span>(Onorari {formatMoney(sectionTotals.honorariums, currency)} + Fee {formatMoney(sectionTotals.agencyFees, currency)})</span>
-                    <span />
+                    <span>Onorari &amp; Prestazioni:</span>
+                    <span className="font-semibold text-[#111111] tabular-nums">
+                      {formatMoney(sectionTotals.feesTotal, currency)}
+                    </span>
                   </p>
                   <p className="text-[#6B6B6B] flex justify-between gap-4">
                     <span>Rimborsi Spese Documentate:</span>
-                    <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(sectionTotals.expenses, currency)}</span>
+                    <span className="font-semibold text-[#111111] tabular-nums">
+                      {formatMoney(sectionTotals.expenses, currency)}
+                    </span>
                   </p>
                   <p className="text-[#6B6B6B] flex justify-between gap-4 pt-1 border-t border-[#E5E5E5]">
                     <span>Imponibile:</span>
-                    <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(subtotal, currency)}</span>
+                    <span className="font-semibold text-[#111111] tabular-nums">
+                      {formatMoney(subtotal, currency)}
+                    </span>
                   </p>
                   <p className="text-[#6B6B6B] flex justify-between gap-4">
                     <span>IVA ({vatPct}%):</span>
-                    <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(vatAmount, currency)}</span>
+                    <span className="font-semibold text-[#111111] tabular-nums">
+                      {formatMoney(vatAmount, currency)}
+                    </span>
                   </p>
                   <p className="text-[16px] font-semibold text-[#111111] pt-1 flex justify-between gap-4 border-t border-[#111111]/20">
                     <span>Totale:</span>
                     <span className="tabular-nums">{formatMoney(total, currency)}</span>
                   </p>
+                  {currency !== 'EUR' && (
+                    <p className="text-[11px] text-indigo-800 font-semibold tabular-nums pt-0.5">
+                      Controvalore report: {formatMoney(totalEur, 'EUR')} (1 {currency} = {safeExchangeRateToEur.toFixed(4)} EUR)
+                    </p>
+                  )}
                   <p className="text-[10.5px] text-[#8A8A8A]">Scadenza: {dueDate}</p>
                 </div>
               </div>
@@ -741,17 +1430,47 @@ export default function CreateInvoiceModal({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-[#E5E5E5] flex items-center justify-end gap-2 shrink-0 bg-white">
-          <button onClick={onClose} className="px-4 py-2 text-[12.5px] text-[#6B6B6B] hover:text-[#111111]">
-            Annulla
-          </button>
-          <button
-            onClick={handleSubmit}
-            disabled={selectedTxs.length === 0}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40"
-          >
-            <Check className="w-3.5 h-3.5" /> Crea Bozza Fattura
-          </button>
+        <div className="px-6 py-4 border-t border-[#E5E5E5] flex flex-wrap items-center justify-between gap-3 shrink-0 bg-white">
+          <div className="text-[11.5px]">
+            {!validation.valid ? (
+              <span className="inline-flex items-center gap-1.5 text-red-700 font-semibold">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Emissione bloccata: completa o associa un&apos;anagrafica CRM valida
+              </span>
+            ) : selectedTxs.length === 0 ? (
+              <span className="text-[#8A8A8A]">Seleziona almeno una voce da fatturare.</span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-emerald-700 font-semibold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Anagrafica CRM verificata ({validation.client?.legalName})
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={onClose} className="px-4 py-2 text-[12.5px] text-[#6B6B6B] hover:text-[#111111]">
+              Annulla
+            </button>
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={isSubmitBlocked}
+              className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-semibold transition-colors ${
+                isSubmitBlocked
+                  ? 'bg-neutral-200 text-neutral-500 cursor-not-allowed'
+                  : 'bg-[#111111] text-white hover:bg-[#2A2A2A]'
+              }`}
+            >
+              {isSubmitBlocked ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" /> Fatturazione Bloccata
+                </>
+              ) : (
+                <>
+                  <Check className="w-3.5 h-3.5" /> Crea Bozza Fattura
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
     </div>

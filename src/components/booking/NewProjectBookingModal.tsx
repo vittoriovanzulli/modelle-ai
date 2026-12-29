@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Calendar, Check, Link2, ShieldCheck, Users, X } from 'lucide-react';
+import { AlertTriangle, Building2, Calendar, Check, Clock, Link2, MapPin, Plane, ShieldCheck, Users, X } from 'lucide-react';
 import { CURRENT_USER, type Model } from '../../lib/types';
 import {
   EVENT_TYPE_LABELS,
   PRIMARY_EVENT_TYPES,
+  applyDeadlineStatusIfExpired,
+  computeStatusFromModelAssignments,
   defaultDayStatusForType,
   getDateRange,
+  getEventFieldLabels,
   type BookingEvent,
   type BookingEventType,
   type BookingProject,
@@ -13,7 +16,9 @@ import {
   type ModelDayStatus,
 } from '../../lib/bookingTypes';
 import { DEFAULT_ANCHOR_DATE } from '../../lib/bookingSeed';
-import type { ClientBrand } from '../../lib/contactsTypes';
+import { findClientInCrm, type ClientBrand } from '../../lib/contactsTypes';
+import { getModelDayEntries, isConflictingEntry } from '../../lib/bookingAi';
+import ClientSelector, { isClientFiscalComplete } from '../ClientSelector';
 import {
   ALL_PRODUCT_CATEGORIES,
   ALL_RIGHTS_CHANNELS,
@@ -38,8 +43,12 @@ interface Props {
   projectCategories?: string[];
   usageTypes?: string[];
   exclusivitySectors?: string[];
+  clientTypes?: string[];
+  paymentTermsOptions?: string[];
   usageRights?: UsageRightsContract[];
+  allEvents?: BookingEvent[];
   bookerNames?: string[];
+  onCreateClient?: (client: ClientBrand) => void;
   onCreate: (payload: {
     project: BookingProject;
     event: BookingEvent;
@@ -55,8 +64,12 @@ export default function NewProjectBookingModal({
   projectCategories = [],
   usageTypes = [],
   exclusivitySectors = [],
+  clientTypes = [],
+  paymentTermsOptions = [],
   usageRights = [],
+  allEvents = [],
   bookerNames = [CURRENT_USER],
+  onCreateClient,
   onCreate,
   onClose,
 }: Props) {
@@ -76,7 +89,9 @@ export default function NewProjectBookingModal({
   );
 
   const [brandClient, setBrandClient] = useState<string>('');
+  const [billingClientId, setBillingClientId] = useState<string>('');
   const [billingClient, setBillingClient] = useState<string>('');
+  const [brandMatchHint, setBrandMatchHint] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<string>(availableCategories[0] ?? 'Campaign');
 
@@ -107,26 +122,36 @@ export default function NewProjectBookingModal({
   const brandName = brandClient.trim();
   const billingName = billingClient.trim();
   const shouldConfigureRights = eventType === 'job' || includeRights;
+  const fieldLabels = getEventFieldLabels(eventType);
+  const LocationIcon = eventType === 'travel' ? Plane : eventType === 'accommodation' ? Building2 : MapPin;
 
-  const billingOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const c of clients) {
-      if (c.legalName?.trim()) set.add(c.legalName.trim());
-      if (c.name.trim()) set.add(c.name.trim());
-    }
-    return Array.from(set);
-  }, [clients]);
+  const selectedBillingClient = useMemo(
+    () =>
+      billingClientId
+        ? findClientInCrm(clients, { clientId: billingClientId, clientName: billingClient })
+        : undefined,
+    [clients, billingClientId, billingClient],
+  );
 
   const handleBrandChange = (val: string) => {
     setBrandClient(val);
+    setBrandMatchHint(null);
     const guessed = inferClientCategory(val);
     if (guessed) setExclCategory(guessed);
   };
 
   const handleCopyBrandToBilling = () => {
     if (!brandName) return;
-    const matched = clients.find((c) => c.name.trim().toLowerCase() === brandName.toLowerCase());
-    setBillingClient(matched?.legalName?.trim() || brandName);
+    const matched = findClientInCrm(clients, { clientName: brandName });
+    if (matched) {
+      setBillingClientId(matched.id);
+      setBillingClient(matched.name);
+      setBrandMatchHint(null);
+    } else {
+      setBrandMatchHint(
+        `"${brandName}" non è ancora in Contacts: apri il menu sotto e clicca "+ Crea Nuovo Cliente".`,
+      );
+    }
   };
 
   const filteredModels = useMemo(() => {
@@ -153,6 +178,22 @@ export default function NewProjectBookingModal({
     return warnings;
   }, [selectedModelIds, models, brandName, title, usageRights, startDate]);
 
+  const overlapNotices = useMemo(() => {
+    if (!allEvents.length || selectedModelIds.length === 0) return [];
+    const safeEnd = endDate >= startDate ? endDate : startDate;
+    const dates = getDateRange(startDate, safeEnd);
+    const notices: string[] = [];
+    for (const id of selectedModelIds) {
+      const m = models.find((x) => x.id === id);
+      if (!m) continue;
+      const hit = dates
+        .flatMap((d) => getModelDayEntries(allEvents, id, d, true))
+        .find(isConflictingEntry);
+      if (hit) notices.push(`${m.name} (${EVENT_TYPE_LABELS[hit.event.type]})`);
+    }
+    return notices;
+  }, [allEvents, selectedModelIds, models, startDate, endDate]);
+
   const toggleModel = (id: string) => {
     setSelectedModelIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
@@ -167,7 +208,11 @@ export default function NewProjectBookingModal({
 
   const expirationPreview = computeExpirationDate(rightsStartDate || startDate, rightsDuration);
 
-  const canSubmit = Boolean(brandName && billingName && title.trim());
+  const selectedBillingIncomplete = Boolean(
+    selectedBillingClient && !isClientFiscalComplete(selectedBillingClient),
+  );
+
+  const canSubmit = Boolean(brandName && title.trim());
 
   const handleSubmit = () => {
     if (!canSubmit) return;
@@ -181,7 +226,9 @@ export default function NewProjectBookingModal({
     const project: BookingProject = {
       id: projId,
       client: brandName,
-      billingClient: billingName,
+      billingClient: selectedBillingClient?.name || billingName || '',
+      billingClientId: selectedBillingClient?.id || billingClientId || '',
+      status: 'request',
       title: title.trim(),
       category: category || availableCategories[0] || 'Campaign',
       booker: bookerNames[0] ?? CURRENT_USER,
@@ -210,6 +257,9 @@ export default function NewProjectBookingModal({
         dayStatuses: Object.fromEntries(dates.map((d) => [d, dayStatus])),
       })),
     };
+
+    const derivedStatus = computeStatusFromModelAssignments(projId, [event]);
+    project.status = applyDeadlineStatusIfExpired(derivedStatus, safeEnd);
 
     const rightsContracts: UsageRightsContract[] = shouldConfigureRights
       ? selectedModelIds.map((modelId, idx) => ({
@@ -255,6 +305,15 @@ export default function NewProjectBookingModal({
                 <AlertTriangle className="w-4 h-4" /> AI Exclusivity Guard — Avviso Legale
               </p>
               {exclusivityWarnings.map((w, i) => <p key={i}>{w}</p>)}
+            </div>
+          )}
+
+          {overlapNotices.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 flex items-start gap-2 text-[11.5px] text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <p className="leading-snug">
+                Conflitto con un altro progetto per: <strong>{overlapNotices.join(', ')}</strong>. Il salvataggio resta comunque consentito.
+              </p>
             </div>
           )}
 
@@ -318,7 +377,7 @@ export default function NewProjectBookingModal({
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
                   <label className="text-[11px] font-medium text-[#6B6B6B]">
-                    Cliente Intestatario Fattura (Billing Client) *
+                    Cliente Intestatario Fattura (Da definire in seguito)
                   </label>
                   <button
                     type="button"
@@ -329,26 +388,44 @@ export default function NewProjectBookingModal({
                     <Link2 className="w-2.5 h-2.5" /> Coincide con Brand/Referente
                   </button>
                 </div>
-                <input
-                  value={billingClient}
-                  onChange={(e) => setBillingClient(e.target.value)}
-                  list="new-project-billing-list"
-                  placeholder="Es. Armani S.p.A. / Studio Casting Rossi S.r.l."
-                  className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                <ClientSelector
+                  clients={clients}
+                  selectedClientId={billingClientId}
+                  onSelectClient={(id, name) => {
+                    setBillingClientId(id);
+                    setBillingClient(name);
+                    setBrandMatchHint(null);
+                  }}
+                  onCreateClient={(newClient) => {
+                    onCreateClient?.(newClient);
+                    setBillingClientId(newClient.id);
+                    setBillingClient(newClient.name);
+                    setBrandMatchHint(null);
+                  }}
+                  clientTypes={clientTypes.length > 0 ? clientTypes : undefined}
+                  paymentTermsOptions={paymentTermsOptions.length > 0 ? paymentTermsOptions : undefined}
+                  defaultClientName={brandName}
+                  placeholder="Da definire in seguito (opzionale)…"
+                  allowClear
                 />
-                <datalist id="new-project-billing-list">
-                  {billingOptions.map((name) => (
-                    <option key={name} value={name} />
-                  ))}
-                </datalist>
-                <p className="text-[10px] text-[#8A8A8A] mt-1">
-                  Soggetto fiscale usato automaticamente per emettere la fattura in Accounting.
-                </p>
+                {brandMatchHint ? (
+                  <p className="text-[10.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 mt-1.5">
+                    {brandMatchHint}
+                  </p>
+                ) : selectedBillingIncomplete ? (
+                  <p className="text-[10.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 mt-1.5">
+                    Dati fatturazione cliente da completare: puoi salvare il progetto ora e completarli prima di fatturare.
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-[#8A8A8A] mt-1">
+                    Facoltativo alla creazione: obbligatorio solo al momento della fatturazione.
+                  </p>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Event Type (Casting / Option / Job ONLY) & Dates */}
+          {/* Event Type & Dates */}
           <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-4 space-y-3">
             <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5" /> Dettagli Evento &amp; Date
@@ -386,7 +463,7 @@ export default function NewProjectBookingModal({
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
-                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Data Inizio</label>
+                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">{fieldLabels.startDateLabel}</label>
                 <input
                   type="date"
                   value={startDate}
@@ -395,26 +472,37 @@ export default function NewProjectBookingModal({
                     if (endDate < e.target.value) setEndDate(e.target.value);
                     setRightsStartDate(e.target.value);
                   }}
-                  className="w-full px-2.5 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none"
+                  className="w-full px-2.5 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
                 />
               </div>
               <div>
-                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Data Fine</label>
-                <input type="date" value={endDate} min={startDate} onChange={(e) => setEndDate(e.target.value)} className="w-full px-2.5 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none" />
+                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">{fieldLabels.endDateLabel}</label>
+                <input type="date" value={endDate} min={startDate} onChange={(e) => setEndDate(e.target.value)} className="w-full px-2.5 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]" />
               </div>
               <div>
-                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Inizio Ora</label>
-                <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} className="w-full px-2.5 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none" />
+                <label className="text-[11px] font-medium text-[#6B6B6B] flex items-center gap-1 mb-1">
+                  <Clock className="w-3 h-3 shrink-0" /> {fieldLabels.startTimeLabel}
+                </label>
+                <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} className="w-full px-2.5 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]" />
               </div>
               <div>
-                <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Fine Ora</label>
-                <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className="w-full px-2.5 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none" />
+                <label className="text-[11px] font-medium text-[#6B6B6B] flex items-center gap-1 mb-1">
+                  <Clock className="w-3 h-3 shrink-0" /> {fieldLabels.endTimeLabel}
+                </label>
+                <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className="w-full px-2.5 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]" />
               </div>
             </div>
 
             <div>
-              <label className="text-[11px] font-medium text-[#6B6B6B] block mb-1">Location / Indirizzo</label>
-              <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Es. Studio Porta Nuova, Via Melchiorre Gioia 22" className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none" />
+              <label className="text-[11px] font-medium text-[#6B6B6B] flex items-center gap-1 mb-1">
+                <LocationIcon className="w-3.5 h-3.5 shrink-0" /> {fieldLabels.locationLabel}
+              </label>
+              <input
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder={fieldLabels.locationPlaceholder}
+                className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+              />
             </div>
           </div>
 
@@ -422,7 +510,7 @@ export default function NewProjectBookingModal({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5" /> Modelle coinvolte ({selectedModelIds.length})
+                <Users className="w-3.5 h-3.5" /> Roster Evento — Modelle assegnate a questo evento ({selectedModelIds.length})
               </p>
               <input
                 value={modelSearch}
@@ -450,8 +538,8 @@ export default function NewProjectBookingModal({
                     >
                       <img src={m.cover} alt={m.name} className="w-7 h-9 rounded object-cover shrink-0" />
                       <div className="min-w-0">
-                        <p className="text-[11.5px] font-semibold truncate">{m.name}</p>
-                        <p className={`text-[10px] truncate ${active ? 'text-white/70' : 'text-[#8A8A8A]'}`}>{m.city}</p>
+                        <p className="text-[11.5px] font-semibold whitespace-normal break-words leading-snug">{m.name}</p>
+                        <p className={`text-[10px] whitespace-normal break-words leading-snug ${active ? 'text-white/70' : 'text-[#8A8A8A]'}`}>{m.city}</p>
                       </div>
                     </button>
                   );

@@ -290,6 +290,14 @@ export function generatePaymentReminder(
       ? `risulta attualmente scaduta da ${daysOverdue} giorn${daysOverdue === 1 ? 'o' : 'i'} (scadenza ${invoice.dueDate})`
       : `ha scadenza prevista in data ${invoice.dueDate} (${invoice.paymentTerms})`;
 
+  const beneficiary = settings.accountHolder?.trim() || settings.legalName?.trim() || settings.name;
+  const bankLabel = settings.bankName?.trim() || bankAccount?.bankName || 'Intesa Sanpaolo S.p.A.';
+  const ibanLabel = settings.iban?.trim() || bankAccount?.iban || 'IT60 X030 6909 6061 0000 0123 456';
+  const bicLabel = settings.bic?.trim() || bankAccount?.bic || 'BCITITMM';
+  const footerSig = settings.emailSignature?.trim()
+    ? settings.emailSignature.trim()
+    : `Amministrazione — ${settings.legalName?.trim() || settings.name} (${settings.city})`;
+
   const subject = `Sollecito cortese pagamento Fattura ${invoice.invoiceNumber} — ${invoice.client}`;
   const body = `Gentile Ufficio Amministrazione ${invoice.client},
 
@@ -298,16 +306,16 @@ con la presente desideriamo segnalarvi gentilmente che la fattura n. ${invoice.i
 Qualora il pagamento fosse già stato predisposto, vi preghiamo di ignorare la presente comunicazione o di inoltrarci gentilmente la ricevuta bancaria (CRO/TRN).
 
 Coordinate bancarie per il saldo:
-• Beneficiario: ${settings.name}
-• Banca: ${bankAccount?.bankName ?? 'Intesa Sanpaolo S.p.A.'}
-• IBAN: ${bankAccount?.iban ?? 'IT60 X030 6909 6061 0000 0123 456'}
-• BIC/SWIFT: ${bankAccount?.bic ?? 'BCITITMM'}
+• Beneficiario: ${beneficiary}
+• Banca: ${bankLabel}
+• IBAN: ${ibanLabel}
+• BIC/SWIFT: ${bicLabel}
 • Causale: Saldo Fattura ${invoice.invoiceNumber}
 
 Restiamo a completa disposizione per qualsiasi chiarimento amministrativo.
 
 Cordiali saluti,
-Amministrazione — ${settings.name} (${settings.city})`;
+${footerSig}`;
 
   return { subject, body };
 }

@@ -11,7 +11,7 @@ import {
   type EventModelAssignment,
   type ModelDayStatus,
 } from '../../lib/bookingTypes';
-import { getModelDayEntries } from '../../lib/bookingAi';
+import { getModelDayEntries, isConflictingEntry } from '../../lib/bookingAi';
 
 interface Props {
   event: BookingEvent;
@@ -29,7 +29,7 @@ const OPTION_CHOICES: Array<{ status: ModelDayStatus; label: string; style: stri
   { status: 'option-4', label: 'Opt 4ª', style: 'bg-stone-100 text-stone-700 border-stone-300' },
 ];
 
-const CYCLE_ORDER: ModelDayStatus[] = ['option-1', 'option-2', 'option-3', 'option-4', 'confirmed', 'casting'];
+const CYCLE_ORDER: ModelDayStatus[] = ['option-1', 'option-2', 'option-3', 'option-4', 'confirmed', 'casting', 'fitting'];
 
 function statusBadgeStyle(status: ModelDayStatus): string {
   switch (status) {
@@ -48,9 +48,11 @@ function statusBadgeStyle(status: ModelDayStatus): string {
     case 'external':
       return 'bg-violet-50 text-violet-800 border-violet-200';
     case 'travel':
-      return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+      return 'bg-indigo-50 text-indigo-800 border-indigo-200';
     case 'accommodation':
-      return 'bg-stone-100 text-stone-700 border-stone-300';
+      return 'bg-teal-50 text-teal-800 border-teal-200';
+    case 'fitting':
+      return 'bg-rose-50 text-rose-800 border-rose-200';
     case 'canceled':
       return 'bg-red-50 text-red-600 border-red-200 line-through';
   }
@@ -70,7 +72,16 @@ export default function AddModelsOptionModal({
   );
 
   const dates = useMemo(() => getDateRange(event.startDate, event.endDate), [event.startDate, event.endDate]);
-  const otherEvents = useMemo(() => allEvents.filter((e) => e.id !== event.id), [allEvents, event.id]);
+  const otherEvents = useMemo(
+    () =>
+      allEvents.filter(
+        (e) =>
+          e.id !== event.id &&
+          e.projectId !== event.projectId &&
+          !e.canceled,
+      ),
+    [allEvents, event.id, event.projectId],
+  );
 
   const filteredModels = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -169,8 +180,8 @@ export default function AddModelsOptionModal({
             <div className="flex-1 overflow-y-auto p-2 space-y-1">
               {filteredModels.map((m) => {
                 const isAdded = assignedMap.has(m.id);
-                const conflictDays = dates.filter(
-                  (d) => getModelDayEntries(otherEvents, m.id, d, true).length > 0,
+                const conflictDays = dates.filter((d) =>
+                  getModelDayEntries(otherEvents, m.id, d, true).some(isConflictingEntry),
                 );
                 return (
                   <button
@@ -184,14 +195,14 @@ export default function AddModelsOptionModal({
                   >
                     <img src={m.cover} alt="" className="w-8 h-10 rounded-md object-cover shrink-0" />
                     <div className="min-w-0 flex-1">
-                      <p className="text-[12px] font-semibold truncate">{m.name}</p>
-                      <p className={`text-[10px] truncate ${isAdded ? 'text-white/70' : 'text-[#8A8A8A]'}`}>
+                      <p className="text-[12px] font-semibold whitespace-normal break-words leading-snug">{m.name}</p>
+                      <p className={`text-[10px] whitespace-normal break-words leading-snug ${isAdded ? 'text-white/70' : 'text-[#8A8A8A]'}`}>
                         {m.division} · {m.heightCm} cm
                       </p>
                       {conflictDays.length > 0 && (
                         <p className={`text-[9.5px] flex items-center gap-1 mt-0.5 ${isAdded ? 'text-amber-300' : 'text-amber-700'}`}>
                           <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                          {conflictDays.length} giorn{conflictDays.length === 1 ? 'o' : 'i'} occupat{conflictDays.length === 1 ? 'o' : 'i'}
+                          Conflitto altro progetto ({conflictDays.length}g)
                         </p>
                       )}
                     </div>
@@ -246,14 +257,16 @@ export default function AddModelsOptionModal({
                             <div className="flex items-center gap-2">
                               <img src={model.cover} alt="" className="w-7 h-9 rounded object-cover shrink-0" />
                               <div className="min-w-0">
-                                <p className="text-[12px] font-semibold text-[#111111] truncate max-w-[140px]">{model.name}</p>
+                                <p className="text-[12px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{model.name}</p>
                                 <p className="text-[10px] text-[#8A8A8A]">{model.city}</p>
                               </div>
                             </div>
                           </td>
                           {dates.map((d) => {
                             const status = a.dayStatuses[d] ?? defaultChoice;
-                            const otherCount = getModelDayEntries(otherEvents, a.modelId, d, true).length;
+                            const otherCount = getModelDayEntries(otherEvents, a.modelId, d, true).filter(
+                              isConflictingEntry,
+                            ).length;
                             const cycle = () => {
                               const idx = CYCLE_ORDER.indexOf(status);
                               const next = CYCLE_ORDER[(idx + 1) % CYCLE_ORDER.length];
@@ -263,12 +276,12 @@ export default function AddModelsOptionModal({
                               <td key={d} className="py-2.5 px-1 text-center">
                                 <button
                                   onClick={cycle}
-                                  title={`${DAY_STATUS_LABELS[status]}${otherCount ? ` · ${otherCount} conflitto/i` : ''}`}
+                                  title={`${DAY_STATUS_LABELS[status]}${otherCount ? ` · Conflitto: ${otherCount} evento/i su altro progetto (salvataggio consentito)` : ''}`}
                                   className={`relative w-full py-1.5 px-1 rounded-lg border text-[10.5px] font-bold transition-colors ${statusBadgeStyle(status)}`}
                                 >
                                   {DAY_STATUS_SHORT[status]}
                                   {otherCount > 0 && (
-                                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 border border-white" />
+                                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 border border-white" />
                                   )}
                                 </button>
                               </td>
@@ -309,8 +322,8 @@ export default function AddModelsOptionModal({
 
         <div className="px-6 py-4 border-t border-[#E5E5E5] flex items-center justify-between shrink-0 bg-white">
           <p className="text-[11px] text-[#8A8A8A]">
-            <span className="inline-block w-2 h-2 rounded-full bg-red-500 mr-1.5" />
-            Pallino rosso = altro evento sovrapposto nello stesso giorno.
+            <span className="inline-block w-2 h-2 rounded-full bg-amber-500 mr-1.5" />
+            Stesso progetto: zero conflitti. Progetti diversi (inclusi Travel/Accommodation): avviso non bloccante.
           </p>
           <div className="flex gap-2">
             <button onClick={onClose} className="px-4 py-2 text-[12.5px] text-[#6B6B6B] hover:text-[#111111]">

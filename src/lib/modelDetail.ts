@@ -1,6 +1,6 @@
 import type { Model } from './types';
 
-export type EventType = 'job' | 'option' | 'casting' | 'travel' | 'external' | 'booked-out';
+export type EventType = 'job' | 'option' | 'casting' | 'external' | 'travel' | 'accommodation' | 'fitting' | 'booked-out';
 
 export interface CalendarEvent {
   id: string;
@@ -10,7 +10,10 @@ export interface CalendarEvent {
   client: string;
   project: string;
   city: string;
-  optionRank?: 1 | 2 | 3;
+  startTime?: string;
+  endTime?: string;
+  statusLabel?: string;
+  optionRank?: 1 | 2 | 3 | 4;
   options?: string[];
   notes?: string;
 }
@@ -19,8 +22,10 @@ export const EVENT_META: Record<EventType, { label: string; chip: string }> = {
   job: { label: 'Job', chip: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   option: { label: 'Option', chip: 'bg-amber-50 text-amber-700 border-amber-200' },
   casting: { label: 'Casting', chip: 'bg-sky-50 text-sky-700 border-sky-200' },
-  travel: { label: 'Travel', chip: 'bg-violet-50 text-violet-700 border-violet-200' },
-  external: { label: 'External Job', chip: 'bg-neutral-100 text-neutral-700 border-neutral-300' },
+  external: { label: 'Direct Job', chip: 'bg-violet-50 text-violet-700 border-violet-200' },
+  travel: { label: 'Travel', chip: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  accommodation: { label: 'Accommodation', chip: 'bg-teal-50 text-teal-700 border-teal-200' },
+  fitting: { label: 'Fitting', chip: 'bg-rose-50 text-rose-700 border-rose-200' },
   'booked-out': { label: 'Booked Out', chip: 'bg-red-50 text-red-600 border-red-200' },
 };
 

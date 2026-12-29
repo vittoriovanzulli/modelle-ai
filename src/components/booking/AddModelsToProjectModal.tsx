@@ -20,7 +20,7 @@ import {
   type BookingProject,
   type ModelDayStatus,
 } from '../../lib/bookingTypes';
-import { getModelDayEntries } from '../../lib/bookingAi';
+import { getModelDayEntries, isConflictingEntry } from '../../lib/bookingAi';
 import {
   checkExclusivityConflict,
   inferClientCategory,
@@ -49,6 +49,9 @@ const INITIAL_STATUS_OPTIONS: Array<{ value: ModelDayStatus; label: string }> = 
   { value: 'option-3', label: 'Option 3ª' },
   { value: 'confirmed', label: 'Confirmed Job' },
   { value: 'casting', label: 'Casting' },
+  { value: 'fitting', label: 'Fitting' },
+  { value: 'travel', label: 'Travel' },
+  { value: 'accommodation', label: 'Accommodation' },
 ];
 
 export default function AddModelsToProjectModal({
@@ -98,7 +101,12 @@ export default function AddModelsToProjectModal({
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const otherEvents = useMemo(
-    () => allEvents.filter((e) => e.projectId !== project.id && !e.canceled),
+    () =>
+      allEvents.filter(
+        (e) =>
+          e.projectId !== project.id &&
+          !e.canceled,
+      ),
     [allEvents, project.id],
   );
 
@@ -148,7 +156,9 @@ export default function AddModelsToProjectModal({
       .map((model) => {
         const conflictDays: Array<{ date: string; labels: string[] }> = [];
         for (const d of targetDates) {
-          const entries = getModelDayEntries(otherEvents, model.id, d, true);
+          const entries = getModelDayEntries(otherEvents, model.id, d, true).filter(
+            isConflictingEntry,
+          );
           if (entries.length > 0) {
             conflictDays.push({
               date: d,
@@ -254,7 +264,7 @@ export default function AddModelsToProjectModal({
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#111111] text-white text-[10px] font-bold uppercase tracking-wider">
                 <UserPlus className="w-3 h-3" /> Roster Progetto
               </span>
-              <span className="text-[11.5px] font-semibold text-[#6B6B6B] truncate">
+              <span className="text-[11.5px] font-semibold text-[#6B6B6B] whitespace-normal break-words">
                 {project.client} — {project.title}
               </span>
             </div>
@@ -493,9 +503,9 @@ export default function AddModelsToProjectModal({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-[13px] font-semibold truncate">{model.name}</p>
+                          <p className="text-[13px] font-semibold whitespace-normal break-words leading-snug">{model.name}</p>
                           <p
-                            className={`text-[11px] truncate ${
+                            className={`text-[11px] whitespace-normal break-words leading-snug ${
                               isSelected ? 'text-white/70' : 'text-[#8A8A8A]'
                             }`}
                           >
@@ -549,7 +559,7 @@ export default function AddModelsToProjectModal({
                             }`}
                           >
                             <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                            Conflitto calendario ({conflictDays.length}{' '}
+                            Conflitto altro progetto ({conflictDays.length}{' '}
                             {conflictDays.length === 1 ? 'g' : 'gg'})
                           </span>
                         )}
@@ -570,7 +580,7 @@ export default function AddModelsToProjectModal({
 
                       {exclusivityConflict && (
                         <p
-                          className={`text-[10px] leading-snug line-clamp-2 ${
+                          className={`text-[10px] leading-snug whitespace-normal break-words ${
                             isSelected ? 'text-red-200' : 'text-red-700'
                           }`}
                         >
@@ -579,7 +589,7 @@ export default function AddModelsToProjectModal({
                       )}
                       {!exclusivityConflict && conflictDays.length > 0 && (
                         <p
-                          className={`text-[10px] leading-snug truncate ${
+                          className={`text-[10px] leading-snug whitespace-normal break-words ${
                             isSelected ? 'text-amber-200' : 'text-amber-800'
                           }`}
                         >
@@ -606,7 +616,7 @@ export default function AddModelsToProjectModal({
                 (
                 {[
                   selectedWithWarnings.calCount > 0
-                    ? `${selectedWithWarnings.calCount} con conflitto calendario`
+                    ? `${selectedWithWarnings.calCount} con altro evento in data (salvataggio consentito)`
                     : '',
                   selectedWithWarnings.exclCount > 0
                     ? `${selectedWithWarnings.exclCount} con conflitto esclusiva`

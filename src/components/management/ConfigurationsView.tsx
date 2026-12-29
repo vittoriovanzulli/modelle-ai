@@ -10,6 +10,8 @@ import {
   type FeatureSetField,
   type ManagedConfigListKey,
 } from '../../lib/managementTypes';
+import { MEN_SIZE_CHART, SHOE_CHART, SIZE_CHART } from '../../lib/sizeCharts';
+import type { BookingSubtype } from '../../lib/bookingTypes';
 
 interface Props {
   config: AgencyConfig;
@@ -17,28 +19,12 @@ interface Props {
   onSectionChange: (s: ConfigSection) => void;
   onUpdateConfig: (next: AgencyConfig) => void;
   onRenameConfigItem?: (field: ManagedConfigListKey, oldValue: string, newValue: string) => void;
+  subtypes?: BookingSubtype[];
+  onOpenSubtypes?: () => void;
   onToast: (msg: string) => void;
 }
 
-const SIZE_CHART = [
-  { eu: '34', it: '38', us: '2', uk: '6' },
-  { eu: '36', it: '40', us: '4', uk: '8' },
-  { eu: '38', it: '42', us: '6', uk: '10' },
-  { eu: '40', it: '44', us: '8', uk: '12' },
-  { eu: '42', it: '46', us: '10', uk: '14' },
-  { eu: '44', it: '48', us: '12', uk: '16' },
-];
 
-const SHOE_CHART = [
-  { eu: '37', us: '6.5', uk: '4' },
-  { eu: '38', us: '7.5', uk: '5' },
-  { eu: '39', us: '8', uk: '6' },
-  { eu: '40', us: '9', uk: '6.5' },
-  { eu: '41', us: '9.5', uk: '7.5' },
-  { eu: '42', us: '10.5', uk: '8' },
-  { eu: '43', us: '11', uk: '9' },
-  { eu: '44', us: '12', uk: '10' },
-];
 
 type StringConfigListKey =
   | 'tags'
@@ -51,6 +37,8 @@ export default function ConfigurationsView({
   onSectionChange,
   onUpdateConfig,
   onRenameConfigItem,
+  subtypes = [],
+  onOpenSubtypes,
   onToast,
 }: Props) {
   const [newTag, setNewTag] = useState('');
@@ -434,20 +422,60 @@ export default function ConfigurationsView({
                 </div>
               );
             })}
+
+            {onOpenSubtypes && (
+              <div className="rounded-xl border border-[#E5E5E5] bg-white p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-[14.5px] font-semibold text-[#111111]">
+                      Booking Event Subtypes
+                    </h3>
+                    <p className="text-[11.5px] text-[#8A8A8A] mt-0.5">
+                      Personalizza sottotipi (Direct Booking, Shows, Paid Test, Showroom) e codici colore Option/Job nel Calendario Booking.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10.5px] font-semibold text-[#6B6B6B] tabular-nums">
+                      {subtypes.length} voc{subtypes.length === 1 ? 'e' : 'i'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenSubtypes}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] transition-colors"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" /> Gestisci
+                    </button>
+                  </div>
+                </div>
+                {subtypes.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {subtypes.map((s) => (
+                      <span
+                        key={s.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[11.5px] font-medium text-[#111111]"
+                      >
+                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: s.optionColor }} />
+                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: s.jobColor }} />
+                        {s.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         {section === 'charts' && (
-          <div className="grid md:grid-cols-2 gap-4">
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="rounded-xl border border-[#E5E5E5] bg-white overflow-hidden">
               <div className="px-5 py-3 border-b border-[#E5E5E5] bg-[#FAFAF9]">
-                <h3 className="text-[13px] font-semibold text-[#111111]">Conversione Taglie Donna (EU / IT / US / UK)</h3>
+                <h3 className="text-[13px] font-semibold text-[#111111]">Taglie Donna (EU / US / UK)</h3>
               </div>
               <table className="w-full text-center text-[12.5px]">
                 <thead>
                   <tr className="border-b border-[#E5E5E5] text-[10px] font-bold uppercase text-[#8A8A8A]">
                     <th className="py-2.5">EU</th>
-                    <th className="py-2.5">IT</th>
                     <th className="py-2.5">US</th>
                     <th className="py-2.5">UK</th>
                   </tr>
@@ -455,10 +483,32 @@ export default function ConfigurationsView({
                 <tbody className="divide-y divide-[#EFEFED]">
                   {SIZE_CHART.map((r) => (
                     <tr key={r.eu}>
-                      <td className="py-2.5 font-semibold">{r.eu}</td>
-                      <td className="py-2.5">{r.it}</td>
-                      <td className="py-2.5">{r.us}</td>
-                      <td className="py-2.5">{r.uk}</td>
+                      <td className="py-2 font-semibold">{r.eu}</td>
+                      <td className="py-2">{r.us}</td>
+                      <td className="py-2">{r.uk}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="rounded-xl border border-[#E5E5E5] bg-white overflow-hidden">
+              <div className="px-5 py-3 border-b border-[#E5E5E5] bg-[#FAFAF9]">
+                <h3 className="text-[13px] font-semibold text-[#111111]">Taglie Uomo (EU / US / UK)</h3>
+              </div>
+              <table className="w-full text-center text-[12.5px]">
+                <thead>
+                  <tr className="border-b border-[#E5E5E5] text-[10px] font-bold uppercase text-[#8A8A8A]">
+                    <th className="py-2.5">EU</th>
+                    <th className="py-2.5">US</th>
+                    <th className="py-2.5">UK</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFEFED]">
+                  {MEN_SIZE_CHART.map((r) => (
+                    <tr key={r.eu}>
+                      <td className="py-2 font-semibold">{r.eu}</td>
+                      <td className="py-2">{r.us}</td>
+                      <td className="py-2">{r.uk}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -479,9 +529,9 @@ export default function ConfigurationsView({
                 <tbody className="divide-y divide-[#EFEFED]">
                   {SHOE_CHART.map((r) => (
                     <tr key={r.eu}>
-                      <td className="py-2.5 font-semibold">{r.eu}</td>
-                      <td className="py-2.5">{r.us}</td>
-                      <td className="py-2.5">{r.uk}</td>
+                      <td className="py-2 font-semibold">{r.eu}</td>
+                      <td className="py-2">{r.us}</td>
+                      <td className="py-2">{r.uk}</td>
                     </tr>
                   ))}
                 </tbody>

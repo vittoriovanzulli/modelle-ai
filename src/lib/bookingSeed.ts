@@ -1,4 +1,11 @@
-import { DEFAULT_SUBTYPES, getTodayIso, type BookingProject, type BookingState } from './bookingTypes';
+import {
+  DEFAULT_SUBTYPES,
+  getTodayIso,
+  normalizeProjectStatus,
+  reconcileAllProjectsWithDeadlines,
+  type BookingProject,
+  type BookingState,
+} from './bookingTypes';
 import { isSeedDisabled } from './seedControl';
 
 export const BOOKING_STORAGE_KEY = 'maison_nova_booking_v1';
@@ -248,7 +255,7 @@ export function createInitialBookingState(): BookingState {
       {
         id: 'evt-vogue-ext',
         projectId: 'proj-vogue',
-        title: 'External Booking — Tokyo',
+        title: 'Direct Job — Tokyo',
         type: 'external',
         subtypeId: 'st-editorial',
         startDate: '2026-12-28',
@@ -352,25 +359,36 @@ export function createEmptyBookingState(): BookingState {
 export function loadBookingState(): BookingState {
   try {
     const raw = localStorage.getItem(BOOKING_STORAGE_KEY);
-    if (!raw) return isSeedDisabled() ? createEmptyBookingState() : createInitialBookingState();
+    if (!raw) {
+      return isSeedDisabled()
+        ? createEmptyBookingState()
+        : reconcileAllProjectsWithDeadlines(createInitialBookingState());
+    }
     const parsed = JSON.parse(raw) as BookingState;
     if (parsed && Array.isArray(parsed.projects) && Array.isArray(parsed.events) && Array.isArray(parsed.subtypes)) {
-      return {
+      const normalized: BookingState = {
         ...parsed,
         projects: parsed.projects.map((p) => {
           const { estimatedFee: _legacy, ...rest } = p as BookingProject & { estimatedFee?: number };
           void _legacy;
           return {
             ...rest,
-            billingClient: rest.billingClient?.trim() || rest.client,
+            status: normalizeProjectStatus(rest.status),
+            billingClient:
+              typeof rest.billingClient === 'string'
+                ? rest.billingClient.trim()
+                : rest.client,
           };
         }),
       };
+      return reconcileAllProjectsWithDeadlines(normalized);
     }
   } catch {
     // Fallback to initial seed or clean state
   }
-  return isSeedDisabled() ? createEmptyBookingState() : createInitialBookingState();
+  return isSeedDisabled()
+    ? createEmptyBookingState()
+    : reconcileAllProjectsWithDeadlines(createInitialBookingState());
 }
 
 export function saveBookingState(state: BookingState): void {

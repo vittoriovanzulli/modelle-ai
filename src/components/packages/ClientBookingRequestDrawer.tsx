@@ -23,6 +23,7 @@ import {
   type ClientRequest,
 } from '../../lib/clientRequestsTypes';
 import type { Model } from '../../lib/types';
+import { useI18n, translateCountry, translatePackageAvailability } from '../../lib/i18n';
 
 interface Props {
   pkgId: string;
@@ -33,6 +34,8 @@ interface Props {
   recipientEmail: string;
   selectedModels: Model[];
   bookingEvents: BookingEvent[];
+  defaultDates?: string[];
+  excludeProjectId?: string;
   onSubmit: (request: ClientRequest) => void;
   onClose: () => void;
 }
@@ -83,18 +86,47 @@ export default function ClientBookingRequestDrawer({
   recipientName,
   recipientEmail,
   selectedModels,
-  bookingEvents,
+  bookingEvents: rawBookingEvents,
+  defaultDates,
+  excludeProjectId,
   onSubmit,
   onClose,
 }: Props) {
-  const calendarDays = useMemo(
-    () => Array.from({ length: 14 }, (_, i) => addDays(CASTING_ROOM_ANCHOR_DATE, i)),
-    [],
+  const { lang, locale, tr } = useI18n();
+  const statusLabel = (st: AnonymizedDayAvailability) =>
+    translatePackageAvailability(st === 'unavailable' ? 'booked' : st, lang);
+  const optionTypeLabel = (type: ClientOptionType) => {
+    if (lang === 'en') return type;
+    return OPTION_TYPE_LABELS[type];
+  };
+  const durationLabel = (d: string) => {
+    if (lang === 'it') return d;
+    return d
+      .replace('mesi', 'months')
+      .replace('mese', 'month')
+      .replace('anno', 'year')
+      .replace('anni', 'years')
+      .replace('Illimitata', 'Unlimited');
+  };
+  const bookingEvents = useMemo(
+    () =>
+      excludeProjectId
+        ? rawBookingEvents.filter((ev) => ev.projectId !== excludeProjectId)
+        : rawBookingEvents,
+    [rawBookingEvents, excludeProjectId],
   );
 
-  const [selectedDates, setSelectedDates] = useState<string[]>([
-    addDays(CASTING_ROOM_ANCHOR_DATE, 2),
-  ]);
+  const calendarDays = useMemo(() => {
+    const base = Array.from({ length: 14 }, (_, i) => addDays(CASTING_ROOM_ANCHOR_DATE, i));
+    if (!defaultDates || defaultDates.length === 0) return base;
+    return Array.from(new Set([...base, ...defaultDates])).sort();
+  }, [defaultDates]);
+
+  const [selectedDates, setSelectedDates] = useState<string[]>(() =>
+    defaultDates && defaultDates.length > 0
+      ? [...defaultDates].sort()
+      : [addDays(CASTING_ROOM_ANCHOR_DATE, 2)],
+  );
   const [optionType, setOptionType] = useState<ClientOptionType>('1st Option');
   const [offeredFeeRaw, setOfferedFeeRaw] = useState('');
   const [selectedChannels, setSelectedChannels] = useState<string[]>(['Social/Web']);
@@ -164,16 +196,16 @@ export default function ClientBookingRequestDrawer({
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A]">
               Request Option / Book
             </p>
-            <h2 className="text-[16.5px] font-semibold text-[#111111] tracking-tight truncate">
+            <h2 className="text-[16.5px] font-semibold text-[#111111] tracking-tight whitespace-normal break-words leading-snug">
               {selectedModels.length === 1
-                ? `Richiesta per ${selectedModels[0].name}`
-                : `Richiesta Shortlist (${selectedModels.length})`}
+                ? `${tr('Richiesta per', 'Request for')} ${selectedModels[0].name}`
+                : `${tr('Richiesta Shortlist', 'Shortlist Request')} (${selectedModels.length})`}
             </h2>
           </div>
           <button
             onClick={onClose}
             className="p-2 rounded-lg hover:bg-[#F8F8F7] text-[#6B6B6B] shrink-0"
-            aria-label="Chiudi drawer"
+            aria-label={tr('Chiudi drawer', 'Close drawer')}
           >
             <X className="w-5 h-5" />
           </button>
@@ -185,25 +217,42 @@ export default function ClientBookingRequestDrawer({
               <CheckCircle2 className="w-8 h-8" />
             </div>
             <h3 className="text-[18px] font-semibold text-[#111111]">
-              Richiesta inviata al Booker!
+              {tr('Richiesta inviata al Booker!', 'Request sent to the Booker!')}
             </h3>
             <p className="text-[13px] text-[#6B6B6B] max-w-sm leading-relaxed">
-              La tua richiesta <strong>{OPTION_TYPE_LABELS[optionType]}</strong> per{' '}
-              <strong>
-                {selectedDates.length} {selectedDates.length === 1 ? 'giorno' : 'giorni'}
-              </strong>{' '}
-              {parsedFee ? (
+              {lang === 'en' ? (
                 <>
-                  con budget indicato di <strong>€{parsedFee.toLocaleString('it-IT')}</strong>{' '}
+                  Your <strong>{optionTypeLabel(optionType)}</strong> request for{' '}
+                  <strong>
+                    {selectedDates.length} {selectedDates.length === 1 ? 'day' : 'days'}
+                  </strong>{' '}
+                  {parsedFee ? (
+                    <>
+                      with an indicated budget of <strong>€{parsedFee.toLocaleString(locale)}</strong>{' '}
+                    </>
+                  ) : null}
+                  has been logged in the agency’s <strong>Client Requests Inbox</strong>.
                 </>
-              ) : null}
-              è stata registrata nella <strong>Client Requests Inbox</strong> dell’agenzia.
+              ) : (
+                <>
+                  La tua richiesta <strong>{optionTypeLabel(optionType)}</strong> per{' '}
+                  <strong>
+                    {selectedDates.length} {selectedDates.length === 1 ? 'giorno' : 'giorni'}
+                  </strong>{' '}
+                  {parsedFee ? (
+                    <>
+                      con budget indicato di <strong>€{parsedFee.toLocaleString(locale)}</strong>{' '}
+                    </>
+                  ) : null}
+                  è stata registrata nella <strong>Client Requests Inbox</strong> dell’agenzia.
+                </>
+              )}
             </p>
             <button
               onClick={onClose}
               className="px-5 py-2.5 rounded-xl bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A]"
             >
-              Torna alla Casting Room
+              {tr('Torna alla Casting Room', 'Back to Casting Room')}
             </button>
           </div>
         ) : (
@@ -229,7 +278,7 @@ export default function ClientBookingRequestDrawer({
               {/* 1. Request Type */}
               <div className="space-y-2">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-                  1. Tipologia richiesta
+                  {tr('1. Tipologia richiesta', '1. Request type')}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {ALL_OPTION_TYPES.map((type) => (
@@ -242,7 +291,7 @@ export default function ClientBookingRequestDrawer({
                           : 'bg-white border-[#E5E5E5] text-[#111111] hover:border-[#111111]'
                       }`}
                     >
-                      {OPTION_TYPE_LABELS[type]}
+                      {optionTypeLabel(type)}
                     </button>
                   ))}
                 </div>
@@ -252,10 +301,10 @@ export default function ClientBookingRequestDrawer({
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
-                    <Calendar className="w-3.5 h-3.5" /> Date richieste (prossimi 14 gg)
+                    <Calendar className="w-3.5 h-3.5" /> {tr('Date richieste (prossimi 14 gg)', 'Requested dates (next 14 days)')}
                   </label>
                   <span className="text-[10px] text-[#8A8A8A] flex items-center gap-1">
-                    <ShieldCheck className="w-3 h-3 text-emerald-600" /> Privacy protetta
+                    <ShieldCheck className="w-3 h-3 text-emerald-600" /> {tr('Privacy protetta', 'Privacy protected')}
                   </span>
                 </div>
 
@@ -265,7 +314,7 @@ export default function ClientBookingRequestDrawer({
                     (st) => (
                       <span key={st} className="flex items-center gap-1.5">
                         <span className={`w-2 h-2 rounded-full ${STATUS_META[st].dot}`} />
-                        {STATUS_META[st].label}
+                        {statusLabel(st)}
                       </span>
                     ),
                   )}
@@ -281,7 +330,7 @@ export default function ClientBookingRequestDrawer({
                       <button
                         key={iso}
                         onClick={() => toggleDate(iso)}
-                        title={`${iso} — ${meta.label}`}
+                        title={`${iso} — ${statusLabel(status)}`}
                         className={`flex flex-col items-center justify-center py-2 px-1 rounded-xl border text-center transition-all ${
                           active ? meta.cellSelected : meta.cell
                         }`}
@@ -310,7 +359,10 @@ export default function ClientBookingRequestDrawer({
 
                 {hasUnavailableSelected && (
                   <p className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                    Alcune date selezionate risultano già occupate: la richiesta verrà comunque inviata al booker per verificare una lista d’attesa o un orario alternativo.
+                    {tr(
+                      'Alcune date selezionate risultano già occupate: la richiesta verrà comunque inviata al booker per verificare una lista d’attesa o un orario alternativo.',
+                      'Some selected dates are already booked: your request will still be sent to the booker to check for waitlist options or alternative times.',
+                    )}
                   </p>
                 )}
               </div>
@@ -318,7 +370,7 @@ export default function ClientBookingRequestDrawer({
               {/* 2. Offered Fee / Budget */}
               <div className="space-y-1.5">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
-                  <Euro className="w-3.5 h-3.5" /> 2. Fee / Budget offerto dal cliente (€)
+                  <Euro className="w-3.5 h-3.5" /> {tr('2. Fee / Budget offerto dal cliente (€)', '2. Client Fee / Budget (€)')}
                 </label>
                 <div className="relative">
                   <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-[#8A8A8A]">
@@ -331,12 +383,15 @@ export default function ClientBookingRequestDrawer({
                     inputMode="numeric"
                     value={offeredFeeRaw}
                     onChange={(e) => setOfferedFeeRaw(e.target.value)}
-                    placeholder="Es. 4500 (opzionale)"
+                    placeholder={tr('Es. 4500 (opzionale)', 'e.g. 4500 (optional)')}
                     className="w-full pl-8 pr-3.5 py-2.5 text-[13px] font-medium bg-[#F8F8F7] border border-[#E5E5E5] rounded-xl outline-none focus:bg-white focus:border-[#111111]"
                   />
                 </div>
                 <p className="text-[11px] text-[#8A8A8A]">
-                  Indica il budget proposto per questo progetto. Verrà confermato e gestito direttamente dall’agenzia.
+                  {tr(
+                    'Indica il budget proposto per questo progetto. Verrà confermato e gestito direttamente dall’agenzia.',
+                    'Indicate the proposed budget for this project. It will be confirmed directly by the agency.',
+                  )}
                 </p>
               </div>
 
@@ -345,13 +400,15 @@ export default function ClientBookingRequestDrawer({
                 <div className="flex items-center gap-1.5">
                   <Globe2 className="w-3.5 h-3.5 text-[#111111]" />
                   <p className="text-[11px] font-bold uppercase tracking-wider text-[#111111]">
-                    3. Utilizzi, Territorio e Durata previsti
+                    {tr('3. Utilizzi, Territorio e Durata previsti', '3. Expected Usage, Territory & Duration')}
                   </p>
                 </div>
 
                 {/* Channels */}
                 <div className="space-y-1.5">
-                  <p className="text-[10.5px] font-semibold text-[#6B6B6B]">Canali richiesti</p>
+                  <p className="text-[10.5px] font-semibold text-[#6B6B6B]">
+                    {tr('Canali richiesti', 'Requested channels')}
+                  </p>
                   <div className="flex flex-wrap gap-1.5">
                     {ALL_USAGE_CHANNELS.map((ch) => {
                       const active = selectedChannels.includes(ch);
@@ -373,7 +430,10 @@ export default function ClientBookingRequestDrawer({
                   <input
                     value={customUsageText}
                     onChange={(e) => setCustomUsageText(e.target.value)}
-                    placeholder="Altri dettagli utilizzo (es. punto vendita, PR, paid social…)"
+                    placeholder={tr(
+                      'Altri dettagli utilizzo (es. punto vendita, PR, paid social…)',
+                      'Additional usage details (e.g. in-store, PR, paid social…)',
+                    )}
                     className="w-full px-3 py-2 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
                   />
                 </div>
@@ -381,7 +441,9 @@ export default function ClientBookingRequestDrawer({
                 {/* Duration & Territory */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <p className="text-[10.5px] font-semibold text-[#6B6B6B]">Durata prevista</p>
+                    <p className="text-[10.5px] font-semibold text-[#6B6B6B]">
+                      {tr('Durata prevista', 'Expected duration')}
+                    </p>
                     <div className="flex flex-wrap gap-1">
                       {ALL_DURATIONS.map((d) => (
                         <button
@@ -393,13 +455,15 @@ export default function ClientBookingRequestDrawer({
                               : 'bg-white border-[#E5E5E5] text-[#6B6B6B] hover:border-[#111111]'
                           }`}
                         >
-                          {d}
+                          {durationLabel(d)}
                         </button>
                       ))}
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <p className="text-[10.5px] font-semibold text-[#6B6B6B]">Territorio</p>
+                    <p className="text-[10.5px] font-semibold text-[#6B6B6B]">
+                      {tr('Territorio', 'Territory')}
+                    </p>
                     <div className="flex flex-wrap gap-1">
                       {ALL_TERRITORIES.map((t) => (
                         <button
@@ -411,7 +475,7 @@ export default function ClientBookingRequestDrawer({
                               : 'bg-white border-[#E5E5E5] text-[#6B6B6B] hover:border-[#111111]'
                           }`}
                         >
-                          {t}
+                          {translateCountry(t, lang)}
                         </button>
                       ))}
                     </div>
@@ -422,12 +486,12 @@ export default function ClientBookingRequestDrawer({
               {/* Location */}
               <div className="space-y-1.5">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5" /> Città / Location
+                  <MapPin className="w-3.5 h-3.5" /> {tr('Città / Location', 'City / Location')}
                 </label>
                 <input
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
-                  placeholder="Es. Milano — Studio Via Tortona"
+                  placeholder={tr('Es. Milano — Studio Via Tortona', 'e.g. Milan — Via Tortona Studio')}
                   className="w-full px-3.5 py-2.5 text-[13px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-xl outline-none focus:bg-white focus:border-[#111111]"
                 />
               </div>
@@ -435,13 +499,16 @@ export default function ClientBookingRequestDrawer({
               {/* Client Notes */}
               <div className="space-y-1.5">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-                  Note / Brief per il Booker
+                  {tr('Note / Brief per il Booker', 'Notes / Brief for Booker')}
                 </label>
                 <textarea
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   rows={3}
-                  placeholder="Dettagli call time, fitting, mood, esclusiva richiesta o esigenze particolari…"
+                  placeholder={tr(
+                    'Dettagli call time, fitting, mood, esclusiva richiesta o esigenze particolari…',
+                    'Call time, fitting, mood, exclusivity requirements or special notes…',
+                  )}
                   className="w-full px-3.5 py-2.5 text-[13px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-xl outline-none focus:bg-white focus:border-[#111111] resize-none"
                 />
               </div>
@@ -450,13 +517,15 @@ export default function ClientBookingRequestDrawer({
             {/* Footer */}
             <div className="px-5 sm:px-6 py-4 border-t border-[#E5E5E5] bg-[#FAFAF9] shrink-0 space-y-2 pb-safe">
               <div className="flex items-center justify-between text-[11.5px] text-[#6B6B6B] gap-2">
-                <span className="truncate">
+                <span className="whitespace-normal break-words">
                   {selectedDates.length === 0
-                    ? 'Nessuna data'
-                    : `${selectedDates.length} ${selectedDates.length === 1 ? 'giorno' : 'giorni'} (${selectedDates[0]}${selectedDates.length > 1 ? ` → ${selectedDates[selectedDates.length - 1]}` : ''})`}
+                    ? tr('Nessuna data', 'No dates selected')
+                    : `${selectedDates.length} ${selectedDates.length === 1 ? tr('giorno', 'day') : tr('giorni', 'days')} (${selectedDates[0]}${selectedDates.length > 1 ? ` → ${selectedDates[selectedDates.length - 1]}` : ''})`}
                 </span>
                 <strong className="text-[#111111] whitespace-nowrap">
-                  {parsedFee ? `Budget: €${parsedFee.toLocaleString('it-IT')}` : 'Budget da definire'}
+                  {parsedFee
+                    ? `${tr('Budget', 'Budget')}: €${parsedFee.toLocaleString(locale)}`
+                    : tr('Budget da definire', 'Budget TBD')}
                 </strong>
               </div>
               <button
@@ -465,7 +534,7 @@ export default function ClientBookingRequestDrawer({
                 className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-[#111111] text-white text-[13px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40 transition-colors"
               >
                 <Send className="w-4 h-4" />
-                Invia Richiesta {OPTION_TYPE_LABELS[optionType]}
+                {tr('Invia Richiesta', 'Send Request')} {optionTypeLabel(optionType)}
               </button>
             </div>
           </>

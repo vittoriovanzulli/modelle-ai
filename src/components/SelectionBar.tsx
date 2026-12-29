@@ -37,7 +37,7 @@ export default function SelectionBar({
   };
 
   return (
-    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-4 py-2.5 bg-[#111111] text-white rounded-xl shadow-2xl max-w-[calc(100vw-2rem)]">
+    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 bg-[#111111] text-white rounded-xl shadow-2xl max-w-[calc(100vw-2rem)]">
       <span className="text-[12px] font-medium text-white/80 mr-1 whitespace-nowrap">
         {count} selezionat{count === 1 ? 'a' : 'e'}
       </span>
@@ -71,7 +71,7 @@ export default function SelectionBar({
                   }}
                   className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[12px] hover:bg-[#F8F8F7] transition-colors text-left"
                 >
-                  <span className="truncate">{s.name}</span>
+                  <span className="whitespace-normal break-words leading-snug">{s.name}</span>
                   <span className="text-[10px] text-[#8A8A8A] ml-2">{s.modelIds.length}</span>
                 </button>
               ))}

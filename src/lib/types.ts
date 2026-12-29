@@ -6,7 +6,78 @@ export type Verdict = 'shortlist' | 'maybe' | 'reject';
 export type TraitKey = 'tattoos' | 'piercings' | 'scars' | 'freckles' | 'teeth' | 'sport';
 export type TraitFilter = 'any' | 'yes' | 'no';
 
-export type PreferredCurrency = 'EUR' | 'USD' | 'GBP';
+export type PreferredCurrency = 'EUR' | 'USD' | 'GBP' | 'CHF';
+
+export type TaxResidenceArea = 'IT' | 'EU' | 'EXTRA_EU';
+
+export type ModelTaxRegimeCode =
+  | 'PIVA_ORD'
+  | 'PIVA_FORF'
+  | 'OCC_20'
+  | 'FOREIGN_NON_RES';
+
+export type ForeignWithholdingMode = '30%' | '0%_TREATY';
+
+export const TAX_RESIDENCE_AREA_LABELS: Record<TaxResidenceArea, string> = {
+  IT: 'Italia (IT)',
+  EU: 'Unione Europea (UE)',
+  EXTRA_EU: 'Extra-UE',
+};
+
+export const MODEL_TAX_REGIME_META: Record<
+  ModelTaxRegimeCode,
+  {
+    label: string;
+    shortLabel: string;
+    description: string;
+    vatPct: number;
+    defaultWithholdingPct: number;
+  }
+> = {
+  PIVA_ORD: {
+    label: 'Partita IVA Ordinaria',
+    shortLabel: 'P.IVA Ordinaria',
+    description: 'IVA 22%, ritenuta 0%',
+    vatPct: 22,
+    defaultWithholdingPct: 0,
+  },
+  PIVA_FORF: {
+    label: 'Partita IVA Regime Forfettario',
+    shortLabel: 'P.IVA Forfettario',
+    description: 'IVA 0%, marca da bollo €2 sopra €77,47, ritenuta 0%',
+    vatPct: 0,
+    defaultWithholdingPct: 0,
+  },
+  OCC_20: {
+    label: "Prestazione Occasionale / Ritenuta d'Acconto 20%",
+    shortLabel: "Ritenuta d'Acconto 20%",
+    description: 'Per residenti in Italia senza P.IVA (ritenuta 20%)',
+    vatPct: 0,
+    defaultWithholdingPct: 20,
+  },
+  FOREIGN_NON_RES: {
+    label: 'Talento Estero Non Residente',
+    shortLabel: 'Estero Non Residente',
+    description: 'Ritenuta estero 30% oppure esenzione 0% con convenzione doppie imposizioni',
+    vatPct: 0,
+    defaultWithholdingPct: 30,
+  },
+};
+
+export function formatModelTaxRegimeLabel(taxBank?: ModelTaxBankInfo): string {
+  if (!taxBank) return '';
+  if (taxBank.regimeCode === 'FOREIGN_NON_RES') {
+    const mode = taxBank.foreignWithholdingMode ?? '30%';
+    if (mode === '0%_TREATY') {
+      return 'Talento Estero Non Residente (Esenzione Convenzione Doppie Imposizioni — 0%)';
+    }
+    return 'Talento Estero Non Residente (Ritenuta Estero 30%)';
+  }
+  if (taxBank.regimeCode && MODEL_TAX_REGIME_META[taxBank.regimeCode]) {
+    return MODEL_TAX_REGIME_META[taxBank.regimeCode].label;
+  }
+  return taxBank.taxRegime ?? '';
+}
 
 export type RepresentationStatus = 'Placed' | 'Presented' | 'Pending' | 'Exclusive';
 
@@ -15,6 +86,10 @@ export type ModelDocumentType = 'passport' | 'id_card' | 'visa' | 'medical' | 'c
 export type ModelDocumentStatus = 'Valido' | 'Scaduto' | 'Mancante';
 
 export interface ModelTaxBankInfo {
+  fiscalArea?: TaxResidenceArea;
+  regimeCode?: ModelTaxRegimeCode;
+  foreignWithholdingMode?: ForeignWithholdingMode;
+  taxResidencyCertUploaded?: boolean;
   taxId?: string;
   vatNumber?: string;
   taxRegime?: string;
@@ -28,6 +103,7 @@ export interface ModelTaxBankInfo {
 
 export interface ModelMotherAgencyDetails {
   name?: string;
+  fiscalArea?: TaxResidenceArea;
   contactName?: string;
   email?: string;
   commissionPct?: number;
@@ -70,6 +146,7 @@ export interface Model {
   statusNote: string;
   city: string;
   address?: string;
+  inTownAddress?: string;
   motherAgency: string;
   motherAgencyDetails?: ModelMotherAgencyDetails;
   representations?: ModelRepresentation[];
@@ -157,12 +234,99 @@ export interface PackageVote {
   note: string;
 }
 
+export const AGENCY_PROFILE_STORAGE_KEY = 'agencyProfile';
+
 export interface AgencySettings {
   name: string;
   city: string;
   logoText: string;
   logoUrl?: string;
+  logoNegativeUrl?: string;
   accentColor: string;
+  // Branding & General Contacts
+  website?: string;
+  email?: string;
+  phone?: string;
+  // Dati Societari & Fiscali
+  legalName?: string;
+  vatNumber?: string;
+  taxCode?: string;
+  legalAddress?: string;
+  postalCode?: string;
+  country?: string;
+  sdiCode?: string;
+  pec?: string;
+  // Coordinate Bancarie Agenzia
+  bankName?: string;
+  accountHolder?: string;
+  iban?: string;
+  bic?: string;
+  // Firma Email Predefinita
+  emailSignature?: string;
+  // URL Pubblico del Gestionale (per link esterni Clienti & Call Sheet)
+  publicAppUrl?: string;
+}
+
+export function normalizePublicAppUrl(raw?: string | null): string {
+  if (!raw) return '';
+  let cleaned = raw.trim().split('#')[0].split('?')[0].trim().replace(/\/+$/, '');
+  if (!cleaned) return '';
+  if (!/^https?:\/\//i.test(cleaned)) {
+    cleaned = `https://${cleaned}`;
+  }
+  return cleaned;
+}
+
+/**
+ * Returns the base URL (always ending with `/` when non-empty) used for external
+ * shareable links (Digital Call Sheets & Smart Packages). Prefers `settings.publicAppUrl`
+ * (or saved `agencyProfile.publicAppUrl` in localStorage) and falls back to `window.location`.
+ */
+export function getPublicAppBaseUrl(
+  settings?: Pick<AgencySettings, 'publicAppUrl'> | null,
+): string {
+  let raw = settings?.publicAppUrl?.trim() || '';
+  if (!raw && typeof window !== 'undefined') {
+    try {
+      const stored = localStorage.getItem(AGENCY_PROFILE_STORAGE_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored) as Partial<AgencySettings>;
+        if (typeof parsed?.publicAppUrl === 'string' && parsed.publicAppUrl.trim()) {
+          raw = parsed.publicAppUrl.trim();
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  const normalized = normalizePublicAppUrl(raw);
+  if (normalized) {
+    return `${normalized}/`;
+  }
+  if (typeof window !== 'undefined') {
+    const pathname = window.location.pathname || '/';
+    return `${window.location.origin}${pathname}`;
+  }
+  return '';
+}
+
+export function getAgencyDisplayName(s: AgencySettings): string {
+  return (s.name || s.logoText || 'Agenzia').trim();
+}
+
+export function getAgencyLegalName(s: AgencySettings): string {
+  return (s.legalName || s.name || s.logoText || 'Agenzia').trim();
+}
+
+export function formatAgencyFullAddress(s: AgencySettings): string {
+  const street = s.legalAddress?.trim();
+  const cityLine = [s.postalCode?.trim(), s.city?.trim()].filter(Boolean).join(' ');
+  const country = s.country?.trim();
+  return [street, cityLine, country].filter(Boolean).join(', ');
+}
+
+export function formatAgencyContactLine(s: AgencySettings): string {
+  return [s.email?.trim(), s.phone?.trim(), s.website?.trim()].filter(Boolean).join(' · ');
 }
 
 export interface FilterState {
@@ -279,7 +443,7 @@ export function rosterDepartmentIdToName(id: string): RosterDepartment | null {
   if (id === 'dept-main') return 'Main';
   return null;
 }
-export const EYE_COLORS = ['Neri', 'Marroni', 'Verdi', 'Azzurri', 'Grigi', 'Hazel'] as const;
+export const EYE_COLORS = ['Neri', 'Marroni', 'Verdi', 'Azzurri', 'Blu/Verdi', 'Grigi', 'Hazel'] as const;
 export type EyeColor = (typeof EYE_COLORS)[number];
 export const HAIR_COLORS = [
   'Neri',
@@ -321,6 +485,12 @@ export function normalizeEyeColor(raw?: string): string {
   if (s === 'nero' || s === 'black' || s === 'neri') return 'Neri';
   if (s.includes('nocciol') || s.includes('hazel') || s.includes('ambra')) return 'Hazel';
   if (s.includes('marron') || s.includes('brown')) return 'Marroni';
+  if (
+    ((s.includes('blu') || s.includes('azzurr') || s.includes('blue')) &&
+      (s.includes('verd') || s.includes('green')))
+  ) {
+    return 'Blu/Verdi';
+  }
   if (s.includes('verd') || s.includes('green')) return 'Verdi';
   if (s.includes('azzurr') || s.includes('blue') || s.includes('blu')) return 'Azzurri';
   if (s.includes('grig') || s.includes('grey') || s.includes('gray')) return 'Grigi';

@@ -136,11 +136,7 @@ export function buildPackageFromBrief(
       role,
       books: { portfolio: true, digitals: true, video: true },
       selectedPhotos: m.photos.slice(0, 3),
-      note:
-        m.status === 'in-town'
-          ? `In town a ${m.city} — pronta per opzioni.`
-          : `Stato attuale: ${m.statusNote || m.status}.`,
-      aiMicroNote: buildMicroNoteForBrand(m, client, briefText),
+      note: '',
     };
   });
 
@@ -148,18 +144,17 @@ export function buildPackageFromBrief(
     ? `${matchedProject.client} — ${matchedProject.title} (AI Curated)`
     : `${client} — Selezione AI (${items.length} Talenti)`;
 
-  const emailSubject = `${settings.logoText} × ${client} — Selezione Talenti su Misura`;
+  const agencyLabel = settings.logoText || settings.name;
+  const emailSubject = `${agencyLabel} — Selezione Talenti`;
   const emailBody = [
-    `Gentile Team ${client},`,
+    client ? `Buongiorno Team ${client},` : 'Buongiorno,',
     ``,
-    `a seguito del vostro brief abbiamo curato una selezione mirata di ${items.length} talenti perfettamente in linea con la direzione creativa richiesta${wantsShortHair ? ', includendo volti con taglio corto/medio dal forte carattere' : ''}.`,
+    `con piacere condividiamo di seguito il link per visionare la nostra selezione di talenti.`,
     ``,
-    `Ogni profilo include scatti selezionati del Portfolio, Digitals aggiornati e video walk. Potete segnare Shortlist, richiedere Opzione o lasciare un commento direttamente nel portale dedicato.`,
+    `Restiamo a completa disposizione per qualsiasi informazione o disponibilità.`,
     ``,
-    `Restiamo a disposizione per bloccare disponibilità e callback.`,
-    ``,
-    `Un caro saluto,`,
-    `${settings.name} — ${settings.city}`,
+    `Un cordiale saluto,`,
+    settings.emailSignature?.trim() || `${settings.name}`,
   ].join('\n');
 
   return {
@@ -174,38 +169,70 @@ export function buildPackageFromBrief(
 }
 
 export function generateCoverPitch(
-  pkg: CuratedPackage,
-  models: Model[],
+  pkg: Pick<CuratedPackage, 'client' | 'booker'>,
+  _models: Model[],
   settings: AgencySettings,
-): { emailSubject: string; emailBody: string; microNotes: Record<string, string> } {
-  const modelMap = new Map(models.map((m) => [m.id, m]));
-  const roles = Array.from(new Set(pkg.items.map((i) => i.role)));
-  const microNotes: Record<string, string> = {};
+  options?: { recipientName?: string; packageLink?: string; lang?: 'it' | 'en' },
+): { emailSubject: string; emailBody: string } {
+  const lang = options?.lang ?? 'it';
+  const agencyName = settings.name || settings.logoText;
+  const recipientName = options?.recipientName?.trim();
+  const signature = settings.emailSignature?.trim()
+    ? [pkg.booker?.trim(), settings.emailSignature.trim()].filter(Boolean).join('\n')
+    : [pkg.booker?.trim(), agencyName?.trim()].filter(Boolean).join(' / ');
 
-  for (const item of pkg.items) {
-    const m = modelMap.get(item.modelId);
-    if (!m) continue;
-    microNotes[item.modelId] = buildMicroNoteForBrand(m, pkg.client, pkg.title);
+  if (lang === 'en') {
+    const greeting = recipientName
+      ? `Dear ${recipientName},`
+      : pkg.client?.trim()
+        ? `Dear ${pkg.client.trim()} Team,`
+        : 'Hello,';
+    const linkSentence = options?.packageLink
+      ? `we are pleased to share the link below to view our talent selection:\n${options.packageLink}`
+      : 'we are pleased to share the link below to view our talent selection.';
+    const emailSubject = `${settings.logoText || agencyName} — Talent Selection`;
+    const emailBody = [
+      greeting,
+      ``,
+      linkSentence,
+      ``,
+      `Please feel free to reach out should you need any further information or availability.`,
+      ``,
+      `Warm regards,`,
+      signature,
+    ].join('\n');
+    return { emailSubject, emailBody };
   }
 
-  const emailSubject = `${settings.logoText} × ${pkg.client} — ${pkg.title}`;
+  const greeting = recipientName
+    ? `Buongiorno ${recipientName},`
+    : pkg.client?.trim()
+      ? `Buongiorno Team ${pkg.client.trim()},`
+      : 'Buongiorno,';
+
+  const linkSentence = options?.packageLink
+    ? `con piacere condividiamo di seguito il link per visionare la nostra selezione di talenti:\n${options.packageLink}`
+    : 'con piacere condividiamo di seguito il link per visionare la nostra selezione di talenti.';
+
+  const emailSubject = `${settings.logoText || agencyName} — Selezione Talenti`;
   const emailBody = [
-    `Gentile Team ${pkg.client},`,
+    greeting,
     ``,
-    `siamo lieti di presentarvi "${pkg.title}", una selezione editoriale di ${pkg.items.length} talenti suddivisa per ruoli (${roles.join(', ')}), curata espressamente per l'identità ${pkg.client}.`,
+    linkSentence,
     ``,
-    `Abbiamo scelto per ogni profilo gli scatti più coerenti con il progetto e reso disponibili Portfolio, Digitals e Video. Vi invitiamo a segnalare Shortlist o richieste di Opzione direttamente dal link riservato entro il ${pkg.expiresAt}.`,
+    `Restiamo a completa disposizione per qualsiasi informazione o disponibilità.`,
     ``,
-    `A disposizione per conferme e scheduling,`,
-    `${pkg.booker} · ${settings.name} (${settings.city})`,
+    `Un cordiale saluto,`,
+    signature,
   ].join('\n');
 
-  return { emailSubject, emailBody, microNotes };
+  return { emailSubject, emailBody };
 }
 
 export function computeEngagementRadar(
   pkg: CuratedPackage,
   models: Model[],
+  lang: 'it' | 'en' = 'it',
 ): EngagementRadarInsight[] {
   const modelMap = new Map(models.map((m) => [m.id, m]));
   const insights: EngagementRadarInsight[] = [];
@@ -217,9 +244,15 @@ export function computeEngagementRadar(
         recipientName: rec.name,
         company: rec.company,
         level: 'cold',
-        headline: 'Link non ancora aperto',
-        detail: `${rec.name} non ha ancora visualizzato la presentazione.`,
-        suggestedAction: 'Invia un rapido promemoria su WhatsApp o email tra 24h.',
+        headline: lang === 'en' ? 'Link not opened yet' : 'Link non ancora aperto',
+        detail:
+          lang === 'en'
+            ? `${rec.name} has not viewed the presentation yet.`
+            : `${rec.name} non ha ancora visualizzato la presentazione.`,
+        suggestedAction:
+          lang === 'en'
+            ? 'Send a quick reminder on WhatsApp or email in 24h.'
+            : 'Invia un rapido promemoria su WhatsApp o email tra 24h.',
       });
       continue;
     }
@@ -239,21 +272,31 @@ export function computeEngagementRadar(
 
     if (hasOptionReq || rec.openCount >= 3 || (top && top.stats.portfolioOpens >= 3)) {
       const detail = top
-        ? `Ha aperto ${top.stats.portfolioOpens} volte il portfolio di ${top.modelName}${
-            top.stats.digitalsOpens > 0 ? ` e confrontato ${top.stats.digitalsOpens} volta/e i Digitals` : ''
-          }${top.stats.videoOpens > 0 ? ` (+${top.stats.videoOpens} play video)` : ''}.`
-        : `Ha riaperto il package ${rec.openCount} volte di recente.`;
+        ? lang === 'en'
+          ? `Opened ${top.modelName}'s portfolio ${top.stats.portfolioOpens} time(s)${
+              top.stats.digitalsOpens > 0 ? ` and reviewed Digitals ${top.stats.digitalsOpens} time(s)` : ''
+            }${top.stats.videoOpens > 0 ? ` (+${top.stats.videoOpens} video plays)` : ''}.`
+          : `Ha aperto ${top.stats.portfolioOpens} volte il portfolio di ${top.modelName}${
+              top.stats.digitalsOpens > 0 ? ` e confrontato ${top.stats.digitalsOpens} volta/e i Digitals` : ''
+            }${top.stats.videoOpens > 0 ? ` (+${top.stats.videoOpens} play video)` : ''}.`
+        : lang === 'en'
+          ? `Reopened the package ${rec.openCount} times recently.`
+          : `Ha riaperto il package ${rec.openCount} volte di recente.`;
 
       insights.push({
         id: `rad-${rec.id}`,
         recipientName: rec.name,
         company: rec.company,
         level: 'hot',
-        headline: 'Alta attenzione',
+        headline: lang === 'en' ? 'High attention' : 'Alta attenzione',
         detail,
         suggestedAction: top
-          ? `Momento ideale per follow-up: proponi di bloccare un'opzione su ${top.modelName}.`
-          : 'Contatta il cliente ora per confermare le preferenze.',
+          ? lang === 'en'
+            ? `Great moment to follow up: suggest placing an option on ${top.modelName}.`
+            : `Momento ideale per follow-up: proponi di bloccare un'opzione su ${top.modelName}.`
+          : lang === 'en'
+            ? 'Reach out now to confirm preferences.'
+            : 'Contatta il cliente ora per confermare le preferenze.',
         topModelId: top?.modelId,
       });
     } else {
@@ -262,11 +305,18 @@ export function computeEngagementRadar(
         recipientName: rec.name,
         company: rec.company,
         level: 'warm',
-        headline: 'Interesse moderato',
+        headline: lang === 'en' ? 'Moderate interest' : 'Interesse moderato',
         detail: top
-          ? `Ha visionato ${top.modelName} (${top.total} interazioni) su ${rec.openCount} aperture totali.`
-          : `Ha aperto la presentazione ${rec.openCount} volta/e.`,
-        suggestedAction: 'Attendi eventuali shortlist o chiedi feedback rapido sul casting.',
+          ? lang === 'en'
+            ? `Viewed ${top.modelName} (${top.total} interactions) across ${rec.openCount} total opens.`
+            : `Ha visionato ${top.modelName} (${top.total} interazioni) su ${rec.openCount} aperture totali.`
+          : lang === 'en'
+            ? `Opened the presentation ${rec.openCount} time(s).`
+            : `Ha aperto la presentazione ${rec.openCount} volta/e.`,
+        suggestedAction:
+          lang === 'en'
+            ? 'Wait for shortlist feedback or send a quick casting check-in.'
+            : 'Attendi eventuali shortlist o chiedi feedback rapido sul casting.',
         topModelId: top?.modelId,
       });
     }

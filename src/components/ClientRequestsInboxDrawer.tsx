@@ -164,7 +164,7 @@ export default function ClientRequestsInboxDrawer({
                       </h3>
                       <p className="text-[11px] text-[#8A8A8A] flex items-center gap-1.5 mt-0.5">
                         <Clock className="w-3 h-3 shrink-0" />
-                        <span className="truncate">
+                        <span className="whitespace-normal break-words">
                           {req.recipientName} ({req.recipientEmail})
                         </span>
                       </p>

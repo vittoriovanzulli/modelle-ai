@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { SlidersHorizontal, X, RotateCcw } from 'lucide-react';
 import {
-  DEFAULT_FILTERS, BOARDS, ROSTER_DEPARTMENTS, STATUSES, ALL_TAGS, EYE_COLORS, HAIR_COLORS, HAIRSTYLES, ETHNICITIES,
-  STATUS_LABELS, type FilterState, type Board, type RosterDepartment, type Status,
+  DEFAULT_FILTERS, BOARDS, ROSTER_DEPARTMENTS, ALL_TAGS, EYE_COLORS, HAIR_COLORS, HAIRSTYLES, ETHNICITIES,
+  type FilterState, type Board, type RosterDepartment,
 } from '../lib/types';
+import { formatShoeRangeLabel } from '../lib/sizeCharts';
 
 interface Props {
   filters: FilterState;
@@ -12,10 +13,10 @@ interface Props {
 }
 
 function RangeFilter({
-  label, unit, min, max, absMin, absMax,
+  label, unit, displayValue, min, max, absMin, absMax,
   onMin, onMax,
 }: {
-  label: string; unit: string;
+  label: string; unit: string; displayValue?: string;
   min: number; max: number; absMin: number; absMax: number;
   onMin: (v: number) => void; onMax: (v: number) => void;
 }) {
@@ -23,7 +24,7 @@ function RangeFilter({
     <div>
       <div className="flex items-center justify-between mb-2">
         <span className="text-[12px] font-medium text-[#111111]">{label}</span>
-        <span className="text-[11px] text-[#8A8A8A]">{min}–{max} {unit}</span>
+        <span className="text-[11px] text-[#8A8A8A]">{displayValue ?? `${min}–${max} ${unit}`}</span>
       </div>
       <div className="flex gap-2">
         <input
@@ -64,7 +65,7 @@ export default function FilterPanel({ filters, onChange, resultCount }: Props) {
     arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v];
 
   const activeCount =
-    filters.divisions.length + (filters.departments?.length ?? 0) + filters.statuses.length + filters.eyes.length +
+    filters.divisions.length + (filters.departments?.length ?? 0) + filters.eyes.length +
     filters.hair.length + (filters.hairstyles?.length ?? 0) + (filters.ethnicities?.length ?? 0) + filters.tags.length +
     (filters.heightMin !== DEFAULT_FILTERS.heightMin || filters.heightMax !== DEFAULT_FILTERS.heightMax ? 1 : 0) +
     (filters.bustMin !== DEFAULT_FILTERS.bustMin || filters.bustMax !== DEFAULT_FILTERS.bustMax ? 1 : 0) +
@@ -128,18 +129,6 @@ export default function FilterPanel({ filters, onChange, resultCount }: Props) {
                 </div>
               </div>
 
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2.5">Disponibilità</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {STATUSES.map((s) => (
-                    <Chip key={s} active={filters.statuses.includes(s)}
-                      onClick={() => onChange({ ...filters, statuses: toggle<Status>(filters.statuses, s) })}>
-                      {STATUS_LABELS[s]}
-                    </Chip>
-                  ))}
-                </div>
-              </div>
-
               <RangeFilter label="Altezza" unit="cm" absMin={165} absMax={195}
                 min={filters.heightMin} max={filters.heightMax}
                 onMin={(v) => onChange({ ...filters, heightMin: v })}
@@ -156,7 +145,7 @@ export default function FilterPanel({ filters, onChange, resultCount }: Props) {
                 min={filters.hipsMin} max={filters.hipsMax}
                 onMin={(v) => onChange({ ...filters, hipsMin: v })}
                 onMax={(v) => onChange({ ...filters, hipsMax: v })} />
-              <RangeFilter label="Scarpa" unit="EU" absMin={36} absMax={46}
+              <RangeFilter label="Scarpa" unit="EU" displayValue={formatShoeRangeLabel(filters.shoeMin, filters.shoeMax)} absMin={36} absMax={46}
                 min={filters.shoeMin} max={filters.shoeMax}
                 onMin={(v) => onChange({ ...filters, shoeMin: v })}
                 onMax={(v) => onChange({ ...filters, shoeMax: v })} />

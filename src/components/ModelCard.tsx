@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Eye, Scissors, Ruler, Footprints, Bookmark, Sparkles, Plus } from 'lucide-react';
 import { formatBoardDepartmentBadge, STATUS_LABELS, type Model, type ModelSet } from '../lib/types';
 import AdaptiveCoverImg from './AdaptiveCoverImg';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../lib/sizeCharts';
 
 const STATUS_STYLE: Record<Model['status'], string> = {
   'in-town': 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -11,9 +12,10 @@ const STATUS_STYLE: Record<Model['status'], string> = {
 };
 
 export function StatusBadge({ model }: { model: Model }) {
+  const label = model.status === 'in-town' ? 'In Town' : (model.statusNote || STATUS_LABELS[model.status]);
   return (
-    <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${STATUS_STYLE[model.status]}`}>
-      {model.statusNote || STATUS_LABELS[model.status]}
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border w-auto max-w-full whitespace-normal break-words text-center leading-tight ${STATUS_STYLE[model.status]}`}>
+      {label}
     </span>
   );
 }
@@ -121,7 +123,7 @@ export default function ModelCard({
                     onClick={() => onToggleInSet(s.id)}
                     className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-[11.5px] text-[#111111] hover:bg-[#F8F8F7] transition-colors text-left"
                   >
-                    <span className="truncate">{s.name}</span>
+                    <span className="whitespace-normal break-words leading-snug">{s.name}</span>
                     {active && <Check className="w-3.5 h-3.5 text-[#111111] shrink-0" />}
                   </button>
                 );
@@ -156,36 +158,46 @@ export default function ModelCard({
             hover ? 'opacity-100' : 'opacity-0'
           }`}
         >
-          <div className="flex items-center gap-2 text-white text-[11px] font-medium">
-            <Ruler className="w-3.5 h-3.5" /> {model.heightCm} cm
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-white text-[11px] font-medium">
+            <span className="inline-flex items-center gap-1"><Ruler className="w-3.5 h-3.5" /> {model.heightCm} cm</span>
             <span className="text-white/50">·</span>
-            {model.bust}–{model.waist}–{model.hips}
-            <span className="text-white/50">·</span>
-            <Footprints className="w-3.5 h-3.5" /> {model.shoe}
+            <span>{model.bust}–{model.waist}–{model.hips}</span>
           </div>
-          <div className="flex items-center gap-2 text-white/80 text-[11px] mt-0.5">
-            <Eye className="w-3.5 h-3.5" /> {model.eyes}
+          {(model.sizes?.it || model.shoe) && (
+            <div className="flex flex-col gap-0.5 text-white/90 text-[10.5px] mt-1">
+              {model.sizes?.it && (
+                <span>Taglia: {formatClothingSizeFull(model.sizes.it, model.division)}</span>
+              )}
+              {model.shoe && (
+                <span className="inline-flex items-center gap-1">
+                  <Footprints className="w-3 h-3 shrink-0" /> {formatShoeSizeFull(model.shoe)}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="flex items-center gap-2 text-white/80 text-[10.5px] mt-1">
+            <Eye className="w-3.5 h-3.5 shrink-0" /> {model.eyes}
             <span className="text-white/40">·</span>
-            <Scissors className="w-3.5 h-3.5" /> {model.hair} · {model.hairstyle}
+            <Scissors className="w-3.5 h-3.5 shrink-0" /> {model.hair} · {model.hairstyle}
           </div>
         </div>
       </div>
 
       <div className="px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-[13px] font-semibold text-[#111111] tracking-tight truncate">{model.name}</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[13px] font-semibold text-[#111111] tracking-tight whitespace-normal break-words leading-snug">{model.name}</p>
         </div>
-        <div className="flex items-center gap-1.5 mt-1 min-w-0">
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#F5F5F4] border border-[#E5E5E5] text-[9.5px] font-bold uppercase tracking-wider text-[#111111] shrink-0 max-w-full truncate">
+        <div className="flex flex-wrap items-center gap-1.5 mt-1 min-w-0">
+          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#F5F5F4] border border-[#E5E5E5] text-[9.5px] font-bold uppercase tracking-wider text-[#111111] w-auto whitespace-normal break-words leading-tight">
             {formatBoardDepartmentBadge(model)}
           </span>
         </div>
-        <p className="text-[11px] text-[#8A8A8A] truncate mt-1">
+        <p className="text-[11px] text-[#8A8A8A] whitespace-normal break-words mt-1 leading-snug">
           {model.heightCm > 0 ? `${model.heightCm} cm` : '—'}{model.city ? ` · ${model.city}` : ''}
         </p>
         {lookalike && (
           <div className="mt-2 pt-2 border-t border-[#F0F0EF] space-y-2">
-            <p className="text-[10.5px] leading-snug text-[#4A4A4A] line-clamp-2">
+            <p className="text-[10.5px] leading-snug text-[#4A4A4A] whitespace-normal break-words">
               {lookalike.matchedTraits && lookalike.matchedTraits.length > 0
                 ? lookalike.matchedTraits.map((t) => `✓ ${t}`).join(' • ')
                 : lookalike.why}

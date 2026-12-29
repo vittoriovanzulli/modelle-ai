@@ -2,13 +2,24 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar, Check, CheckCircle2, CreditCard, Pencil, Plus, Printer, RotateCcw, Trash2, X,
 } from 'lucide-react';
-import { formatBoardDepartmentBadge, type AgencySettings, type Model } from '../../lib/types';
+import {
+  formatAgencyContactLine,
+  formatAgencyFullAddress,
+  formatBoardDepartmentBadge,
+  getAgencyLegalName,
+  TAX_RESIDENCE_AREA_LABELS,
+  type AgencySettings,
+  type Model,
+} from '../../lib/types';
 import type { BookingProject } from '../../lib/bookingTypes';
 import {
+  computeModelFiscalSettlement,
   formatMoney,
   getTransactionCategoryBadge,
   getTransactionCategoryLabel,
+  getTransactionClientAgencyFee,
   getTransactionModelNet,
+  getExpenseAllocation,
   isExpenseCategory,
   round2,
   type AccountingTransaction,
@@ -160,14 +171,18 @@ export default function ModelStatementView({
     return projectMap.get(key)?.title ?? key;
   };
 
-  // Relevant model entries: Tipo A (work_day/buyout) + Tipo B expenses paid by the model (reimbursable)
+  // Relevant model entries: Tipo A (work_day/buyout) + Tipo B expenses affecting the model
+  // (reimbursements when model paid herself, OR deductions when agency paid & charged to model)
   const modelTxs = useMemo(
     () =>
       transactions
         .filter((t) => {
           if (t.modelId !== model.id) return false;
           if (t.category === 'agency_fee') return false;
-          if (isExpenseCategory(t.category)) return (t.paidBy ?? 'agency') === 'model';
+          if (isExpenseCategory(t.category)) {
+            const { paidBy, chargedTo } = getExpenseAllocation(t);
+            return paidBy === 'model' || chargedTo === 'model';
+          }
           return true;
         })
         .sort((a, b) => b.date.localeCompare(a.date)),
@@ -288,6 +303,12 @@ export default function ModelStatementView({
   const isManualPrintSelection = selectedFilteredTxs.length > 0;
   const printTxs = isManualPrintSelection ? selectedFilteredTxs : filteredTxs;
 
+  const isTxImmediateForModel = (t: AccountingTransaction): boolean => {
+    if (!isExpenseCategory(t.category)) return false;
+    const { paidBy, chargedTo } = getExpenseAllocation(t);
+    return chargedTo === 'model' || (paidBy === 'model' && chargedTo === 'agency');
+  };
+
   const printTotals = useMemo(() => {
     const grossTotal = round2(
       printTxs.filter((t) => !isExpenseCategory(t.category)).reduce((s, t) => s + t.amount, 0),
@@ -296,18 +317,32 @@ export default function ModelStatementView({
       printTxs.filter((t) => !isExpenseCategory(t.category)).reduce((s, t) => s + t.agencyCommissionAmount, 0),
     );
     const reimbursementsTotal = round2(
-      printTxs.filter((t) => isExpenseCategory(t.category)).reduce((s, t) => s + t.amount, 0),
+      printTxs
+        .filter((t) => isExpenseCategory(t.category) && getExpenseAllocation(t).paidBy === 'model')
+        .reduce((s, t) => s + t.amount, 0),
+    );
+    const deductionsTotal = round2(
+      printTxs
+        .filter((t) => isExpenseCategory(t.category) && getExpenseAllocation(t).paidBy === 'agency' && getExpenseAllocation(t).chargedTo === 'model')
+        .reduce((s, t) => s + t.amount, 0),
     );
     const netTotal = round2(printTxs.reduce((s, t) => s + getTransactionModelNet(t), 0));
     const availableBalance = round2(
-      printTxs.filter((t) => t.clientPaid && !t.modelPaid && getTransactionModelNet(t) > 0).reduce((s, t) => s + getTransactionModelNet(t), 0),
+      printTxs
+        .filter((t) => (isTxImmediateForModel(t) || t.clientPaid) && !t.modelPaid)
+        .reduce((s, t) => s + getTransactionModelNet(t), 0),
     );
     const billedPaid = round2(printTxs.filter((t) => t.modelPaid).reduce((s, t) => s + getTransactionModelNet(t), 0));
-    const pendingUnpaid = round2(printTxs.filter((t) => !t.clientPaid).reduce((s, t) => s + getTransactionModelNet(t), 0));
+    const pendingUnpaid = round2(
+      printTxs
+        .filter((t) => !isTxImmediateForModel(t) && !t.clientPaid)
+        .reduce((s, t) => s + getTransactionModelNet(t), 0),
+    );
     return {
       grossTotal,
       retentionTotal,
       reimbursementsTotal,
+      deductionsTotal,
       netTotal,
       availableBalance,
       billedPaid,
@@ -358,7 +393,7 @@ export default function ModelStatementView({
   }, [filterClient, filterProject, filterStatus, printTxs, projectOptions, projectMap]);
 
   const payableTxs = useMemo(
-    () => modelTxs.filter((t) => t.clientPaid && !t.modelPaid && getTransactionModelNet(t) > 0),
+    () => modelTxs.filter((t) => (isTxImmediateForModel(t) || t.clientPaid) && !t.modelPaid),
     [modelTxs],
   );
 
@@ -372,13 +407,88 @@ export default function ModelStatementView({
       modelTxs.filter((t) => !isExpenseCategory(t.category)).reduce((s, t) => s + t.agencyCommissionAmount, 0),
     );
     const reimbursementsTotal = round2(
-      modelTxs.filter((t) => isExpenseCategory(t.category)).reduce((s, t) => s + t.amount, 0),
+      modelTxs
+        .filter((t) => isExpenseCategory(t.category) && getExpenseAllocation(t).paidBy === 'model')
+        .reduce((s, t) => s + t.amount, 0),
+    );
+    const deductionsTotal = round2(
+      modelTxs
+        .filter((t) => isExpenseCategory(t.category) && getExpenseAllocation(t).paidBy === 'agency' && getExpenseAllocation(t).chargedTo === 'model')
+        .reduce((s, t) => s + t.amount, 0),
     );
     const availableBalance = round2(payableTxs.reduce((s, t) => s + getTransactionModelNet(t), 0));
     const billedPaid = round2(modelTxs.filter((t) => t.modelPaid).reduce((s, t) => s + getTransactionModelNet(t), 0));
-    const pendingUnpaid = round2(modelTxs.filter((t) => !t.clientPaid).reduce((s, t) => s + getTransactionModelNet(t), 0));
-    return { grossTotal, retentionTotal, reimbursementsTotal, availableBalance, billedPaid, pendingUnpaid };
+    const pendingUnpaid = round2(
+      modelTxs
+        .filter((t) => !isTxImmediateForModel(t) && !t.clientPaid)
+        .reduce((s, t) => s + getTransactionModelNet(t), 0),
+    );
+    return {
+      grossTotal,
+      retentionTotal,
+      reimbursementsTotal,
+      deductionsTotal,
+      availableBalance,
+      billedPaid,
+      pendingUnpaid,
+    };
   }, [modelTxs, payableTxs]);
+
+  const settlement = useMemo(() => {
+    const workTxs = modelTxs.filter((t) => !isExpenseCategory(t.category));
+    const clientAgencyFee = round2(workTxs.reduce((s, t) => s + getTransactionClientAgencyFee(t), 0));
+    return computeModelFiscalSettlement({
+      model,
+      honorariumNet: round2(kpis.grossTotal - kpis.retentionTotal),
+      reimbursements: kpis.reimbursementsTotal,
+      deductions: kpis.deductionsTotal,
+      agencyCommission: kpis.retentionTotal,
+      clientAgencyFee,
+    });
+  }, [model, modelTxs, kpis]);
+
+  const printSettlement = useMemo(() => {
+    const workTxs = printTxs.filter((t) => !isExpenseCategory(t.category));
+    const clientAgencyFee = round2(workTxs.reduce((s, t) => s + getTransactionClientAgencyFee(t), 0));
+    return computeModelFiscalSettlement({
+      model,
+      honorariumNet: round2(printTotals.grossTotal - printTotals.retentionTotal),
+      reimbursements: printTotals.reimbursementsTotal,
+      deductions: printTotals.deductionsTotal,
+      agencyCommission: printTotals.retentionTotal,
+      clientAgencyFee,
+    });
+  }, [model, printTxs, printTotals]);
+
+  const selectedPayTxs = useMemo(
+    () => payableTxs.filter((t) => selectedPayIds.includes(t.id)),
+    [payableTxs, selectedPayIds],
+  );
+
+  const paySettlement = useMemo(() => {
+    const workTxs = selectedPayTxs.filter((t) => !isExpenseCategory(t.category));
+    const gross = round2(workTxs.reduce((s, t) => s + t.amount, 0));
+    const comm = round2(workTxs.reduce((s, t) => s + t.agencyCommissionAmount, 0));
+    const fee = round2(workTxs.reduce((s, t) => s + getTransactionClientAgencyFee(t), 0));
+    const reimbursements = round2(
+      selectedPayTxs
+        .filter((t) => isExpenseCategory(t.category) && getExpenseAllocation(t).paidBy === 'model')
+        .reduce((s, t) => s + t.amount, 0),
+    );
+    const deductions = round2(
+      selectedPayTxs
+        .filter((t) => isExpenseCategory(t.category) && getExpenseAllocation(t).paidBy === 'agency' && getExpenseAllocation(t).chargedTo === 'model')
+        .reduce((s, t) => s + t.amount, 0),
+    );
+    return computeModelFiscalSettlement({
+      model,
+      honorariumNet: round2(gross - comm),
+      reimbursements,
+      deductions,
+      agencyCommission: comm,
+      clientAgencyFee: fee,
+    });
+  }, [model, selectedPayTxs]);
 
   const modelPayments = useMemo(
     () => payments.filter((p) => p.modelId === model.id).sort((a, b) => b.date.localeCompare(a.date)),
@@ -391,14 +501,16 @@ export default function ModelStatementView({
     setPayOpen(true);
   };
 
-  const selectedPayTotal = round2(
-    payableTxs
-      .filter((t) => selectedPayIds.includes(t.id))
-      .reduce((s, t) => s + getTransactionModelNet(t), 0),
-  );
+  const selectedPayTotal = paySettlement.netPayableToModel;
 
   const handleConfirmPayment = () => {
     if (selectedPayIds.length === 0 || selectedPayTotal <= 0) return;
+    const fiscalNoteParts: string[] = [];
+    if (paySettlement.vatAmount > 0) fiscalNoteParts.push(`IVA +${formatMoney(paySettlement.vatAmount)}`);
+    if (paySettlement.withholdingAmount > 0) fiscalNoteParts.push(`${paySettlement.withholdingLabel} -${formatMoney(paySettlement.withholdingAmount)}`);
+    if (paySettlement.stampDutyApplies) fiscalNoteParts.push('Bollo €2,00');
+    const autoNote = fiscalNoteParts.length > 0 ? `[${fiscalNoteParts.join(' · ')}]` : '';
+    const mergedNotes = [payNotes.trim(), autoNote].filter(Boolean).join(' ');
     const payment: ModelPayment = {
       id: `mp-${Date.now()}`,
       modelId: model.id,
@@ -407,7 +519,7 @@ export default function ModelStatementView({
       method: payMethod,
       reference: payRef.trim() || `PAY-${Date.now().toString().slice(-4)}`,
       transactionIds: selectedPayIds,
-      notes: payNotes.trim() || undefined,
+      notes: mergedNotes || undefined,
     };
     onCreatePayment(payment);
     setPayOpen(false);
@@ -431,9 +543,31 @@ export default function ModelStatementView({
             {[
               formatBoardDepartmentBadge(model),
               model.booker ? `Booker: ${model.booker}` : null,
-              model.motherAgency ? `Mother Agency: ${model.motherAgency}` : null,
+              settlement.motherAgencyName
+                ? `Mother Agency: ${settlement.motherAgencyName}${settlement.motherAgencySplitPct > 0 ? ` (${settlement.motherAgencySplitPct}% Split)` : ''}`
+                : null,
             ].filter(Boolean).join(' · ')}
           </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {settlement.fiscalArea && (
+              <span className="px-2 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold uppercase tracking-wider">
+                {TAX_RESIDENCE_AREA_LABELS[settlement.fiscalArea]}
+              </span>
+            )}
+            <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 text-[10px] font-semibold">
+              {settlement.shortRegimeLabel}
+            </span>
+            {settlement.missingTreatyCertWarning && (
+              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                Cert. residenza mancante → Ritenuta 30%
+              </span>
+            )}
+            {settlement.stampDutyApplies && (
+              <span className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-700 border border-neutral-300 text-[10px] font-semibold">
+                Marca da bollo €2,00
+              </span>
+            )}
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           {onAddFeeExpense && (
@@ -477,15 +611,122 @@ export default function ModelStatementView({
           <p className="text-[10.5px] text-[#8A8A8A] mt-1 tabular-nums">Trattenuta Ag.: -{formatMoney(kpis.retentionTotal)}</p>
         </div>
         <div className="rounded-xl border border-[#E5E5E5] bg-white p-4">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">Rimborsi Spese</p>
-          <p className="text-[22px] font-semibold text-emerald-700 mt-1 tabular-nums">{formatMoney(kpis.reimbursementsTotal)}</p>
-          <p className="text-[10.5px] text-[#8A8A8A] mt-1">Spese anticipate dalla modella</p>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">Rimborsi / Spese Mod.</p>
+          <p className="text-[19px] font-semibold mt-1 tabular-nums flex flex-wrap items-baseline gap-x-2">
+            <span className="text-emerald-700">+{formatMoney(kpis.reimbursementsTotal)}</span>
+            {kpis.deductionsTotal > 0 && (
+              <span className="text-amber-800 text-[15px]">−{formatMoney(kpis.deductionsTotal)}</span>
+            )}
+          </p>
+          <p className="text-[10px] text-[#8A8A8A] mt-1">
+            {kpis.deductionsTotal > 0 ? 'Rimborsi (+) e anticipi scalati (−)' : 'Spese anticipate da rimborsare'}
+          </p>
         </div>
         <div className="rounded-xl border border-[#E5E5E5] bg-white p-4">
           <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">Già Pagato / In Attesa</p>
           <p className="text-[17px] font-semibold text-emerald-700 mt-1 tabular-nums">{formatMoney(kpis.billedPaid)}</p>
-          <p className="text-[10.5px] text-[#8A8A8A] mt-0.5 tabular-nums">In attesa cliente: {formatMoney(kpis.pendingUnpaid)}</p>
+          <p className="text-[10px] text-[#8A8A8A] mt-0.5 tabular-nums">In attesa cliente: {formatMoney(kpis.pendingUnpaid)}</p>
         </div>
+      </div>
+
+      {/* Fiscal Settlement & Mother Agency Split */}
+      <div className={`grid gap-3 ${settlement.motherAgencySplitPct > 0 || settlement.motherAgencyName ? 'lg:grid-cols-[1.4fr_1fr]' : 'grid-cols-1'}`}>
+        <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+                Riepilogo Fiscale Liquidazione Modella
+              </p>
+              <p className="text-[12px] font-semibold text-[#111111] mt-0.5">{settlement.regimeLabel}</p>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-white border border-[#E5E5E5] text-[11px] font-semibold text-[#111111] tabular-nums">
+              Netto Reale da Bonificare: {formatMoney(settlement.netPayableToModel)}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11.5px]">
+            <div className="rounded-lg bg-white border border-[#E5E5E5] px-3 py-2">
+              <p className="text-[9.5px] uppercase font-bold text-[#8A8A8A]">Imponibile Compensi</p>
+              <p className="font-semibold text-[#111111] tabular-nums mt-0.5">{formatMoney(settlement.honorariumNet)}</p>
+            </div>
+            <div className="rounded-lg bg-white border border-[#E5E5E5] px-3 py-2">
+              <p className="text-[9.5px] uppercase font-bold text-[#8A8A8A]">IVA Modella</p>
+              <p className={`font-semibold tabular-nums mt-0.5 ${settlement.vatAmount > 0 ? 'text-sky-700' : 'text-[#6B6B6B]'}`}>
+                {settlement.vatAmount > 0 ? `+${formatMoney(settlement.vatAmount)}` : '€0,00'}
+              </p>
+              <p className="text-[9.5px] text-[#8A8A8A]">{settlement.vatPct > 0 ? `Aliquota ${settlement.vatPct}%` : 'Esente / 0%'}</p>
+            </div>
+            <div className="rounded-lg bg-white border border-[#E5E5E5] px-3 py-2">
+              <p className="text-[9.5px] uppercase font-bold text-[#8A8A8A]">Ritenuta Fiscale</p>
+              <p className={`font-semibold tabular-nums mt-0.5 ${settlement.withholdingAmount > 0 ? 'text-rose-700' : 'text-[#6B6B6B]'}`}>
+                {settlement.withholdingAmount > 0 ? `-${formatMoney(settlement.withholdingAmount)}` : '€0,00'}
+              </p>
+              <p className="text-[9.5px] text-[#8A8A8A] whitespace-normal break-words leading-tight" title={settlement.withholdingLabel}>
+                {settlement.withholdingPct > 0 ? `-${settlement.withholdingPct}%` : 'Zero ritenuta'}
+              </p>
+            </div>
+            <div className="rounded-lg bg-white border border-[#E5E5E5] px-3 py-2">
+              <p className="text-[9.5px] uppercase font-bold text-[#8A8A8A]">Rimborsi / Anticipi</p>
+              <p className="font-semibold tabular-nums mt-0.5">
+                {settlement.reimbursements > 0 ? (
+                  <span className="text-emerald-700">+{formatMoney(settlement.reimbursements)}</span>
+                ) : null}
+                {settlement.reimbursements > 0 && settlement.deductions > 0 ? ' · ' : null}
+                {settlement.deductions > 0 ? (
+                  <span className="text-amber-800">−{formatMoney(settlement.deductions)}</span>
+                ) : null}
+                {settlement.reimbursements === 0 && settlement.deductions === 0 ? (
+                  <span className="text-[#6B6B6B]">€0,00</span>
+                ) : null}
+              </p>
+              <p className="text-[9.5px] text-[#8A8A8A]">Esenti IVA / comm.</p>
+            </div>
+          </div>
+          {settlement.legalSummaryNote && (
+            <p className={`text-[11px] rounded-lg px-3 py-1.5 border ${
+              settlement.missingTreatyCertWarning
+                ? 'bg-amber-50 border-amber-300 text-amber-900 font-medium'
+                : 'bg-white border-[#E5E5E5] text-[#525252]'
+            }`}>
+              {settlement.legalSummaryNote}
+            </p>
+          )}
+        </div>
+
+        {(settlement.motherAgencySplitPct > 0 || settlement.motherAgencyName) && (
+          <div className="rounded-xl border border-[#111111]/15 bg-[#F4F1EA] p-4 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[#111111]/60">
+                  Split Mother Agency
+                </p>
+                <p className="text-[12.5px] font-semibold text-[#111111] mt-0.5">
+                  {settlement.motherAgencyName || 'Mother Agency'}
+                </p>
+              </div>
+              <span className="px-2 py-0.5 rounded-full bg-[#111111] text-white text-[10px] font-bold tabular-nums">
+                {settlement.motherAgencySplitPct}% Split
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
+              <div className="rounded-lg bg-white/80 border border-[#111111]/10 px-2.5 py-2">
+                <p className="text-[9px] uppercase font-bold text-[#6B6B6B]">Margine Lordo</p>
+                <p className="font-semibold text-[#111111] tabular-nums mt-0.5">{formatMoney(settlement.agencyGrossMargin)}</p>
+              </div>
+              <div className="rounded-lg bg-white border border-indigo-200 px-2.5 py-2">
+                <p className="text-[9px] uppercase font-bold text-indigo-700">Quota MA</p>
+                <p className="font-semibold text-indigo-700 tabular-nums mt-0.5">{formatMoney(settlement.motherAgencyShare)}</p>
+              </div>
+              <div className="rounded-lg bg-[#111111] text-white px-2.5 py-2">
+                <p className="text-[9px] uppercase font-bold text-white/60">Netto Post-MA</p>
+                <p className="font-semibold tabular-nums mt-0.5">{formatMoney(settlement.agencyNetAfterMa)}</p>
+              </div>
+            </div>
+            <p className="text-[10.5px] text-[#525252]">
+              Calcolato su Fee cliente + trattenuta modella
+              {settlement.motherAgencyArea ? ` · Area MA: ${TAX_RESIDENCE_AREA_LABELS[settlement.motherAgencyArea]}` : ''}.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Advanced Filter Bar */}
@@ -658,7 +899,7 @@ export default function ModelStatementView({
                 <th className="px-3 py-2.5 text-center">Incassato</th>
                 <th className="px-3 py-2.5 text-right">Compenso Lordo</th>
                 <th className="px-3 py-2.5 text-right">Trattenuta Ag.</th>
-                <th className="px-3 py-2.5 text-right">Rimborso Spese</th>
+                <th className="px-3 py-2.5 text-right">Spese Mod.</th>
                 <th className="px-4 py-2.5 text-right">Netto Modella</th>
                 <th className="px-4 py-2.5 text-center">Stato</th>
                 {(onUpdateTransaction || onDeleteTransaction) && (
@@ -678,6 +919,10 @@ export default function ModelStatementView({
               ) : (
                 filteredTxs.map((tx) => {
                   const isExp = isExpenseCategory(tx.category);
+                  const expAlloc = getExpenseAllocation(tx);
+                  const isReimb = isExp && expAlloc.paidBy === 'model';
+                  const isDed = isExp && !isReimb && expAlloc.chargedTo === 'model';
+                  const isImmediate = isTxImmediateForModel(tx);
                   const netVal = getTransactionModelNet(tx);
                   const isChecked = selectedIdSet.has(tx.id);
                   const projectLabel = getTxProjectLabel(tx);
@@ -702,6 +947,16 @@ export default function ModelStatementView({
                           <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold border ${getTransactionCategoryBadge(tx.category)}`}>
                             {getTransactionCategoryLabel(tx.category)}
                           </span>
+                          {isReimb && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold border bg-emerald-50 text-emerald-800 border-emerald-200">
+                              Rimborso {expAlloc.chargedTo === 'agency' ? '(Agenzia)' : '(Cliente)'}
+                            </span>
+                          )}
+                          {isDed && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold border bg-amber-50 text-amber-800 border-amber-300">
+                              Anticipo da scalare
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-[#8A8A8A] mt-0.5">
                           {tx.description}
@@ -709,22 +964,25 @@ export default function ModelStatementView({
                             <span className="text-[#6B6B6B]"> · {projectLabel}</span>
                           )}
                         </p>
-                        {tx.usageDetails && (
-                          <p className="text-[10.5px] text-indigo-700 mt-0.5">{tx.usageDetails}</p>
-                        )}
                       </td>
                       <td className="px-3 py-3 text-center">
-                        <button
-                          onClick={() => onToggleClientPaid(tx.id)}
-                          aria-label="Toggle incasso cliente"
-                          className={`w-5 h-5 rounded border inline-flex items-center justify-center transition-colors ${
-                            tx.clientPaid
-                              ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'border-[#D4D4D4] text-transparent hover:border-[#111111]'
-                          }`}
-                        >
-                          <Check className="w-3 h-3" />
-                        </button>
+                        {isImmediate ? (
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${isReimb ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-300'}`}>
+                            {isReimb ? 'Rimborso' : 'Anticipo'}
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => onToggleClientPaid(tx.id)}
+                            aria-label="Toggle incasso cliente"
+                            className={`w-5 h-5 rounded border inline-flex items-center justify-center transition-colors ${
+                              tx.clientPaid
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'border-[#D4D4D4] text-transparent hover:border-[#111111]'
+                            }`}
+                          >
+                            <Check className="w-3 h-3" />
+                          </button>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-right tabular-nums text-[#111111] whitespace-nowrap">
                         {isExp ? '—' : formatMoney(tx.amount)}
@@ -737,16 +995,24 @@ export default function ModelStatementView({
                           </span>
                         ) : '—'}
                       </td>
-                      <td className="px-3 py-3 text-right tabular-nums text-emerald-700 whitespace-nowrap">
-                        {isExp ? `+${formatMoney(tx.amount)}` : '—'}
+                      <td className={`px-3 py-3 text-right tabular-nums font-medium whitespace-nowrap ${isReimb ? 'text-emerald-700' : 'text-amber-800'}`}>
+                        {isReimb ? `+${formatMoney(tx.amount)}` : isDed ? `−${formatMoney(tx.amount)}` : '—'}
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums font-semibold text-[#111111] whitespace-nowrap">
-                        {formatMoney(netVal)}
+                      <td className={`px-4 py-3 text-right tabular-nums font-semibold whitespace-nowrap ${netVal < 0 ? 'text-rose-700' : isReimb ? 'text-emerald-700' : 'text-[#111111]'}`}>
+                        {netVal < 0 ? `−${formatMoney(Math.abs(netVal))}` : isReimb ? `+${formatMoney(netVal)}` : formatMoney(netVal)}
                       </td>
                       <td className="px-4 py-3 text-center whitespace-nowrap">
                         {tx.modelPaid ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3" /> Pagata
+                            <CheckCircle2 className="w-3 h-3" /> {isDed ? 'Scalata' : isReimb ? 'Rimborsata' : 'Pagata'}
+                          </span>
+                        ) : isDed ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-300">
+                            Da scalare
+                          </span>
+                        ) : isReimb && expAlloc.chargedTo === 'agency' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
+                            Da rimborsare
                           </span>
                         ) : tx.clientPaid ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
@@ -993,7 +1259,7 @@ export default function ModelStatementView({
                   )}
                   <div>
                     <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A]">Model Statement</p>
-                    <h3 className="text-[22px] font-semibold text-[#111111]">{settings.name}</h3>
+                    <h3 className="text-[22px] font-semibold text-[#111111]">{getAgencyLegalName(settings)}</h3>
                     <p className="text-[12px] text-[#6B6B6B]">Talento: <strong className="text-[#111111]">{model.name}</strong></p>
                     <p className="text-[11.5px] text-[#111111] font-medium mt-1 tabular-nums">
                       Periodo: <span className="font-semibold">{printPeriodLabel}</span>
@@ -1015,33 +1281,71 @@ export default function ModelStatementView({
                     )}
                   </div>
                 </div>
-                <div className="text-right text-[11.5px] text-[#6B6B6B] shrink-0">
-                  <p>Emesso il {formatIsoToIt(ACCOUNTING_TODAY)}</p>
-                  <p>{settings.city}</p>
+                <div className="text-right text-[11px] text-[#6B6B6B] shrink-0 space-y-0.5 max-w-[260px]">
+                  <p className="font-medium text-[#111111]">Emesso il {formatIsoToIt(ACCOUNTING_TODAY)}</p>
+                  <p>{formatAgencyFullAddress(settings) || settings.city}</p>
+                  {settings.vatNumber && <p className="font-mono text-[10.5px]">P.IVA {settings.vatNumber}</p>}
+                  {formatAgencyContactLine(settings) && (
+                    <p className="text-[10.5px] text-[#8A8A8A]">{formatAgencyContactLine(settings)}</p>
+                  )}
                 </div>
               </div>
               {showBalances && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] bg-[#FAFAF9] border border-[#E5E5E5] rounded-xl p-4">
-                  <div>
-                    <p className="text-[10px] uppercase text-[#8A8A8A] font-semibold">Compenso Lordo</p>
-                    <p className="text-[16px] font-semibold text-[#111111] tabular-nums">{formatMoney(printTotals.grossTotal)}</p>
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] bg-[#FAFAF9] border border-[#E5E5E5] rounded-xl p-4">
+                    <div>
+                      <p className="text-[10px] uppercase text-[#8A8A8A] font-semibold">Compenso Lordo</p>
+                      <p className="text-[16px] font-semibold text-[#111111] tabular-nums">{formatMoney(printTotals.grossTotal)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase text-[#8A8A8A] font-semibold">Trattenuta Agenzia</p>
+                      <p className="text-[16px] font-semibold text-[#6B6B6B] tabular-nums">
+                        {printTotals.retentionTotal > 0 ? `-${formatMoney(printTotals.retentionTotal)}` : formatMoney(0)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase text-[#8A8A8A] font-semibold">Rimborsi / Spese Mod.</p>
+                      <p className="text-[15px] font-semibold tabular-nums">
+                        {printTotals.reimbursementsTotal > 0 && (
+                          <span className="text-emerald-700">+{formatMoney(printTotals.reimbursementsTotal)}</span>
+                        )}
+                        {printTotals.reimbursementsTotal > 0 && printTotals.deductionsTotal > 0 && ' / '}
+                        {printTotals.deductionsTotal > 0 && (
+                          <span className="text-amber-800">−{formatMoney(printTotals.deductionsTotal)}</span>
+                        )}
+                        {printTotals.reimbursementsTotal === 0 && printTotals.deductionsTotal === 0 && (
+                          <span className="text-[#6B6B6B]">{formatMoney(0)}</span>
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase text-[#8A8A8A] font-semibold">Netto da Bonificare</p>
+                      <p className="text-[16px] font-semibold text-[#111111] tabular-nums">
+                        {formatMoney(showTaxes ? printSettlement.netPayableToModel : printTotals.netTotal)}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-[10px] uppercase text-[#8A8A8A] font-semibold">Trattenuta Agenzia</p>
-                    <p className="text-[16px] font-semibold text-[#6B6B6B] tabular-nums">
-                      {printTotals.retentionTotal > 0 ? `-${formatMoney(printTotals.retentionTotal)}` : formatMoney(0)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase text-[#8A8A8A] font-semibold">Rimborsi Spese</p>
-                    <p className="text-[16px] font-semibold text-emerald-700 tabular-nums">
-                      {printTotals.reimbursementsTotal > 0 ? `+${formatMoney(printTotals.reimbursementsTotal)}` : formatMoney(0)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase text-[#8A8A8A] font-semibold">Netto da Pagare</p>
-                    <p className="text-[16px] font-semibold text-[#111111] tabular-nums">{formatMoney(printTotals.netTotal)}</p>
-                  </div>
+                  {showTaxes && (printSettlement.vatAmount > 0 || printSettlement.withholdingAmount > 0 || printSettlement.stampDutyApplies || printSettlement.regimeCode) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E5E5] bg-white px-4 py-2.5 text-[11px] text-[#525252]">
+                      <span>
+                        Regime: <strong className="text-[#111111]">{printSettlement.shortRegimeLabel}</strong>
+                        {printSettlement.vatAmount > 0 && (
+                          <> · IVA {printSettlement.vatPct}%: <strong className="text-sky-700 tabular-nums">+{formatMoney(printSettlement.vatAmount)}</strong></>
+                        )}
+                        {printSettlement.withholdingAmount > 0 && (
+                          <> · {printSettlement.withholdingLabel}: <strong className="text-rose-700 tabular-nums">-{formatMoney(printSettlement.withholdingAmount)}</strong></>
+                        )}
+                        {printSettlement.stampDutyApplies && (
+                          <> · <strong className="text-[#111111]">Marca da bollo €2,00 dovuta</strong></>
+                        )}
+                      </span>
+                      {printSettlement.motherAgencySplitPct > 0 && (
+                        <span className="text-[#6B6B6B]">
+                          Quota MA ({printSettlement.motherAgencySplitPct}%): <strong className="text-[#111111] tabular-nums">{formatMoney(printSettlement.motherAgencyShare)}</strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               <table className="w-full text-left border-collapse text-[12px]">
@@ -1051,7 +1355,7 @@ export default function ModelStatementView({
                     <th className="py-2 pr-2">Cliente / Progetto / Descrizione</th>
                     <th className="py-2 px-2 text-right">Lordo</th>
                     {showTaxes && <th className="py-2 px-2 text-right">Trattenuta</th>}
-                    <th className="py-2 px-2 text-right">Rimborso</th>
+                    <th className="py-2 px-2 text-right">Rimb. / Spese</th>
                     <th className="py-2 pl-2 text-right">Netto</th>
                   </tr>
                 </thead>
@@ -1065,7 +1369,10 @@ export default function ModelStatementView({
                   ) : (
                     printTxs.map((tx) => {
                       const isExp = isExpenseCategory(tx.category);
+                      const expAlloc = getExpenseAllocation(tx);
+                      const isReimb = isExp && expAlloc.paidBy === 'model';
                       const projectLabel = getTxProjectLabel(tx);
+                      const rowNet = getTransactionModelNet(tx);
                       return (
                         <tr key={tx.id}>
                           <td className="py-2.5 pr-2 text-[#6B6B6B] tabular-nums whitespace-nowrap">{formatIsoToIt(tx.date)}</td>
@@ -1075,6 +1382,16 @@ export default function ModelStatementView({
                               <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-semibold border ${getTransactionCategoryBadge(tx.category)}`}>
                                 {getTransactionCategoryLabel(tx.category)}
                               </span>
+                              {isReimb && (
+                                <span className="px-1.5 py-0.5 rounded text-[8.5px] font-semibold border bg-emerald-50 text-emerald-800 border-emerald-200">
+                                  Rimborso
+                                </span>
+                              )}
+                              {isExp && !isReimb && (
+                                <span className="px-1.5 py-0.5 rounded text-[8.5px] font-semibold border bg-amber-50 text-amber-800 border-amber-300">
+                                  Anticipo
+                                </span>
+                              )}
                             </div>
                             <p className="text-[11px] text-[#525252] mt-0.5">
                               {projectLabel && projectLabel !== 'Senza progetto' && (
@@ -1082,9 +1399,6 @@ export default function ModelStatementView({
                               )}
                               <span>{tx.description}</span>
                             </p>
-                            {tx.usageDetails && (
-                              <p className="text-[10.5px] text-indigo-700 mt-0.5">{tx.usageDetails}</p>
-                            )}
                           </td>
                           <td className="py-2.5 px-2 text-right tabular-nums whitespace-nowrap">{isExp ? '—' : formatMoney(tx.amount)}</td>
                           {showTaxes && (
@@ -1092,11 +1406,11 @@ export default function ModelStatementView({
                               {!isExp && tx.agencyCommissionAmount > 0 ? `-${formatMoney(tx.agencyCommissionAmount)}` : '—'}
                             </td>
                           )}
-                          <td className="py-2.5 px-2 text-right tabular-nums text-emerald-700 whitespace-nowrap">
-                            {isExp ? `+${formatMoney(tx.amount)}` : '—'}
+                          <td className={`py-2.5 px-2 text-right tabular-nums whitespace-nowrap ${isReimb ? 'text-emerald-700' : 'text-amber-800'}`}>
+                            {isReimb ? `+${formatMoney(tx.amount)}` : isExp ? `−${formatMoney(tx.amount)}` : '—'}
                           </td>
-                          <td className="py-2.5 pl-2 text-right tabular-nums font-semibold whitespace-nowrap">
-                            {formatMoney(getTransactionModelNet(tx))}
+                          <td className={`py-2.5 pl-2 text-right tabular-nums font-semibold whitespace-nowrap ${rowNet < 0 ? 'text-rose-700' : isReimb ? 'text-emerald-700' : ''}`}>
+                            {rowNet < 0 ? `−${formatMoney(Math.abs(rowNet))}` : isReimb ? `+${formatMoney(rowNet)}` : formatMoney(rowNet)}
                           </td>
                         </tr>
                       );
@@ -1115,8 +1429,15 @@ export default function ModelStatementView({
                           {printTotals.retentionTotal > 0 ? `-${formatMoney(printTotals.retentionTotal)}` : '—'}
                         </td>
                       )}
-                      <td className="py-2.5 px-2 text-right tabular-nums text-emerald-700 whitespace-nowrap">
-                        {printTotals.reimbursementsTotal > 0 ? `+${formatMoney(printTotals.reimbursementsTotal)}` : '—'}
+                      <td className="py-2.5 px-2 text-right tabular-nums whitespace-nowrap">
+                        {printTotals.reimbursementsTotal > 0 && (
+                          <span className="text-emerald-700">+{formatMoney(printTotals.reimbursementsTotal)}</span>
+                        )}
+                        {printTotals.reimbursementsTotal > 0 && printTotals.deductionsTotal > 0 && ' '}
+                        {printTotals.deductionsTotal > 0 && (
+                          <span className="text-amber-800">−{formatMoney(printTotals.deductionsTotal)}</span>
+                        )}
+                        {printTotals.reimbursementsTotal === 0 && printTotals.deductionsTotal === 0 && '—'}
                       </td>
                       <td className="py-2.5 pl-2 text-right tabular-nums whitespace-nowrap">{formatMoney(printTotals.netTotal)}</td>
                     </tr>
@@ -1159,7 +1480,7 @@ export default function ModelStatementView({
                         className="accent-[#111111]"
                       />
                       <div className="flex-1 min-w-0">
-                        <p className="font-semibold text-[#111111] truncate">{tx.client} — {tx.description}</p>
+                        <p className="font-semibold text-[#111111] whitespace-normal break-words leading-snug">{tx.client} — {tx.description}</p>
                         <p className="text-[10.5px] text-[#8A8A8A]">{tx.date}</p>
                       </div>
                       <span className="font-semibold text-[#111111] tabular-nums">{formatMoney(getTransactionModelNet(tx))}</span>
@@ -1190,9 +1511,21 @@ export default function ModelStatementView({
                 </div>
               </div>
             </div>
-            <div className="px-6 py-4 border-t border-[#E5E5E5] flex items-center justify-between bg-[#FAFAF9] shrink-0">
+            <div className="px-6 py-4 border-t border-[#E5E5E5] flex flex-wrap items-center justify-between gap-3 bg-[#FAFAF9] shrink-0">
               <div className="text-[12px]">
-                Totale da pagare: <strong className="text-[16px] text-[#111111] ml-1 tabular-nums">{formatMoney(selectedPayTotal)}</strong>
+                <div>
+                  Netto da bonificare: <strong className="text-[16px] text-[#111111] ml-1 tabular-nums">{formatMoney(selectedPayTotal)}</strong>
+                </div>
+                {(paySettlement.vatAmount > 0 || paySettlement.withholdingAmount > 0 || paySettlement.reimbursements > 0 || paySettlement.deductions > 0 || paySettlement.stampDutyApplies) && (
+                  <p className="text-[10.5px] text-[#6B6B6B] mt-0.5 tabular-nums">
+                    Imponibile {formatMoney(paySettlement.honorariumNet)}
+                    {paySettlement.vatAmount > 0 ? ` + IVA ${formatMoney(paySettlement.vatAmount)}` : ''}
+                    {paySettlement.withholdingAmount > 0 ? ` − Ritenuta ${paySettlement.withholdingPct}% (${formatMoney(paySettlement.withholdingAmount)})` : ''}
+                    {paySettlement.reimbursements > 0 ? ` + Rimb. ${formatMoney(paySettlement.reimbursements)}` : ''}
+                    {paySettlement.deductions > 0 ? ` − Spese Mod. ${formatMoney(paySettlement.deductions)}` : ''}
+                    {paySettlement.stampDutyApplies ? ' · Bollo €2,00' : ''}
+                  </p>
+                )}
               </div>
               <button
                 onClick={handleConfirmPayment}

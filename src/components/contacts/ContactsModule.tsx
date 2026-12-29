@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Check,
+  CheckCircle2,
   Edit3,
+  Filter,
   Globe,
   Landmark,
   Mail,
@@ -17,14 +20,27 @@ import {
 } from 'lucide-react';
 import {
   ALL_CONTACT_ROLES,
+  CLIENT_CURRENCIES,
+  CLIENT_VAT_REGIME_LABELS,
+  CLIENT_VAT_REGIME_SHORT_LABELS,
+  FISCAL_AREA_LABELS,
+  FISCAL_AREA_SHORT_LABELS,
+  getClientCompletenessReport,
+  getClientVatRegime,
+  getDefaultVatRegimeForArea,
+  inferClientFiscalArea,
   type ClientBrand,
+  type ClientCurrency,
+  type ClientVatRegime,
   type ContactPerson,
   type ContactRole,
   type ContactsState,
+  type FiscalArea,
   type MotherAgency,
 } from '../../lib/contactsTypes';
 import { ALL_PRODUCT_CATEGORIES, type ProductCategory } from '../../lib/usageRightsTypes';
 import type { PaymentTerms } from '../../lib/accountingTypes';
+import { useI18n } from '../../lib/i18n';
 
 type Tab = 'clients' | 'contacts' | 'mother_agencies';
 
@@ -51,7 +67,7 @@ const DEFAULT_TERMS_OPTIONS: PaymentTerms[] = [
   'NET 60',
   '50% Anticipo + 50% Consegna',
 ];
-const CURRENCY_OPTIONS: Array<'EUR' | 'USD' | 'GBP'> = ['EUR', 'USD', 'GBP'];
+const CURRENCY_OPTIONS = CLIENT_CURRENCIES;
 const DEFAULT_CLIENT_TYPES = ['Brand', 'Casa di produzione', 'Casting Director', 'Fotografo'];
 
 export default function ContactsModule({
@@ -69,6 +85,7 @@ export default function ContactsModule({
   clientTypes = [],
   focusTarget,
 }: Props) {
+  const { tr } = useI18n();
   const availablePaymentTerms = useMemo(
     () => (paymentTermsOptions.length > 0 ? paymentTermsOptions : DEFAULT_TERMS_OPTIONS),
     [paymentTermsOptions],
@@ -83,6 +100,7 @@ export default function ContactsModule({
   );
   const [tab, setTab] = useState<Tab>('clients');
   const [localQ, setLocalQ] = useState('');
+  const [onlyIncomplete, setOnlyIncomplete] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientBrand | 'new' | null>(null);
   const [editingContact, setEditingContact] = useState<ContactPerson | 'new' | null>(null);
   const [editingMa, setEditingMa] = useState<MotherAgency | 'new' | null>(null);
@@ -106,17 +124,34 @@ export default function ContactsModule({
   const q = (localQ || searchQuery).trim().toLowerCase();
   const clientMap = useMemo(() => new Map(state.clients.map((c) => [c.id, c])), [state.clients]);
 
+  const clientCompletenessMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getClientCompletenessReport>>();
+    for (const c of state.clients) {
+      const linked = state.contacts.filter((p) => p.clientId === c.id);
+      map.set(c.id, getClientCompletenessReport(c, linked));
+    }
+    return map;
+  }, [state.clients, state.contacts]);
+
+  const incompleteClientsCount = useMemo(
+    () => state.clients.filter((c) => !clientCompletenessMap.get(c.id)?.fullComplete).length,
+    [state.clients, clientCompletenessMap],
+  );
+
   const filteredClients = useMemo(
     () =>
-      state.clients.filter(
-        (c) =>
-          !q ||
+      state.clients.filter((c) => {
+        if (onlyIncomplete && clientCompletenessMap.get(c.id)?.fullComplete) return false;
+        if (!q) return true;
+        return (
           c.name.toLowerCase().includes(q) ||
+          (c.legalName ?? '').toLowerCase().includes(q) ||
           c.clientType.toLowerCase().includes(q) ||
           c.vatNumber.toLowerCase().includes(q) ||
-          c.email.toLowerCase().includes(q),
-      ),
-    [state.clients, q],
+          c.email.toLowerCase().includes(q)
+        );
+      }),
+    [state.clients, q, onlyIncomplete, clientCompletenessMap],
   );
 
   const filteredContacts = useMemo(
@@ -153,14 +188,14 @@ export default function ContactsModule({
       <div className="px-4 lg:px-6 py-2.5 min-h-[56px] bg-white border-b border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5">
           {([
-            ['clients', `Clients / Brands (${state.clients.length})`, Building2],
-            ['contacts', `Contatti (${state.contacts.length})`, UserRound],
-            ['mother_agencies', `Mother Agencies (${state.motherAgencies.length})`, Globe],
+            ['clients', `${tr('Clienti / Brand', 'Clients / Brands')} (${state.clients.length})`, Building2],
+            ['contacts', `${tr('Contatti', 'Contacts')} (${state.contacts.length})`, UserRound],
+            ['mother_agencies', `${tr('Mother Agencies', 'Mother Agencies')} (${state.motherAgencies.length})`, Globe],
           ] as Array<[Tab, string, typeof Building2]>).map(([id, label, Icon]) => (
             <button
               key={id}
               onClick={() => setTab(id)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-colors whitespace-nowrap ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0 min-w-fit ${
                 tab === id
                   ? 'bg-[#111111] text-white'
                   : 'text-[#6B6B6B] hover:bg-[#F8F8F7] hover:text-[#111111]'
@@ -178,24 +213,40 @@ export default function ContactsModule({
             <input
               value={localQ}
               onChange={(e) => setLocalQ(e.target.value)}
-              placeholder="Filtra contatti…"
+              placeholder={tr('Filtra contatti…', 'Filter contacts…')}
               className="pl-8 pr-3 py-1.5 text-[12px] bg-[#F8F8F7] rounded-lg border border-transparent focus:bg-white focus:border-[#E5E5E5] outline-none w-44"
             />
           </div>
           {tab === 'clients' && (
-            <button
-              onClick={() => setEditingClient('new')}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add New Client
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setOnlyIncomplete((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border transition-colors whitespace-nowrap ${
+                  onlyIncomplete
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : incompleteClientsCount > 0
+                      ? 'bg-amber-50 text-amber-900 border-amber-200 hover:border-amber-400'
+                      : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                }`}
+              >
+                <Filter className="w-3 h-3" />
+                {tr(`Solo Incompleti (${incompleteClientsCount})`, `Incomplete Only (${incompleteClientsCount})`)}
+              </button>
+              <button
+                onClick={() => setEditingClient('new')}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" /> {tr('Nuovo Cliente', 'Add New Client')}
+              </button>
+            </>
           )}
           {tab === 'contacts' && (
             <button
               onClick={() => setEditingContact('new')}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" /> Add Contact
+              <Plus className="w-3.5 h-3.5" /> {tr('Nuovo Contatto', 'Add Contact')}
             </button>
           )}
           {tab === 'mother_agencies' && (
@@ -203,7 +254,7 @@ export default function ContactsModule({
               onClick={() => setEditingMa('new')}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" /> Add Mother Agency
+              <Plus className="w-3.5 h-3.5" /> {tr('Nuova Mother Agency', 'Add Mother Agency')}
             </button>
           )}
         </div>
@@ -215,25 +266,52 @@ export default function ContactsModule({
           {tab === 'clients' && (
             filteredClients.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[#D4D4D4] bg-white py-16 text-center space-y-2">
-                <p className="text-[14px] font-semibold text-[#111111]">Nessun cliente registrato</p>
-                <p className="text-[12.5px] text-[#8A8A8A]">Aggiungi brand e clienti per collegarli a Booking, Fatture ed Esclusive.</p>
-                <button
-                  onClick={() => setEditingClient('new')}
-                  className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Add New Client
-                </button>
+                <p className="text-[14px] font-semibold text-[#111111]">
+                  {onlyIncomplete
+                    ? tr('Tutte le anagrafiche clienti sono complete!', 'All client profiles are complete!')
+                    : tr('Nessun cliente registrato', 'No clients registered')}
+                </p>
+                <p className="text-[12.5px] text-[#8A8A8A]">
+                  {onlyIncomplete
+                    ? tr('Non risultano dati fiscali, bancari o referenti mancanti.', 'No missing fiscal, banking, or contact details.')
+                    : tr('Aggiungi brand e clienti per collegarli a Booking, Fatture ed Esclusive.', 'Add brands and clients to link them with Bookings, Invoices, and Exclusivities.')}
+                </p>
+                {onlyIncomplete ? (
+                  <button
+                    type="button"
+                    onClick={() => setOnlyIncomplete(false)}
+                    className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#111111] text-[12px] font-semibold hover:border-[#111111]"
+                  >
+                    {tr('Mostra tutti i clienti', 'Show all clients')}
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setEditingClient('new')}
+                    className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> {tr('Nuovo Cliente', 'Add New Client')}
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {filteredClients.map((c) => {
                   const clientContacts = state.contacts.filter((p) => p.clientId === c.id);
                   const primaryContact = clientContacts.find((p) => p.isPrimary) ?? clientContacts[0];
+                  const report = clientCompletenessMap.get(c.id) ?? getClientCompletenessReport(c, clientContacts);
+                  const missingTooltip = report.allMissing.length > 0
+                    ? `Mancano: ${report.allMissing.join(', ')}`
+                    : 'Anagrafica completa e pronta per la fatturazione';
                   return (
                     <div
                       key={c.id}
                       onClick={() => setEditingClient(c)}
-                      className="cursor-pointer rounded-2xl border border-[#E5E5E5] bg-white p-5 space-y-3 hover:border-[#111111]/40 hover:shadow-sm transition-all"
+                      title={missingTooltip}
+                      className={`cursor-pointer rounded-2xl border bg-white p-5 space-y-3 hover:shadow-sm transition-all ${
+                        report.fullComplete
+                          ? 'border-[#E5E5E5] hover:border-[#111111]/40'
+                          : 'border-amber-200 hover:border-amber-400'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -241,19 +319,63 @@ export default function ContactsModule({
                             <span className="inline-block px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-bold text-[#6B6B6B]">
                               {c.clientType}
                             </span>
+                            {(() => {
+                              const area = inferClientFiscalArea(c);
+                              const regime = getClientVatRegime(c);
+                              return (
+                                <>
+                                  <span
+                                    className={`inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${
+                                      area === 'IT'
+                                        ? 'bg-slate-50 text-slate-700 border-slate-200'
+                                        : area === 'EU'
+                                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                          : 'bg-teal-50 text-teal-700 border-teal-200'
+                                    }`}
+                                  >
+                                    {FISCAL_AREA_SHORT_LABELS[area]}
+                                  </span>
+                                  <span className="inline-block px-1.5 py-0.5 rounded bg-[#F8F8F7] border border-[#E5E5E5] text-[9.5px] font-semibold text-[#525252]">
+                                    {CLIENT_VAT_REGIME_SHORT_LABELS[regime]}
+                                  </span>
+                                </>
+                              );
+                            })()}
                             {c.currency && (
                               <span className="inline-block px-1.5 py-0.5 rounded bg-[#111111] text-white text-[9.5px] font-bold">
                                 {c.currency}
                               </span>
                             )}
+                            {report.fullComplete ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" /> ✓ {tr('Completo', 'Complete')}
+                              </span>
+                            ) : (
+                              <span
+                                title={missingTooltip}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold"
+                              >
+                                <AlertTriangle className="w-3 h-3" /> {tr('Dati Mancanti', 'Missing Data')}
+                              </span>
+                            )}
+                            {!report.fullComplete && report.billingReady && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-emerald-50/70 border border-emerald-200/80 text-emerald-700 text-[9.5px] font-semibold">
+                                Billing Ready
+                              </span>
+                            )}
                           </div>
-                          <h3 className="text-[15.5px] font-semibold text-[#111111] truncate">{c.name}</h3>
+                          <h3 className="text-[15.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{c.name}</h3>
                           {c.legalName && c.legalName !== c.name && (
-                            <p className="text-[11px] text-[#6B6B6B] truncate">{c.legalName}</p>
+                            <p className="text-[11px] text-[#6B6B6B] whitespace-normal break-words leading-snug">{c.legalName}</p>
                           )}
                           <p className="text-[11.5px] text-[#8A8A8A] mt-0.5">
-                            P.IVA: {c.vatNumber || '—'} · {c.defaultPaymentTerms}
+                            {inferClientFiscalArea(c) === 'EXTRA_EU' ? 'Tax ID' : 'P.IVA'}: {c.vatNumber || '—'} · {c.defaultPaymentTerms}
                           </p>
+                          {!report.fullComplete && (
+                            <p className="text-[10.5px] font-medium text-amber-800 mt-1 whitespace-normal break-words leading-snug">
+                              Mancano: {report.allMissing.join(', ')}
+                            </p>
+                          )}
                         </div>
                         <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                           <button
@@ -275,20 +397,20 @@ export default function ContactsModule({
                           </button>
                         </div>
                       </div>
-                      <p className="text-[12px] text-[#525252] truncate">
+                      <p className="text-[12px] text-[#525252] whitespace-normal break-words leading-snug">
                         {c.billingAddress || 'Indirizzo non indicato'}
                         {c.city ? ` · ${c.city}` : ''}
                       </p>
                       {primaryContact && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#111111] bg-[#F8F8F7] rounded-lg px-2.5 py-1.5 border border-[#EFEFED]">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#111111] bg-[#F8F8F7] rounded-lg px-2.5 py-1.5 border border-[#EFEFED]">
                           <Star className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0" />
-                          <span className="font-semibold truncate">{primaryContact.name}</span>
-                          <span className="text-[#8A8A8A] truncate">({primaryContact.role})</span>
+                          <span className="font-semibold whitespace-normal break-words">{primaryContact.name}</span>
+                          <span className="text-[#8A8A8A] whitespace-normal break-words">({primaryContact.role})</span>
                         </div>
                       )}
                       <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#6B6B6B] pt-1 border-t border-[#F0F0EF]">
                         {c.email && (
-                          <span className="flex items-center gap-1 truncate"><Mail className="w-3 h-3" /> {c.email}</span>
+                          <span className="flex items-center gap-1 break-all"><Mail className="w-3 h-3 shrink-0" /> {c.email}</span>
                         )}
                         {c.phone && (
                           <span className="flex items-center gap-1"><Phone className="w-3 h-3" /> {c.phone}</span>
@@ -320,12 +442,12 @@ export default function ContactsModule({
                 <table className="w-full text-left text-[12.5px]">
                   <thead className="bg-[#F8F8F7] border-b border-[#E5E5E5] text-[10.5px] uppercase tracking-wider text-[#8A8A8A]">
                     <tr>
-                      <th className="px-4 py-3 font-semibold">Nome</th>
-                      <th className="px-4 py-3 font-semibold">Ruolo</th>
-                      <th className="px-4 py-3 font-semibold">Azienda / Brand</th>
-                      <th className="px-4 py-3 font-semibold">Contatti</th>
-                      <th className="px-4 py-3 font-semibold">Note</th>
-                      <th className="px-4 py-3 text-right font-semibold">Azioni</th>
+                      <th className="px-4 py-3 font-semibold">{tr('Nome', 'Name')}</th>
+                      <th className="px-4 py-3 font-semibold">{tr('Ruolo', 'Role')}</th>
+                      <th className="px-4 py-3 font-semibold">{tr('Azienda / Brand', 'Company / Brand')}</th>
+                      <th className="px-4 py-3 font-semibold">{tr('Contatti', 'Contacts')}</th>
+                      <th className="px-4 py-3 font-semibold">{tr('Note', 'Notes')}</th>
+                      <th className="px-4 py-3 text-right font-semibold">{tr('Azioni', 'Actions')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F0F0EF]">
@@ -350,7 +472,7 @@ export default function ContactsModule({
                             {p.phone && <div className="flex items-center gap-1"><Phone className="w-3 h-3" /> {p.phone}</div>}
                             {p.whatsapp && <div className="flex items-center gap-1 text-emerald-700"><MessageCircle className="w-3 h-3" /> {p.whatsapp}</div>}
                           </td>
-                          <td className="px-4 py-3 text-[11.5px] text-[#8A8A8A] max-w-[240px] truncate">{p.notes || '—'}</td>
+                          <td className="px-4 py-3 text-[11.5px] text-[#8A8A8A] whitespace-normal break-words leading-snug">{p.notes || '—'}</td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
                             <button onClick={() => setEditingContact(p)} className="p-1.5 rounded-lg hover:bg-[#F8F8F7] text-[#6B6B6B]">
                               <Edit3 className="w-3.5 h-3.5" />
@@ -483,16 +605,20 @@ const fieldCls =
 const lblCls = 'block text-[10.5px] font-semibold uppercase tracking-wider text-[#6B6B6B] mb-1';
 
 function buildClientDraft(initial?: ClientBrand): ClientBrand {
+  const inferredArea = inferClientFiscalArea(initial);
+  const inferredRegime = getClientVatRegime(initial);
   return {
     id: initial?.id ?? `cli-${Date.now()}`,
     name: initial?.name ?? '',
-    legalName: initial?.legalName ?? initial?.name ?? '',
+    legalName: initial?.legalName ?? '',
     clientType: initial?.clientType ?? 'Brand',
+    fiscalArea: inferredArea,
+    vatRegime: inferredRegime,
     vatNumber: initial?.vatNumber ?? '',
-    sdiOrPec: initial?.sdiOrPec ?? '',
+    sdiOrPec: initial?.sdiOrPec ?? (inferredArea === 'EU' ? 'XXXXXXX' : ''),
     billingAddress: initial?.billingAddress ?? '',
     city: initial?.city ?? '',
-    country: initial?.country ?? 'Italia',
+    country: initial?.country ?? (inferredArea === 'IT' ? 'Italia' : ''),
     defaultPaymentTerms: initial?.defaultPaymentTerms ?? 'NET 30',
     currency: initial?.currency ?? 'EUR',
     bankName: initial?.bankName ?? '',
@@ -523,6 +649,7 @@ function ClientFormModal({
   onClose: () => void;
 }) {
   const [section, setSection] = useState<'company' | 'commercial' | 'contacts'>('company');
+  const [highlightMissing, setHighlightMissing] = useState(false);
   const [draft, setDraft] = useState<ClientBrand>(() => buildClientDraft(initial));
   const [contacts, setContacts] = useState<ContactPerson[]>(() =>
     initialContacts.map((ct) => ({ ...ct })),
@@ -534,8 +661,31 @@ function ClientFormModal({
     () => JSON.stringify({ draft, contacts }) !== baseline,
     [draft, contacts, baseline],
   );
+  const completeness = useMemo(
+    () => getClientCompletenessReport(draft, contacts),
+    [draft, contacts],
+  );
 
   const patch = (p: Partial<ClientBrand>) => setDraft((prev) => ({ ...prev, ...p }));
+
+  const fieldHighlightCls = (missing: boolean) =>
+    highlightMissing && missing
+      ? `${fieldCls} !border-amber-400 !bg-amber-50/50 ring-2 ring-amber-200/80`
+      : fieldCls;
+
+  const missingTag = (missing: boolean) =>
+    missing ? (
+      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold uppercase tracking-wide">
+        Mancante
+      </span>
+    ) : null;
+
+  const handleCompleteNow = () => {
+    setHighlightMissing(true);
+    if (completeness.missingFiscal.length > 0) setSection('company');
+    else if (completeness.missingBanking.length > 0) setSection('commercial');
+    else if (completeness.missingContacts.length > 0) setSection('contacts');
+  };
 
   const addContactPerson = () => {
     const isFirst = contacts.length === 0;
@@ -581,13 +731,18 @@ function ClientFormModal({
 
   const handleSave = () => {
     if (!draft.name.trim()) return;
+    const area: FiscalArea = inferClientFiscalArea(draft);
+    const regime: ClientVatRegime = getClientVatRegime({ ...draft, fiscalArea: area });
+    const rawSdi = draft.sdiOrPec?.trim() || '';
     const cleanClient: ClientBrand = {
       ...draft,
       name: draft.name.trim(),
       legalName: draft.legalName?.trim() || draft.name.trim(),
       clientType: draft.clientType || 'Brand',
+      fiscalArea: area,
+      vatRegime: regime,
       vatNumber: draft.vatNumber.trim(),
-      sdiOrPec: draft.sdiOrPec?.trim() || '',
+      sdiOrPec: area === 'EU' ? (rawSdi || 'XXXXXXX') : rawSdi,
       billingAddress: draft.billingAddress.trim(),
       city: draft.city?.trim() || '',
       country: draft.country?.trim() || '',
@@ -612,6 +767,9 @@ function ClientFormModal({
     setDraft(cleanClient);
     setContacts(cleanContacts);
     setBaseline(JSON.stringify({ draft: cleanClient, contacts: cleanContacts }));
+    if (getClientCompletenessReport(cleanClient, cleanContacts).fullComplete) {
+      setHighlightMissing(false);
+    }
   };
 
   return (
@@ -623,7 +781,7 @@ function ClientFormModal({
           <div className="flex items-center justify-between gap-3 pb-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-[17px] font-semibold text-[#111111] truncate">
+                <h3 className="text-[17px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                   {initial ? `Scheda Cliente — ${draft.name || initial.name}` : 'Add New Client / Brand'}
                 </h3>
                 {isDirty && (
@@ -642,10 +800,10 @@ function ClientFormModal({
           </div>
           <div className="flex gap-1 overflow-x-auto no-scrollbar">
             {([
-              ['company', 'Dati Aziendali & Fatturazione', Building2],
-              ['commercial', 'Condizioni Commerciali', Landmark],
-              ['contacts', `Rubrica Referenti (${contacts.length})`, UserRound],
-            ] as const).map(([id, label, Icon]) => (
+              ['company', 'Dati Aziendali & Fatturazione', Building2, completeness.missingFiscal.length],
+              ['commercial', 'Condizioni Commerciali', Landmark, completeness.missingBanking.length],
+              ['contacts', `Rubrica Referenti (${contacts.length})`, UserRound, completeness.missingContacts.length],
+            ] as const).map(([id, label, Icon, missingCount]) => (
               <button
                 key={id}
                 type="button"
@@ -657,6 +815,11 @@ function ClientFormModal({
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" /> {label}
+                {missingCount > 0 && (
+                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[9.5px] font-bold">
+                    {missingCount}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -665,68 +828,295 @@ function ClientFormModal({
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 pb-28">
           <div className="max-w-3xl mx-auto space-y-4">
-            {section === 'company' && (
-              <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 sm:p-5 space-y-4">
-                <div className="grid sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className={lblCls}>Nome Brand *</label>
-                    <input value={draft.name} onChange={(e) => patch({ name: e.target.value })} placeholder="Es. Bottega Veneta" className={fieldCls} />
-                  </div>
-                  <div>
-                    <label className={lblCls}>Ragione Sociale Completa</label>
-                    <input value={draft.legalName ?? ''} onChange={(e) => patch({ legalName: e.target.value })} placeholder="Es. Bottega Veneta S.r.l." className={fieldCls} />
-                  </div>
+            {/* Completeness Status Banner */}
+            {completeness.fullComplete ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center gap-2.5">
+                <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0" />
+                <div className="text-[12.5px] text-emerald-900">
+                  <span className="font-bold">✓ Anagrafica Completa</span> — tutti i dati fiscali, bancari e referenti sono compilati e pronti per la fatturazione.
                 </div>
-                <div className="grid sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className={lblCls}>Tipologia Cliente / Ruolo *</label>
-                    <select value={draft.clientType} onChange={(e) => patch({ clientType: e.target.value })} className={fieldCls}>
-                      {Array.from(new Set([...clientTypes, draft.clientType].filter(Boolean))).map((t) => <option key={t} value={t}>{t}</option>)}
-                    </select>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="w-4.5 h-4.5 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="text-[13px] font-bold text-amber-950">
+                        Anagrafica Incompleta ({completeness.allMissing.length}{' '}
+                        {completeness.allMissing.length === 1 ? 'campo mancante' : 'campi mancanti'})
+                      </p>
+                      <p className="text-[11.5px] text-amber-900/90">
+                        {completeness.billingReady
+                          ? 'I dati fiscali per fatturare sono già OK; completa gli ultimi dettagli per lo stato ✓ Completo.'
+                          : 'Completa almeno i Dati Fiscali / Societari per sbloccare la fatturazione in Booking e Accounting.'}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <label className={lblCls}>Partita IVA / VAT Number</label>
-                    <input value={draft.vatNumber} onChange={(e) => patch({ vatNumber: e.target.value })} placeholder="IT..." className={fieldCls} />
-                  </div>
-                  <div>
-                    <label className={lblCls}>Codice SDI / PEC</label>
-                    <input value={draft.sdiOrPec ?? ''} onChange={(e) => patch({ sdiOrPec: e.target.value })} placeholder="Es. M5UXCR1 / pec@..." className={fieldCls} />
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCompleteNow}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] shrink-0"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> Completa Dati Ora
+                  </button>
                 </div>
-                <div>
-                  <label className={lblCls}>Indirizzo Completo di Fatturazione</label>
-                  <input value={draft.billingAddress} onChange={(e) => patch({ billingAddress: e.target.value })} placeholder="Via ..., CAP" className={fieldCls} />
-                </div>
-                <div className="grid sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className={lblCls}>Città</label>
-                    <input value={draft.city ?? ''} onChange={(e) => patch({ city: e.target.value })} placeholder="Es. Milano" className={fieldCls} />
+                <div className="grid sm:grid-cols-3 gap-2 pt-2 border-t border-amber-200/80 text-[11px]">
+                  <div className="rounded-lg bg-white/80 border border-amber-200/70 px-3 py-2">
+                    <p className="font-bold text-[#111111] mb-1">Dati Fiscali / Societari</p>
+                    {completeness.missingFiscal.length === 0 ? (
+                      <p className="text-emerald-700 font-semibold">✓ Completi</p>
+                    ) : (
+                      <p className="text-amber-800">{completeness.missingFiscal.join(', ')}</p>
+                    )}
                   </div>
-                  <div>
-                    <label className={lblCls}>Paese</label>
-                    <input value={draft.country ?? ''} onChange={(e) => patch({ country: e.target.value })} placeholder="Es. Italia" className={fieldCls} />
+                  <div className="rounded-lg bg-white/80 border border-amber-200/70 px-3 py-2">
+                    <p className="font-bold text-[#111111] mb-1">Dati Bancari / Pagamento</p>
+                    {completeness.missingBanking.length === 0 ? (
+                      <p className="text-emerald-700 font-semibold">✓ Completi</p>
+                    ) : (
+                      <p className="text-amber-800">{completeness.missingBanking.join(', ')}</p>
+                    )}
                   </div>
-                </div>
-                <div className="grid sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className={lblCls}>Email Amministrazione</label>
-                    <input type="email" value={draft.email} onChange={(e) => patch({ email: e.target.value })} placeholder="billing@brand.com" className={fieldCls} />
+                  <div className="rounded-lg bg-white/80 border border-amber-200/70 px-3 py-2">
+                    <p className="font-bold text-[#111111] mb-1">Contatti Referenti</p>
+                    {completeness.missingContacts.length === 0 ? (
+                      <p className="text-emerald-700 font-semibold">✓ Presente</p>
+                    ) : (
+                      <p className="text-amber-800">{completeness.missingContacts.join(', ')}</p>
+                    )}
                   </div>
-                  <div>
-                    <label className={lblCls}>Telefono</label>
-                    <input value={draft.phone} onChange={(e) => patch({ phone: e.target.value })} placeholder="+39 02 ..." className={fieldCls} />
-                  </div>
-                  <div>
-                    <label className={lblCls}>Sito Web</label>
-                    <input value={draft.website ?? ''} onChange={(e) => patch({ website: e.target.value })} placeholder="https://..." className={fieldCls} />
-                  </div>
-                </div>
-                <div>
-                  <label className={lblCls}>Note Interne</label>
-                  <textarea value={draft.notes ?? ''} onChange={(e) => patch({ notes: e.target.value })} rows={2} className={`${fieldCls} resize-none`} />
                 </div>
               </div>
             )}
+
+            {section === 'company' && (() => {
+              const currentArea: FiscalArea = inferClientFiscalArea(draft);
+              const currentRegime: ClientVatRegime = getClientVatRegime({ ...draft, fiscalArea: currentArea });
+              const handleAreaChange = (nextArea: FiscalArea) => {
+                const nextRegime = getDefaultVatRegimeForArea(nextArea);
+                setDraft((prev) => {
+                  const prevSdi = (prev.sdiOrPec ?? '').trim();
+                  const nextSdi =
+                    nextArea === 'EU'
+                      ? prevSdi || 'XXXXXXX'
+                      : nextArea === 'IT' && prevSdi.toUpperCase() === 'XXXXXXX'
+                        ? ''
+                        : prevSdi;
+                  const prevCountry = (prev.country ?? '').trim();
+                  const nextCountry =
+                    nextArea === 'IT'
+                      ? prevCountry || 'Italia'
+                      : prevCountry.toLowerCase() === 'italia' || prevCountry.toLowerCase() === 'italy'
+                        ? ''
+                        : prevCountry;
+                  return {
+                    ...prev,
+                    fiscalArea: nextArea,
+                    vatRegime: nextRegime,
+                    sdiOrPec: nextSdi,
+                    country: nextCountry,
+                  };
+                });
+              };
+              const isVatRequired = currentArea === 'IT' || currentArea === 'EU';
+              const isSdiRequired = currentArea === 'IT';
+              const vatMissing = completeness.missingFiscal.includes('Partita IVA') || completeness.missingFiscal.includes('VAT Number UE');
+
+              return (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 sm:p-5 space-y-4">
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className={lblCls}>Nome Brand *</label>
+                      <input value={draft.name} onChange={(e) => patch({ name: e.target.value })} placeholder="Es. Bottega Veneta" className={fieldHighlightCls(!draft.name.trim())} />
+                    </div>
+                    <div>
+                      <label className={lblCls}>
+                        Ragione Sociale Completa *{missingTag(completeness.missingFiscal.includes('Ragione Sociale'))}
+                      </label>
+                      <input value={draft.legalName ?? ''} onChange={(e) => patch({ legalName: e.target.value })} placeholder="Es. Bottega Veneta S.r.l." className={fieldHighlightCls(completeness.missingFiscal.includes('Ragione Sociale'))} />
+                    </div>
+                  </div>
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className={lblCls}>Tipologia Cliente / Ruolo *</label>
+                      <select value={draft.clientType} onChange={(e) => patch({ clientType: e.target.value })} className={fieldCls}>
+                        {Array.from(new Set([...clientTypes, draft.clientType].filter(Boolean))).map((t) => <option key={t} value={t}>{t}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={lblCls}>Email Amministrazione</label>
+                      <input type="email" value={draft.email} onChange={(e) => patch({ email: e.target.value })} placeholder="billing@brand.com" className={fieldCls} />
+                    </div>
+                    <div>
+                      <label className={lblCls}>Telefono</label>
+                      <input value={draft.phone} onChange={(e) => patch({ phone: e.target.value })} placeholder="+39 02 ..." className={fieldCls} />
+                    </div>
+                  </div>
+                  <div>
+                    <label className={lblCls}>
+                      Indirizzo Completo di Fatturazione *{missingTag(completeness.missingFiscal.includes('Indirizzo'))}
+                    </label>
+                    <input value={draft.billingAddress} onChange={(e) => patch({ billingAddress: e.target.value })} placeholder="Via ..., CAP" className={fieldHighlightCls(completeness.missingFiscal.includes('Indirizzo'))} />
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className={lblCls}>Città</label>
+                      <input value={draft.city ?? ''} onChange={(e) => patch({ city: e.target.value })} placeholder="Es. Milano" className={fieldCls} />
+                    </div>
+                    <div>
+                      <label className={lblCls}>Sito Web</label>
+                      <input value={draft.website ?? ''} onChange={(e) => patch({ website: e.target.value })} placeholder="https://..." className={fieldCls} />
+                    </div>
+                  </div>
+                  <div>
+                    <label className={lblCls}>Note Interne</label>
+                    <textarea value={draft.notes ?? ''} onChange={(e) => patch({ notes: e.target.value })} rows={2} className={`${fieldCls} resize-none`} />
+                  </div>
+                </div>
+
+                {/* Inquadramento Fiscale & Territorialità */}
+                <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F0F0EF] pb-2.5">
+                    <div>
+                      <h4 className="text-[12.5px] font-semibold uppercase tracking-wider text-[#111111] flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5" /> Inquadramento Fiscale & Territorialità
+                      </h4>
+                      <p className="text-[11px] text-[#8A8A8A] mt-0.5">
+                        Il regime IVA e l’obbligo di codice SDI/PEC si aggiornano automaticamente in base all’area territoriale.
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        currentArea === 'IT'
+                          ? 'bg-slate-50 text-slate-800 border-slate-200'
+                          : currentArea === 'EU'
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                            : 'bg-teal-50 text-teal-800 border-teal-200'
+                      }`}
+                    >
+                      {FISCAL_AREA_SHORT_LABELS[currentArea]} · {CLIENT_VAT_REGIME_SHORT_LABELS[currentRegime]}
+                    </span>
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className={lblCls}>Area Territoriale *</label>
+                      <select
+                        value={currentArea}
+                        onChange={(e) => handleAreaChange(e.target.value as FiscalArea)}
+                        className={fieldCls}
+                      >
+                        <option value="IT">{FISCAL_AREA_LABELS.IT}</option>
+                        <option value="EU">{FISCAL_AREA_LABELS.EU}</option>
+                        <option value="EXTRA_EU">{FISCAL_AREA_LABELS.EXTRA_EU}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className={lblCls}>Paese Specifico</label>
+                      <input
+                        value={draft.country ?? ''}
+                        onChange={(e) => patch({ country: e.target.value })}
+                        placeholder={currentArea === 'IT' ? 'Italia' : currentArea === 'EU' ? 'Es. Francia, Germania, Spagna' : 'Es. USA, UK, Svizzera'}
+                        className={fieldCls}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className={lblCls}>Regime IVA & Fatturazione</label>
+                      <select
+                        value={currentRegime}
+                        onChange={(e) => patch({ vatRegime: e.target.value as ClientVatRegime })}
+                        className={fieldCls}
+                      >
+                        <optgroup label="Italia (IT)">
+                          <option value="IT_22">{CLIENT_VAT_REGIME_LABELS.IT_22}</option>
+                          <option value="IT_SPLIT">{CLIENT_VAT_REGIME_LABELS.IT_SPLIT}</option>
+                          <option value="IT_ART8">{CLIENT_VAT_REGIME_LABELS.IT_ART8}</option>
+                        </optgroup>
+                        <optgroup label="Unione Europea (UE)">
+                          <option value="EU_REVERSE_CHARGE">{CLIENT_VAT_REGIME_LABELS.EU_REVERSE_CHARGE}</option>
+                        </optgroup>
+                        <optgroup label="Extra-UE">
+                          <option value="EXTRA_EU_OUT_OF_SCOPE">{CLIENT_VAT_REGIME_LABELS.EXTRA_EU_OUT_OF_SCOPE}</option>
+                        </optgroup>
+                      </select>
+                    </div>
+                    <div>
+                      <label className={lblCls}>Valuta Predefinita Cliente</label>
+                      <select
+                        value={draft.currency ?? 'EUR'}
+                        onChange={(e) => patch({ currency: e.target.value as ClientCurrency })}
+                        className={fieldCls}
+                      >
+                        {CURRENCY_OPTIONS.map((cur) => (
+                          <option key={cur.value} value={cur.value}>{cur.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className={lblCls}>
+                        {currentArea === 'EXTRA_EU'
+                          ? 'Tax ID / EIN (opzionale)'
+                          : currentArea === 'EU'
+                            ? 'VAT Number UE *'
+                            : 'Partita IVA *'}
+                        {isVatRequired && missingTag(vatMissing)}
+                      </label>
+                      <input
+                        value={draft.vatNumber}
+                        onChange={(e) => patch({ vatNumber: e.target.value })}
+                        placeholder={currentArea === 'IT' ? 'IT01234567890' : currentArea === 'EU' ? 'Es. FR12552016552' : 'Opzionale (es. US EIN / UK VAT)'}
+                        className={fieldHighlightCls(isVatRequired && vatMissing)}
+                      />
+                    </div>
+                    <div>
+                      <label className={lblCls}>
+                        {currentArea === 'IT'
+                          ? 'Codice SDI / PEC *'
+                          : currentArea === 'EU'
+                            ? 'Codice Destinatario Estero'
+                            : 'Codice Destinatario (opzionale)'}
+                        {isSdiRequired && missingTag(completeness.missingFiscal.includes('Codice SDI / PEC'))}
+                      </label>
+                      <input
+                        value={draft.sdiOrPec ?? ''}
+                        onChange={(e) => patch({ sdiOrPec: e.target.value })}
+                        placeholder={currentArea === 'IT' ? 'Es. M5UXCR1 / pec@...' : currentArea === 'EU' ? 'XXXXXXX (auto UE)' : 'Non richiesto per Extra-UE'}
+                        className={fieldHighlightCls(isSdiRequired && completeness.missingFiscal.includes('Codice SDI / PEC'))}
+                      />
+                    </div>
+                  </div>
+
+                  <div
+                    className={`rounded-lg px-3 py-2 text-[11px] border ${
+                      currentArea === 'IT'
+                        ? 'bg-slate-50 border-slate-200 text-slate-700'
+                        : currentArea === 'EU'
+                          ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                          : 'bg-teal-50 border-teal-200 text-teal-800'
+                    }`}
+                  >
+                    {currentArea === 'IT' && (
+                      <span>Per clienti italiani è richiesto un Codice SDI (7 caratteri) oppure un indirizzo PEC valido per la fatturazione elettronica.</span>
+                    )}
+                    {currentArea === 'EU' && (
+                      <span>Operazione intracomunitaria UE: applicato automaticamente <strong>Reverse Charge (IVA 0% - Art. 7-ter)</strong> con codice destinatario estero <strong>XXXXXXX</strong> (assenza di SDI italiano non bloccante).</span>
+                    )}
+                    {currentArea === 'EXTRA_EU' && (
+                      <span>Cliente Extra-UE: applicato automaticamente <strong>Fuori Campo IVA (IVA 0% - Art. 7-ter)</strong>. SDI/PEC e P.IVA italiana non richiesti.</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              );
+            })()}
 
             {section === 'commercial' && (
               <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 sm:p-5 space-y-4">
@@ -735,11 +1125,13 @@ function ClientFormModal({
                 </h4>
                 <div className="grid sm:grid-cols-2 gap-3">
                   <div>
-                    <label className={lblCls}>Termini di Pagamento</label>
+                    <label className={lblCls}>
+                      Termini di Pagamento{missingTag(completeness.missingBanking.includes('Termini di pagamento'))}
+                    </label>
                     <select
                       value={draft.defaultPaymentTerms}
                       onChange={(e) => patch({ defaultPaymentTerms: e.target.value as PaymentTerms })}
-                      className={fieldCls}
+                      className={fieldHighlightCls(completeness.missingBanking.includes('Termini di pagamento'))}
                     >
                       {Array.from(new Set([...paymentTermsOptions, draft.defaultPaymentTerms].filter(Boolean))).map((t) => (
                         <option key={t} value={t}>{t}</option>
@@ -750,11 +1142,11 @@ function ClientFormModal({
                     <label className={lblCls}>Valuta Fatturazione</label>
                     <select
                       value={draft.currency ?? 'EUR'}
-                      onChange={(e) => patch({ currency: e.target.value as 'EUR' | 'USD' | 'GBP' })}
+                      onChange={(e) => patch({ currency: e.target.value as ClientCurrency })}
                       className={fieldCls}
                     >
                       {CURRENCY_OPTIONS.map((cur) => (
-                        <option key={cur} value={cur}>{cur}</option>
+                        <option key={cur.value} value={cur.value}>{cur.label}</option>
                       ))}
                     </select>
                   </div>
@@ -765,8 +1157,10 @@ function ClientFormModal({
                     <input value={draft.bankName ?? ''} onChange={(e) => patch({ bankName: e.target.value })} placeholder="Es. UniCredit Corporate" className={fieldCls} />
                   </div>
                   <div>
-                    <label className={lblCls}>IBAN Cliente</label>
-                    <input value={draft.iban ?? ''} onChange={(e) => patch({ iban: e.target.value.toUpperCase() })} placeholder="IT60 X054 ..." className={`${fieldCls} font-mono`} />
+                    <label className={lblCls}>
+                      IBAN Cliente{missingTag(completeness.missingBanking.includes('IBAN'))}
+                    </label>
+                    <input value={draft.iban ?? ''} onChange={(e) => patch({ iban: e.target.value.toUpperCase() })} placeholder="IT60 X054 ..." className={`${fieldHighlightCls(completeness.missingBanking.includes('IBAN'))} font-mono`} />
                   </div>
                 </div>
               </div>
@@ -793,7 +1187,13 @@ function ClientFormModal({
                 </div>
 
                 {contacts.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[#D4D4D4] bg-[#FAFAF9] py-10 text-center space-y-2">
+                  <div
+                    className={`rounded-xl border border-dashed py-10 text-center space-y-2 ${
+                      highlightMissing && completeness.missingContacts.length > 0
+                        ? 'border-amber-400 bg-amber-50/70'
+                        : 'border-[#D4D4D4] bg-[#FAFAF9]'
+                    }`}
+                  >
                     <p className="text-[12.5px] font-medium text-[#525252]">Nessun referente associato a questo cliente</p>
                     <button
                       type="button"

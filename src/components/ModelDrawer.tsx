@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
-  X, ArrowLeft, Phone as PhoneIcon, Mail, MessageCircle, Ruler, Info, Send, Edit3, Trash2,
+  X, ArrowLeft, Phone as PhoneIcon, Mail, MessageCircle, Ruler, Info, Send, Edit3, Trash2, FileImage,
 } from 'lucide-react';
-import { formatBoardDepartmentBadge, STATUS_LABELS, type Model } from '../lib/types';
+import { formatBoardDepartmentBadge, type AgencySettings, type Model } from '../lib/types';
 import type { ChecklistItemDef } from '../lib/managementTypes';
 import type { TodoTask } from '../lib/modelDetail';
 import { StatusBadge } from './ModelCard';
@@ -14,12 +14,22 @@ import DocsTab from './detail/DocsTab';
 import FinanceTab from './detail/FinanceTab';
 import RightsTab from './detail/RightsTab';
 import SocialLinksBar from './SocialLinksBar';
+import CompCardStudioModal from './CompCardStudioModal';
 import type { UsageRightsContract } from '../lib/usageRightsTypes';
 
 import type { FullEditorTab } from './ModelFullEditorModal';
 import { daysUntilDate, type ComplianceAlert } from '../lib/managementAi';
 import type { BookingEvent, BookingProject } from '../lib/bookingTypes';
 import type { AccountingTransaction } from '../lib/accountingTypes';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../lib/sizeCharts';
+import {
+  useI18n,
+  translateDocType,
+  translateEyeColor,
+  translateHairColor,
+  translateHairstyle,
+  translateModelStatus,
+} from '../lib/i18n';
 
 type Tab = 'overview' | 'media' | 'details' | 'docs' | 'finance' | 'rights';
 
@@ -55,6 +65,8 @@ interface Props {
   bookingEvents?: BookingEvent[];
   bookingProjects?: BookingProject[];
   accountingTransactions?: AccountingTransaction[];
+  canViewBankDetails?: boolean;
+  agencySettings?: AgencySettings;
 }
 
 function QuickAction({ icon, label, onClick }: { icon: React.ReactNode; label: string; onClick: () => void }) {
@@ -114,9 +126,13 @@ export default function ModelDrawer({
   bookingEvents = [],
   bookingProjects = [],
   accountingTransactions = [],
+  canViewBankDetails = true,
+  agencySettings,
 }: Props) {
+  const { lang, locale, tr } = useI18n();
   const [tab, setTab] = useState<Tab>('overview');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [compCardOpen, setCompCardOpen] = useState(false);
 
   useEffect(() => {
     if (initialTabRequest) {
@@ -129,12 +145,12 @@ export default function ModelDrawer({
   const modelRights = rightsContracts.filter((c) => c.modelId === model.id);
 
   const tabs: { id: Tab; label: string }[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'media', label: 'Media & Book' },
-    { id: 'rights', label: modelRights.length ? `Rights & Exclusivity (${modelRights.length})` : 'Rights & Exclusivity' },
-    { id: 'details', label: 'Dettagli & Location' },
-    { id: 'docs', label: 'Documenti & Compliance' },
-    { id: 'finance', label: 'Contabilità' },
+    { id: 'overview', label: tr('Overview', 'Overview') },
+    { id: 'media', label: tr('Media & Book', 'Media & Book') },
+    { id: 'rights', label: modelRights.length ? `${tr('Rights & Exclusivity', 'Rights & Exclusivity')} (${modelRights.length})` : tr('Rights & Exclusivity', 'Rights & Exclusivity') },
+    { id: 'details', label: tr('Dettagli & Location', 'Details & Location') },
+    { id: 'docs', label: tr('Documenti & Compliance', 'Documents & Compliance') },
+    { id: 'finance', label: tr('Contabilità', 'Finance') },
   ];
 
   const alerts: { key: string; level: 'red' | 'amber'; text: string }[] = (() => {
@@ -147,48 +163,46 @@ export default function ModelDrawer({
     }
     const docs = Array.isArray(model.documentsList) ? model.documentsList : [];
     const fallback: { key: string; level: 'red' | 'amber'; text: string }[] = [];
-    const labels: Record<string, string> = {
-      passport: 'Passaporto',
-      id_card: "Carta d'Identità",
-      visa: 'Permesso di Soggiorno / Visto',
-      medical: 'Certificato Medico',
-      contract: 'Contratto Agenzia',
-    };
     const seen = new Set<string>();
     for (const d of docs) {
       seen.add(d.type);
-      const label = labels[d.type] ?? d.type;
+      const label = translateDocType(d.type, lang);
       const days = daysUntilDate(d.expiryDate || null);
       if (d.status === 'Mancante') {
-        fallback.push({ key: d.type, level: 'red', text: `${label} mancante` });
+        fallback.push({ key: d.type, level: 'red', text: tr(`${label} mancante`, `${label} missing`) });
       } else if (d.status === 'Scaduto' || (days !== null && days < 0)) {
-        fallback.push({ key: d.type, level: 'red', text: `${label} scaduto` });
+        fallback.push({ key: d.type, level: 'red', text: tr(`${label} scaduto`, `${label} expired`) });
       } else if (days !== null && days <= 30) {
         fallback.push({
           key: d.type,
           level: 'amber',
-          text: days === 0 ? `${label} in scadenza oggi` : `${label} in scadenza tra ${days} giorni`,
+          text: days === 0
+            ? tr(`${label} in scadenza oggi`, `${label} expires today`)
+            : tr(`${label} in scadenza tra ${days} giorni`, `${label} expires in ${days} days`),
         });
       }
     }
     if (!seen.has('passport') && model.passportExpiry) {
       const days = daysUntilDate(model.passportExpiry);
-      if (days !== null && days < 0) fallback.push({ key: 'pass', level: 'red', text: 'Passaporto scaduto' });
-      else if (days !== null && days <= 30) fallback.push({ key: 'pass', level: 'amber', text: days === 0 ? 'Passaporto in scadenza oggi' : `Passaporto in scadenza tra ${days} giorni` });
+      const passLabel = translateDocType('passport', lang);
+      if (days !== null && days < 0) fallback.push({ key: 'pass', level: 'red', text: tr(`${passLabel} scaduto`, `${passLabel} expired`) });
+      else if (days !== null && days <= 30) fallback.push({ key: 'pass', level: 'amber', text: days === 0 ? tr(`${passLabel} in scadenza oggi`, `${passLabel} expires today`) : tr(`${passLabel} in scadenza tra ${days} giorni`, `${passLabel} expires in ${days} days`) });
     }
     if (!seen.has('visa') && model.visaExpiry) {
       const days = daysUntilDate(model.visaExpiry);
-      if (days !== null && days < 0) fallback.push({ key: 'visa', level: 'red', text: 'Permesso di Soggiorno / Visto scaduto' });
-      else if (days !== null && days <= 30) fallback.push({ key: 'visa', level: 'amber', text: days === 0 ? 'Permesso di Soggiorno / Visto in scadenza oggi' : `Permesso di Soggiorno / Visto in scadenza tra ${days} giorni` });
+      const visaLabel = translateDocType('visa', lang);
+      if (days !== null && days < 0) fallback.push({ key: 'visa', level: 'red', text: tr(`${visaLabel} scaduto`, `${visaLabel} expired`) });
+      else if (days !== null && days <= 30) fallback.push({ key: 'visa', level: 'amber', text: days === 0 ? tr(`${visaLabel} in scadenza oggi`, `${visaLabel} expires today`) : tr(`${visaLabel} in scadenza tra ${days} giorni`, `${visaLabel} expires in ${days} days`) });
     }
     return fallback;
   })();
 
   const measuresUpdated = model.lastUpdated
-    ? `Ultimo aggiornamento: ${new Date(`${model.lastUpdated}T00:00:00`).toLocaleDateString('it-IT')}`
-    : 'Nessun aggiornamento registrato';
+    ? `${tr('Ultimo aggiornamento', 'Last updated')}: ${new Date(`${model.lastUpdated}T00:00:00`).toLocaleDateString(locale)}`
+    : tr('Nessun aggiornamento registrato', 'No update recorded');
 
-  const sendReminder = (via: string) => onToast(`Promemoria ${via} inviato a ${model.name}`);
+  const sendReminder = (via: string) =>
+    onToast(tr(`Promemoria ${via} inviato a ${model.name}`, `${via} reminder sent to ${model.name}`));
 
   return (
     <div className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true">
@@ -203,7 +217,7 @@ export default function ModelDrawer({
                 className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[#111111] hover:text-[#525252] transition-colors"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                Torna a Compliance Sentinel
+                {tr('Torna a Compliance Sentinel', 'Back to Compliance Sentinel')}
               </button>
             </div>
           )}
@@ -255,6 +269,56 @@ export default function ModelDrawer({
                     <span className="px-2 py-0.5 rounded bg-[#111111] text-white text-[10px] font-bold uppercase tracking-wider">
                       {formatBoardDepartmentBadge(model)}
                     </span>
+                    {onUpdateModel && (() => {
+                      const isInTown = model.status === 'in-town';
+                      const toggleInTown = () => {
+                        const nextStatus = isInTown ? 'available' : 'in-town';
+                        const rawNote = (model.statusNote ?? '').trim();
+                        const nextStatusNote = nextStatus === 'in-town'
+                          ? (!rawNote || /^(disponibile|available|fuori citt[aà]|in town)/i.test(rawNote)
+                              ? 'In Town'
+                              : rawNote)
+                          : (/^in town/i.test(rawNote) ? '' : rawNote);
+                        onUpdateModel({
+                          ...model,
+                          status: nextStatus,
+                          statusNote: nextStatusNote,
+                          lastUpdated: new Date().toISOString().slice(0, 10),
+                        });
+                        onToast(
+                          nextStatus === 'in-town'
+                            ? tr('Stato aggiornato: In Town', 'Status updated: In Town')
+                            : tr('Stato aggiornato: Fuori città', 'Status updated: Out of town'),
+                        );
+                      };
+                      return (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isInTown}
+                          onClick={toggleInTown}
+                          title={isInTown ? tr('Disattiva stato In Town', 'Disable In Town status') : tr('Imposta modella come In Town', 'Mark model as In Town')}
+                          className={`inline-flex items-center gap-2 pl-2 pr-2.5 py-0.5 rounded-full border text-[11px] font-semibold transition-colors ${
+                            isInTown
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                              : 'bg-[#F8F8F7] border-[#E5E5E5] text-[#6B6B6B] hover:border-[#C5C5C5] hover:text-[#111111]'
+                          }`}
+                        >
+                          <span
+                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                              isInTown ? 'bg-emerald-500' : 'bg-[#D0D0D0]'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-sm transition-transform ${
+                                isInTown ? 'translate-x-3.5' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </span>
+                          <span>In Town</span>
+                        </button>
+                      );
+                    })()}
                   </div>
                   <p className="text-[12px] text-[#8A8A8A] mt-0.5">
                     {[
@@ -262,7 +326,7 @@ export default function ModelDrawer({
                       model.booker ? `Booker: ${model.booker}` : null,
                     ]
                       .filter(Boolean)
-                      .join(' · ') || 'Profilo talento'}
+                      .join(' · ') || tr('Profilo talento', 'Talent profile')}
                   </p>
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <StatusBadge model={model} />
@@ -273,9 +337,9 @@ export default function ModelDrawer({
                     )}
                   </div>
                   {checklistProgress && checklistProgress.total > 0 && (
-                    <div className="mt-2.5 flex items-center gap-2 max-w-xs" title={checklistProgress.missingLabels.length ? `Mancanti: ${checklistProgress.missingLabels.join(', ')}` : 'Documentazione completa'}>
+                    <div className="mt-2.5 flex items-center gap-2 max-w-xs" title={checklistProgress.missingLabels.length ? `${tr('Mancanti', 'Missing')}: ${checklistProgress.missingLabels.join(', ')}` : tr('Documentazione completa', 'All documents complete')}>
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] shrink-0">
-                        Checklist Docs
+                        {tr('Checklist Docs', 'Docs Checklist')}
                       </span>
                       <div className="flex-1 h-1.5 rounded-full bg-[#EFEFED] overflow-hidden">
                         <div
@@ -349,7 +413,7 @@ export default function ModelDrawer({
           {confirmDelete && onDeleteModel && (
             <div className="mx-6 mb-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
               <span className="font-semibold text-red-900">
-                Eliminare definitivamente {model.name} dal roster?
+                {tr(`Eliminare definitivamente ${model.name} dal roster?`, `Permanently delete ${model.name} from the roster?`)}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -360,29 +424,30 @@ export default function ModelDrawer({
                   }}
                   className="px-3 py-1 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700"
                 >
-                  Elimina
+                  {tr('Elimina', 'Delete')}
                 </button>
                 <button
                   onClick={() => setConfirmDelete(false)}
                   className="px-3 py-1 rounded-lg border border-red-200 bg-white text-red-800"
                 >
-                  Annulla
+                  {tr('Annulla', 'Cancel')}
                 </button>
               </div>
             </div>
           )}
 
           <div className="px-4 sm:px-6 pb-3 flex flex-wrap gap-1.5">
-            <MeasureChip label="A" value={model.heightCm > 0 ? `${model.heightCm}cm` : '—'} updated={measuresUpdated} />
+            <MeasureChip label={tr('A', 'H')} value={model.heightCm > 0 ? `${model.heightCm}cm` : '—'} updated={measuresUpdated} />
             <MeasureChip label="B" value={model.bust > 0 ? `${model.bust}` : '—'} updated={measuresUpdated} />
-            <MeasureChip label="V" value={model.waist > 0 ? `${model.waist}` : '—'} updated={measuresUpdated} />
-            <MeasureChip label="F" value={model.hips > 0 ? `${model.hips}` : '—'} updated={measuresUpdated} />
-            <MeasureChip label="Scarpa" value={model.shoe || '—'} updated={measuresUpdated} />
-            <MeasureChip label="Occhi" value={model.eyes || '—'} updated={measuresUpdated} />
-            <MeasureChip label="Capelli" value={model.hair || '—'} updated={measuresUpdated} />
-            <MeasureChip label="Hairstyle" value={model.hairstyle || '—'} updated={measuresUpdated} />
+            <MeasureChip label={tr('V', 'W')} value={model.waist > 0 ? `${model.waist}` : '—'} updated={measuresUpdated} />
+            <MeasureChip label={tr('F', 'Hi')} value={model.hips > 0 ? `${model.hips}` : '—'} updated={measuresUpdated} />
+            <MeasureChip label={tr('Taglia', 'Size')} value={model.sizes?.it ? formatClothingSizeFull(model.sizes.it, model.division) : '—'} updated={measuresUpdated} />
+            <MeasureChip label={tr('Scarpa', 'Shoes')} value={model.shoe ? formatShoeSizeFull(model.shoe) : '—'} updated={measuresUpdated} />
+            <MeasureChip label={tr('Occhi', 'Eyes')} value={model.eyes ? translateEyeColor(model.eyes, lang) : '—'} updated={measuresUpdated} />
+            <MeasureChip label={tr('Capelli', 'Hair')} value={model.hair ? translateHairColor(model.hair, lang) : '—'} updated={measuresUpdated} />
+            <MeasureChip label="Hairstyle" value={model.hairstyle ? translateHairstyle(model.hairstyle, lang) : '—'} updated={measuresUpdated} />
             <span className="hidden sm:flex items-center gap-1 px-2 py-1.5 text-[10px] text-[#B0B0B0]">
-              <Ruler className="w-3 h-3" /> con hover: ultimo aggiornamento
+              <Ruler className="w-3 h-3" /> {tr('con hover: ultimo aggiornamento', 'hover for last updated')}
             </span>
           </div>
 
@@ -447,6 +512,7 @@ export default function ModelDrawer({
               onToast={onToast}
               onEditSection={onEditModel ? (sec) => onEditModel(model, sec) : undefined}
               highlightDocTypes={highlightDocTypes}
+              canViewBankDetails={canViewBankDetails}
             />
           )}
           {tab === 'finance' && (
@@ -462,21 +528,47 @@ export default function ModelDrawer({
         <div className="px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2 bg-white">
           <span className="text-[11px] text-[#B0B0B0]">
             {[
-              STATUS_LABELS[model.status],
+              translateModelStatus(model.status, lang),
               model.city || null,
-              model.lastUpdated ? `agg. ${new Date(`${model.lastUpdated}T00:00:00`).toLocaleDateString('it-IT')}` : null,
+              model.lastUpdated ? `${tr('agg.', 'upd.')} ${new Date(`${model.lastUpdated}T00:00:00`).toLocaleDateString(locale)}` : null,
             ]
               .filter(Boolean)
               .join(' · ')}
           </span>
-          <button
-            onClick={() => onToast(`Agenda completa inviata a ${model.name}`)}
-            className="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded-lg border border-[#E5E5E5] text-[11.5px] font-medium text-[#111111] hover:bg-[#F8F8F7] transition-colors"
-          >
-            <Send className="w-3.5 h-3.5" /> Invia Agenda settimanale
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCompCardOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileImage className="w-3.5 h-3.5" /> {tr('Genera Composite / Comp Card', 'Generate Comp Card')}
+            </button>
+            <button
+              onClick={() => onToast(tr(`Agenda completa inviata a ${model.name}`, `Full schedule sent to ${model.name}`))}
+              className="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded-lg border border-[#E5E5E5] text-[11.5px] font-medium text-[#111111] hover:bg-[#F8F8F7] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" /> {tr('Invia Agenda settimanale', 'Send Weekly Schedule')}
+            </button>
+          </div>
         </div>
       </div>
+
+      {compCardOpen && (
+        <CompCardStudioModal
+          open={compCardOpen}
+          model={model}
+          agency={
+            agencySettings ?? {
+              name: 'Maison Nova',
+              city: 'Milano',
+              logoText: 'MAISON NOVA',
+              accentColor: '#111111',
+            }
+          }
+          onClose={() => setCompCardOpen(false)}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 }

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Check, Link2, X } from 'lucide-react';
-import type { ClientBrand } from '../../lib/contactsTypes';
+import { findClientInCrm, type ClientBrand } from '../../lib/contactsTypes';
 import { getProjectBillingClient, type BookingProject } from '../../lib/bookingTypes';
 import { ALL_PRODUCT_CATEGORIES } from '../../lib/usageRightsTypes';
+import ClientSelector, { isClientFiscalComplete } from '../ClientSelector';
 
 export const FALLBACK_PROJECT_CATEGORIES = [
   'Shows',
@@ -19,6 +20,9 @@ interface Props {
   clients: ClientBrand[];
   projectCategories?: string[];
   exclusivitySectors?: string[];
+  clientTypes?: string[];
+  paymentTermsOptions?: string[];
+  onCreateClient?: (client: ClientBrand) => void;
   onSave: (patch: Partial<BookingProject>) => void;
   onClose: () => void;
 }
@@ -28,12 +32,26 @@ export default function EditProjectModal({
   clients,
   projectCategories = [],
   exclusivitySectors = [],
+  clientTypes = [],
+  paymentTermsOptions = [],
+  onCreateClient,
   onSave,
   onClose,
 }: Props) {
+  const initialBillingName = getProjectBillingClient(project);
+  const initialCrmMatch =
+    project.billingClientId || initialBillingName
+      ? findClientInCrm(clients, {
+          clientId: project.billingClientId,
+          clientName: initialBillingName,
+        })
+      : undefined;
+
   const [title, setTitle] = useState(project.title);
   const [brandClient, setBrandClient] = useState(project.client);
-  const [billingClient, setBillingClient] = useState(getProjectBillingClient(project));
+  const [billingClientId, setBillingClientId] = useState(initialCrmMatch?.id || '');
+  const [billingClient, setBillingClient] = useState(initialCrmMatch?.name || initialBillingName);
+  const [brandMatchHint, setBrandMatchHint] = useState<string | null>(null);
   const [category, setCategory] = useState(project.category || '');
   const availableSectors = useMemo(
     () => (exclusivitySectors.length > 0 ? exclusivitySectors : ALL_PRODUCT_CATEGORIES),
@@ -51,33 +69,42 @@ export default function EditProjectModal({
     return Array.from(set);
   }, [projectCategories, project.category]);
 
-  const billingOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const c of clients) {
-      if (c.legalName?.trim()) set.add(c.legalName.trim());
-      if (c.name.trim()) set.add(c.name.trim());
-    }
-    return Array.from(set);
-  }, [clients]);
+  const selectedBillingClient = useMemo(
+    () =>
+      billingClientId
+        ? findClientInCrm(clients, { clientId: billingClientId, clientName: billingClient })
+        : undefined,
+    [clients, billingClientId, billingClient],
+  );
 
   const handleCopyBrandToBilling = () => {
-    const matched = clients.find(
-      (c) => c.name.trim().toLowerCase() === brandClient.trim().toLowerCase(),
-    );
-    setBillingClient(matched?.legalName?.trim() || brandClient.trim());
+    const matched = findClientInCrm(clients, { clientName: brandClient });
+    if (matched) {
+      setBillingClientId(matched.id);
+      setBillingClient(matched.name);
+      setBrandMatchHint(null);
+    } else {
+      setBrandMatchHint(
+        `"${brandClient.trim()}" non è ancora in Contacts: apri il menu sotto e clicca "+ Crea Nuovo Cliente".`,
+      );
+    }
   };
+
+  const selectedBillingIncomplete = Boolean(
+    selectedBillingClient && !isClientFiscalComplete(selectedBillingClient),
+  );
 
   const canSave =
     Boolean(title.trim()) &&
-    Boolean(brandClient.trim()) &&
-    Boolean(billingClient.trim());
+    Boolean(brandClient.trim());
 
   const handleSubmit = () => {
     if (!canSave) return;
     onSave({
       title: title.trim(),
       client: brandClient.trim(),
-      billingClient: billingClient.trim(),
+      billingClient: selectedBillingClient?.name || billingClient.trim() || '',
+      billingClientId: selectedBillingClient?.id || billingClientId || '',
       category: category.trim() || availableCategories[0] || 'Campaign',
       productCategory: productCategory.trim() || availableSectors[0] || 'Luxury Fashion',
       notes: notes.trim(),
@@ -128,7 +155,10 @@ export default function EditProjectModal({
               </label>
               <input
                 value={brandClient}
-                onChange={(e) => setBrandClient(e.target.value)}
+                onChange={(e) => {
+                  setBrandClient(e.target.value);
+                  setBrandMatchHint(null);
+                }}
                 list="edit-project-brand-list"
                 placeholder="Es. Armani oppure Studio Casting Rossi"
                 className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
@@ -145,7 +175,7 @@ export default function EditProjectModal({
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                 <label className="text-[11px] font-medium text-[#6B6B6B]">
-                  Cliente Intestatario Fattura (Billing Client) *
+                  Cliente Intestatario Fattura (Da definire in seguito)
                 </label>
                 <button
                   type="button"
@@ -156,21 +186,39 @@ export default function EditProjectModal({
                   <Link2 className="w-3 h-3" /> Coincide con Brand/Referente
                 </button>
               </div>
-              <input
-                value={billingClient}
-                onChange={(e) => setBillingClient(e.target.value)}
-                list="edit-project-billing-list"
-                placeholder="Es. Armani S.p.A. oppure Studio Casting Rossi S.r.l."
-                className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+              <ClientSelector
+                clients={clients}
+                selectedClientId={billingClientId || billingClient}
+                onSelectClient={(id, name) => {
+                  setBillingClientId(id);
+                  setBillingClient(name);
+                  setBrandMatchHint(null);
+                }}
+                onCreateClient={(newClient) => {
+                  onCreateClient?.(newClient);
+                  setBillingClientId(newClient.id);
+                  setBillingClient(newClient.name);
+                  setBrandMatchHint(null);
+                }}
+                clientTypes={clientTypes.length > 0 ? clientTypes : undefined}
+                paymentTermsOptions={paymentTermsOptions.length > 0 ? paymentTermsOptions : undefined}
+                defaultClientName={brandClient.trim()}
+                placeholder="Da definire in seguito (opzionale)…"
+                allowClear
               />
-              <datalist id="edit-project-billing-list">
-                {billingOptions.map((name) => (
-                  <option key={name} value={name} />
-                ))}
-              </datalist>
-              <p className="text-[10.5px] text-[#8A8A8A] mt-1">
-                Soggetto fiscale usato automaticamente in Accounting per intestare le fatture di questo progetto.
-              </p>
+              {brandMatchHint ? (
+                <p className="text-[10.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 mt-1.5">
+                  {brandMatchHint}
+                </p>
+              ) : selectedBillingIncomplete ? (
+                <p className="text-[10.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 mt-1.5">
+                  Dati fatturazione cliente da completare: puoi salvare le modifiche ora e completarli prima di fatturare.
+                </p>
+              ) : (
+                <p className="text-[10px] text-[#8A8A8A] mt-1">
+                  Facoltativo ora: obbligatorio solo al momento della fatturazione.
+                </p>
+              )}
             </div>
           </div>
 

@@ -91,10 +91,17 @@ export function getAnonymizedDayAvailability(
     if (!assignment) continue;
     const status = assignment.dayStatuses[dateIso];
     if (!status || status === 'canceled') continue;
-    if (status === 'confirmed' || status === 'external' || status === 'travel') {
+    if (
+      ev.type === 'travel' ||
+      ev.type === 'accommodation' ||
+      status === 'confirmed' ||
+      status === 'external' ||
+      status === 'travel' ||
+      status === 'accommodation'
+    ) {
       return 'unavailable';
     }
-    if (status.startsWith('option-') || status === 'casting' || status === 'accommodation') {
+    if (status.startsWith('option-') || status === 'casting' || status === 'fitting') {
       hasOptionOrCasting = true;
     }
   }

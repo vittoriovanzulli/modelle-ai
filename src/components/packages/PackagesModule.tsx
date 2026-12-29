@@ -1,32 +1,46 @@
 import { useMemo, useState } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowDown, ArrowUp, BookOpen, Check, ChevronLeft, Copy, ExternalLink, Flame,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, BookOpen, CalendarDays, Check, ChevronLeft, Copy, ExternalLink, Eye, EyeOff, Flame,
   GripVertical, Heart, Link2, MessageSquare, Plus, Send, Sparkles, Star, Trash2,
 } from 'lucide-react';
 import { CURRENT_USER, type AgencySettings, type FilterState, type Model, type ModelSet, type SavedSearch } from '../../lib/types';
-import type { BookingProject } from '../../lib/bookingTypes';
+import {
+  PROJECT_STATUS_SHORT_LABELS,
+  getEffectiveProjectStatus,
+  sortProjectsByActivePriority,
+  type BookingEvent,
+  type BookingProject,
+} from '../../lib/bookingTypes';
 import {
   DEFAULT_PACKAGE_ROLES,
+  PACKAGE_AVAILABILITY_META,
   PACKAGE_STATUS_LABELS,
   PACKAGE_STATUS_STYLES,
   buildArchiveTogglePatch,
+  buildPackageShareUrl,
+  computePackageModelAvailability,
   getPackageBucket,
+  getProjectDateRangeFromEvents,
   type CuratedPackage,
   type PackageBucket,
   type PackageModelBooks,
   type PackageModelItem,
   type PackageStatus,
 } from '../../lib/packageTypes';
-import { computeEngagementRadar, generateCoverPitch, type BriefBuildResult } from '../../lib/packageAi';
+import type { ClientBrand, ContactPerson } from '../../lib/contactsTypes';
+import { computeEngagementRadar, type BriefBuildResult } from '../../lib/packageAi';
 import BookEditorModal from './BookEditorModal';
 import AddModelsToPackageModal from './AddModelsToPackageModal';
 import AddRecipientsDrawer from './AddRecipientsDrawer';
 import AiSmartPackageModal from './AiSmartPackageModal';
-import NewPackageModal from './NewPackageModal';
+import NewPackageModal, { type NewPackageCreatePayload } from './NewPackageModal';
+import SendPackageModal, { type SendPackageCommitPatch } from './SendPackageModal';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../../lib/sizeCharts';
 import PackageListCard, { PackageStatusTabs } from './PackageListCard';
 import type { UsageRightsContract } from '../../lib/usageRightsTypes';
 import AdaptiveCoverImg from '../AdaptiveCoverImg';
 import { getPolaroidCategory, usePolasCategories } from '../../lib/polasCategories';
+import { useI18n, translatePackageAvailability, translatePackageStatus } from '../../lib/i18n';
 
 interface Props {
   packages: CuratedPackage[];
@@ -38,11 +52,14 @@ interface Props {
   onAddSet?: (name: string) => void;
   onDeleteSet?: (id: string) => void;
   projects: BookingProject[];
+  bookingEvents?: BookingEvent[];
+  clients?: ClientBrand[];
+  contacts?: ContactPerson[];
   settings: AgencySettings;
   searchQuery?: string;
   activePackageId: string | null;
   onSelectPackage: (id: string | null) => void;
-  onCreatePackage: (pkg: CuratedPackage) => void;
+  onCreatePackage: (pkg: CuratedPackage, opts?: { openEditor?: boolean }) => void;
   onUpdatePackage: (id: string, updater: (pkg: CuratedPackage) => CuratedPackage) => void;
   onDeletePackage: (id: string) => void;
   onOpenClientPortal: (pkgId: string, recipientId?: string) => void;
@@ -62,6 +79,9 @@ export default function PackagesModule({
   onAddSet,
   onDeleteSet,
   projects,
+  bookingEvents = [],
+  clients = [],
+  contacts = [],
   settings,
   searchQuery = '',
   activePackageId,
@@ -73,6 +93,7 @@ export default function PackagesModule({
   onToast,
   usageRights = [],
 }: Props) {
+  const { lang, t, tr } = useI18n();
   const [tab, setTab] = useState<WorkspaceTab>('curate');
   const [aiBuilderOpen, setAiBuilderOpen] = useState(false);
   const [newPkgOpen, setNewPkgOpen] = useState(false);
@@ -89,6 +110,27 @@ export default function PackagesModule({
     packages.some((p) => getPackageBucket(p) === 'sent') ? 'sent' : 'draft',
   );
   const [quickRecipientsPkgId, setQuickRecipientsPkgId] = useState<string | null>(null);
+  const [sendModalPkgId, setSendModalPkgId] = useState<string | null>(null);
+
+  const sendModalPkg = useMemo(
+    () => (sendModalPkgId ? packages.find((p) => p.id === sendModalPkgId) ?? null : null),
+    [sendModalPkgId, packages],
+  );
+
+  const handleCommitSendPackage = (pkgId: string, patch: SendPackageCommitPatch) => {
+    onUpdatePackage(pkgId, (p) => ({
+      ...p,
+      status: patch.status,
+      shareToken: patch.shareToken,
+      shareMode: patch.shareMode,
+      lastSentAt: patch.lastSentAt,
+      emailSubject: patch.emailSubject,
+      emailBody: patch.emailBody,
+      recipients: patch.recipients,
+      updatedAt: patch.lastSentAt,
+    }));
+    setActiveBucket('sent');
+  };
 
   const { categories: polasCategories } = usePolasCategories();
   const modelMap = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
@@ -136,30 +178,25 @@ export default function PackagesModule({
   }, [extraRoles, activePkg]);
 
   const radarInsights = useMemo(
-    () => (activePkg ? computeEngagementRadar(activePkg, models) : []),
-    [activePkg, models],
+    () => (activePkg ? computeEngagementRadar(activePkg, models, lang) : []),
+    [activePkg, models, lang],
   );
 
-  const handleCreateManual = (payload: {
-    title: string;
-    client: string;
-    projectId?: string;
-    expiresAt: string;
-    role: string;
-    note: string;
-    modelIds: string[];
-    selectedPolasCategories?: string[];
-  }) => {
+  const handleCreateManual = (payload: NewPackageCreatePayload): CuratedPackage => {
     const now = new Date().toISOString();
+    const isEmailSent = payload.shareMode === 'email' && (payload.recipients?.length ?? 0) > 0;
     const pkg: CuratedPackage = {
       id: `pkg-${Date.now()}`,
       title: payload.title,
       client: payload.client,
       projectId: payload.projectId,
-      status: 'draft',
+      status: isEmailSent ? 'sent' : 'draft',
       expiresAt: payload.expiresAt,
+      shootStartDate: payload.shootStartDate,
+      shootEndDate: payload.shootEndDate,
+      showAvailabilityToClient: payload.showAvailabilityToClient,
       booker: CURRENT_USER,
-      emailSubject: `${settings.logoText} × ${payload.client} — ${payload.title}`,
+      emailSubject: payload.emailSubject || `${settings.logoText} × ${payload.client} — ${payload.title}`,
       emailBody: payload.note || `Gentile Team ${payload.client},\n\ndi seguito la selezione curata per il vostro progetto.`,
       items: payload.modelIds.map((id) => {
         const m = modelMap.get(id);
@@ -174,16 +211,22 @@ export default function PackagesModule({
           note: '',
         };
       }),
-      recipients: [],
+      recipients: payload.recipients ?? [],
       feedbacks: [],
+      shareToken: payload.shareToken,
+      shareMode: payload.shareMode,
+      lastSentAt: isEmailSent ? now : undefined,
       createdAt: now,
       updatedAt: now,
     };
-    onCreatePackage(pkg);
-    setNewPkgOpen(false);
-    onSelectPackage(pkg.id);
-    setTab('curate');
-    onToast(`Package "${pkg.title}" creato`);
+    onCreatePackage(pkg, { openEditor: false });
+    setActiveBucket(isEmailSent ? 'sent' : 'draft');
+    onToast(
+      isEmailSent
+        ? `Package "${pkg.title}" creato e pronto per l'invio email`
+        : `Package "${pkg.title}" creato — link pronto da copiare`,
+    );
+    return pkg;
   };
 
   const handleCreateFromAI = (built: BriefBuildResult) => {
@@ -285,24 +328,8 @@ export default function PackagesModule({
     }));
   };
 
-  const applyAiCoverPitchAndNotes = () => {
-    if (!activePkg) return;
-    const res = generateCoverPitch(activePkg, models, settings);
-    onUpdatePackage(activePkg.id, (p) => ({
-      ...p,
-      emailSubject: res.emailSubject,
-      emailBody: res.emailBody,
-      items: p.items.map((i) => ({
-        ...i,
-        aiMicroNote: res.microNotes[i.modelId] ?? i.aiMicroNote,
-      })),
-      updatedAt: new Date().toISOString(),
-    }));
-    onToast('AI Cover Pitch e micro-note strategiche generate');
-  };
-
   const copyTrackedLink = (pkg: CuratedPackage, token: string) => {
-    const url = `${window.location.origin}${window.location.pathname}#/package/${pkg.id}?t=${token}`;
+    const url = buildPackageShareUrl(pkg, token);
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedToken(token);
     onToast('Link univoco tracciato copiato');
@@ -355,7 +382,10 @@ export default function PackagesModule({
             <div>
               <h1 className="text-xl font-semibold text-[#111111] tracking-tight">Smart Packages</h1>
               <p className="text-[13px] text-[#8A8A8A] mt-0.5">
-                Curatela presentazioni cliente, link tracciati, client portal interattivo e brief AI.
+                {tr(
+                  'Curatela presentazioni cliente, link tracciati, client portal interattivo e brief AI.',
+                  'Curated client presentations, tracked links, interactive client portal, and AI briefs.',
+                )}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -363,13 +393,13 @@ export default function PackagesModule({
                 onClick={() => setAiBuilderOpen(true)}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] transition-colors"
               >
-                <Sparkles className="w-3.5 h-3.5" /> Genera Package da Brief Client
+                <Sparkles className="w-3.5 h-3.5" /> {tr('Genera Package da Brief Client', 'Generate Package from Client Brief')}
               </button>
               <button
                 onClick={() => setNewPkgOpen(true)}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[12.5px] font-semibold text-[#111111] hover:border-[#111111] transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" /> New Package
+                <Plus className="w-3.5 h-3.5" /> {t.packages.newPackage}
               </button>
             </div>
           </div>
@@ -382,7 +412,7 @@ export default function PackagesModule({
             />
             <p className="text-[12px] text-[#8A8A8A] tabular-nums">
               {visibleBucketPackages.length}{' '}
-              {visibleBucketPackages.length === 1 ? 'pacchetto' : 'pacchetti'}
+              {visibleBucketPackages.length === 1 ? tr('pacchetto', 'package') : tr('pacchetti', 'packages')}
             </p>
           </div>
 
@@ -390,17 +420,17 @@ export default function PackagesModule({
             <div className="rounded-2xl border border-dashed border-[#D4D4D4] bg-white py-16 px-4 text-center space-y-3">
               <p className="text-[14px] font-semibold text-[#111111]">
                 {activeBucket === 'draft'
-                  ? 'Nessuna bozza presente'
+                  ? tr('Nessuna bozza presente', 'No drafts yet')
                   : activeBucket === 'sent'
-                    ? 'Nessun package inviato al momento'
-                    : 'Nessun package archiviato'}
+                    ? tr('Nessun package inviato al momento', 'No sent packages yet')
+                    : tr('Nessun package archiviato', 'No archived packages')}
               </p>
               <p className="text-[12.5px] text-[#8A8A8A] max-w-md mx-auto">
                 {activeBucket === 'draft'
-                  ? 'Crea un nuovo pacchetto o genera una selezione automatica dal brief di un cliente.'
+                  ? tr('Crea un nuovo pacchetto o genera una selezione automatica dal brief di un cliente.', 'Create a new package or auto-generate a curated selection from a client brief.')
                   : activeBucket === 'sent'
-                    ? 'Aggiungi almeno un destinatario da una bozza per avviare il tracking aperture e shortlist.'
-                    : 'I pacchetti scaduti o archiviati manualmente vengono raccolti qui e possono essere ripristinati in Bozza.'}
+                    ? tr('Aggiungi almeno un destinatario da una bozza per avviare il tracking aperture e shortlist.', 'Send a draft to at least one recipient to start tracking views and shortlists.')
+                    : tr('I pacchetti scaduti o archiviati manualmente vengono raccolti qui e possono essere ripristinati in Bozza.', 'Expired or archived packages are stored here and can be restored to Drafts.')}
               </p>
               {activeBucket !== 'archived' && (
                 <button
@@ -408,7 +438,7 @@ export default function PackagesModule({
                   onClick={() => setNewPkgOpen(true)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" /> New Package
+                  <Plus className="w-3.5 h-3.5" /> {t.packages.newPackage}
                 </button>
               )}
             </div>
@@ -428,6 +458,7 @@ export default function PackagesModule({
                     }}
                     onOpenClientPortal={() => onOpenClientPortal(pkg.id)}
                     onOpenRecipients={() => setQuickRecipientsPkgId(pkg.id)}
+                    onSendPackage={() => setSendModalPkgId(pkg.id)}
                     onToggleArchive={() => toggleArchivePackage(pkg)}
                     onDuplicate={() => duplicatePackage(pkg)}
                     onDelete={() => onDeletePackage(pkg.id)}
@@ -444,6 +475,8 @@ export default function PackagesModule({
             pkg={quickRecipientsPkg}
             models={models}
             usageRights={usageRights}
+            clients={clients}
+            contacts={contacts}
             onRemoveModel={(modelId) => {
               onUpdatePackage(quickRecipientsPkg.id, (p) => ({
                 ...p,
@@ -452,21 +485,15 @@ export default function PackagesModule({
               }));
               onToast('Modella rimossa dal package per conflitto di esclusiva');
             }}
-            onGeneratePitch={() => {
-              const res = generateCoverPitch(quickRecipientsPkg, models, settings);
-              return { emailSubject: res.emailSubject, emailBody: res.emailBody };
-            }}
             onSaveAndSend={(patch) => {
               onUpdatePackage(quickRecipientsPkg.id, (p) => ({
                 ...p,
                 ...patch,
                 updatedAt: new Date().toISOString(),
               }));
-              if (patch.status === 'sent' || patch.status === 'active') {
-                setActiveBucket('sent');
-              }
               onToast('Destinatari aggiornati e link univoci tracciati generati');
             }}
+            onOpenSendModal={() => setSendModalPkgId(quickRecipientsPkg.id)}
             onClose={() => setQuickRecipientsPkgId(null)}
           />
         )}
@@ -486,8 +513,31 @@ export default function PackagesModule({
             models={models}
             selectedModelIds={[]}
             projects={projects}
+            bookingEvents={bookingEvents}
+            clients={clients}
+            contacts={contacts}
+            agencyName={settings.logoText || settings.name}
             onClose={() => setNewPkgOpen(false)}
             onCreate={handleCreateManual}
+            onOpenClientPortal={(id) => onOpenClientPortal(id)}
+            onOpenEditor={(id) => {
+              onSelectPackage(id);
+              setTab('curate');
+            }}
+          />
+        )}
+
+        {sendModalPkg && (
+          <SendPackageModal
+            pkg={sendModalPkg}
+            models={models}
+            settings={settings}
+            project={sendModalPkg.projectId ? projectMap.get(sendModalPkg.projectId) : undefined}
+            clients={clients}
+            contacts={contacts}
+            onCommitSend={(patch) => handleCommitSendPackage(sendModalPkg.id, patch)}
+            onClose={() => setSendModalPkgId(null)}
+            onToast={onToast}
           />
         )}
       </div>
@@ -537,13 +587,13 @@ export default function PackagesModule({
                     className={`px-2 py-0.5 rounded-full text-[10px] font-bold border outline-none cursor-pointer ${PACKAGE_STATUS_STYLES[activePkg.status]}`}
                   >
                     {(Object.keys(PACKAGE_STATUS_LABELS) as PackageStatus[]).map((st) => (
-                      <option key={st} value={st}>{PACKAGE_STATUS_LABELS[st]}</option>
+                      <option key={st} value={st}>{translatePackageStatus(st, lang)}</option>
                     ))}
                   </select>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#8A8A8A] mt-0.5">
-                  <span>Cliente: <strong className="text-[#111111]">{activePkg.client}</strong></span>
-                  <span>Scadenza:</span>
+                  <span>{t.common.client}: <strong className="text-[#111111]">{activePkg.client}</strong></span>
+                  <span>{tr('Scadenza:', 'Expires:')}</span>
                   <input
                     type="date"
                     value={activePkg.expiresAt}
@@ -554,62 +604,163 @@ export default function PackagesModule({
                   />
                   <select
                     value={activePkg.projectId ?? ''}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextProjectId = e.target.value || undefined;
+                      const range = nextProjectId
+                        ? getProjectDateRangeFromEvents(nextProjectId, bookingEvents)
+                        : null;
                       onUpdatePackage(activePkg.id, (p) => ({
                         ...p,
-                        projectId: e.target.value || undefined,
-                      }))
-                    }
+                        projectId: nextProjectId,
+                        shootStartDate: p.shootStartDate || range?.startDate || undefined,
+                        shootEndDate: p.shootEndDate || range?.endDate || undefined,
+                        updatedAt: new Date().toISOString(),
+                      }));
+                    }}
                     className="text-[11.5px] text-[#6B6B6B] bg-[#F8F8F7] rounded px-1.5 py-0.5 outline-none"
                   >
-                    <option value="">Nessun progetto collegato</option>
-                    {projects.map((pr) => (
-                      <option key={pr.id} value={pr.id}>Progetto: {pr.client} — {pr.title}</option>
-                    ))}
+                    <option value="">{tr('Nessun progetto collegato', 'No linked project')}</option>
+                    {sortProjectsByActivePriority(projects, bookingEvents).map((pr) => {
+                      const st = getEffectiveProjectStatus(pr, bookingEvents);
+                      return (
+                        <option key={pr.id} value={pr.id}>
+                          [{PROJECT_STATUS_SHORT_LABELS[st]}] {pr.client} — {pr.title}
+                        </option>
+                      );
+                    })}
                   </select>
+                </div>
+
+                {/* Date Lavoro / Shooting di Riferimento + Toggle Disponibilità Client View */}
+                <div className="flex flex-wrap items-center gap-2 mt-2 text-[11.5px] text-[#6B6B6B]">
+                  <span className="inline-flex items-center gap-1 font-medium text-[#525252]">
+                    <CalendarDays className="w-3.5 h-3.5 text-[#8A8A8A]" />
+                    {t.packages.refShootDates}:
+                  </span>
+                  <input
+                    type="date"
+                    aria-label={tr('Data inizio lavoro di riferimento', 'Reference shoot start date')}
+                    value={activePkg.shootStartDate ?? ''}
+                    onChange={(e) => {
+                      const nextStart = e.target.value || undefined;
+                      onUpdatePackage(activePkg.id, (p) => ({
+                        ...p,
+                        shootStartDate: nextStart,
+                        shootEndDate:
+                          nextStart && p.shootEndDate && p.shootEndDate >= nextStart
+                            ? p.shootEndDate
+                            : nextStart,
+                        updatedAt: new Date().toISOString(),
+                      }));
+                    }}
+                    className="text-[11.5px] text-[#111111] bg-[#F8F8F7] border border-[#E5E5E5] rounded px-1.5 py-0.5 outline-none focus:border-[#111111]"
+                  />
+                  <span className="text-[#8A8A8A]">—</span>
+                  <input
+                    type="date"
+                    aria-label={tr('Data fine lavoro di riferimento', 'Reference shoot end date')}
+                    value={activePkg.shootEndDate ?? ''}
+                    min={activePkg.shootStartDate || undefined}
+                    onChange={(e) => {
+                      const nextEnd = e.target.value || undefined;
+                      onUpdatePackage(activePkg.id, (p) => ({
+                        ...p,
+                        shootEndDate: nextEnd,
+                        updatedAt: new Date().toISOString(),
+                      }));
+                    }}
+                    className="text-[11.5px] text-[#111111] bg-[#F8F8F7] border border-[#E5E5E5] rounded px-1.5 py-0.5 outline-none focus:border-[#111111]"
+                  />
+                  {activePkg.shootStartDate && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdatePackage(activePkg.id, (p) => ({
+                          ...p,
+                          shootStartDate: undefined,
+                          shootEndDate: undefined,
+                          updatedAt: new Date().toISOString(),
+                        }))
+                      }
+                      className="text-[10.5px] text-[#8A8A8A] hover:text-[#111111] underline underline-offset-2 cursor-pointer"
+                    >
+                      {tr('Rimuovi', 'Clear')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const currentlyShown = activePkg.showAvailabilityToClient !== false;
+                      onUpdatePackage(activePkg.id, (p) => ({
+                        ...p,
+                        showAvailabilityToClient: !currentlyShown,
+                        updatedAt: new Date().toISOString(),
+                      }));
+                      onToast(
+                        currentlyShown
+                          ? tr('Disponibilità nascosta nella Client Preview View', 'Availability hidden in Client Preview')
+                          : tr('Disponibilità visibile nella Client Preview View', 'Availability visible in Client Preview'),
+                      );
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer ${
+                      activePkg.showAvailabilityToClient !== false
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                        : 'bg-[#F8F8F7] text-[#8A8A8A] border-[#E5E5E5] hover:border-[#BDBDBD]'
+                    }`}
+                  >
+                    {activePkg.showAvailabilityToClient !== false ? (
+                      <>
+                        <Eye className="w-3 h-3" /> {t.packages.showAvailabilityToClient}
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="w-3 h-3" /> {t.packages.availabilityHidden}
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
-                onClick={applyAiCoverPitchAndNotes}
-                title="AI Cover Pitch & Notes"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap"
+                type="button"
+                onClick={() => setSendModalPkgId(activePkg.id)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" /> AI Cover Pitch
+                <Send className="w-3.5 h-3.5" /> {t.packages.sendPackage}
               </button>
               <button
                 onClick={() => setRecipientsOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap cursor-pointer"
               >
-                <Send className="w-3.5 h-3.5" /> Recipients ({activePkg.recipients.length})
+                <Link2 className="w-3.5 h-3.5" /> {tr('Destinatari', 'Recipients')} ({activePkg.recipients.length})
               </button>
               <button
                 onClick={() => duplicatePackage(activePkg)}
-                title="Duplica questo package"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap"
+                title={tr('Duplica questo package', 'Duplicate this package')}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap cursor-pointer"
               >
-                <Copy className="w-3.5 h-3.5" /> Duplicate
+                <Copy className="w-3.5 h-3.5" /> {tr('Duplica', 'Duplicate')}
               </button>
               <button
                 onClick={() => toggleArchivePackage(activePkg)}
-                title={getPackageBucket(activePkg) === 'archived' ? 'Ripristina in Bozza' : 'Archivia package'}
+                title={getPackageBucket(activePkg) === 'archived' ? tr('Ripristina in Bozza', 'Restore to Drafts') : tr('Archivia package', 'Archive package')}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap cursor-pointer"
               >
                 {getPackageBucket(activePkg) === 'archived' ? (
                   <>
-                    <ArchiveRestore className="w-3.5 h-3.5" /> Ripristina in Bozza
+                    <ArchiveRestore className="w-3.5 h-3.5" /> {tr('Ripristina in Bozza', 'Restore')}
                   </>
                 ) : (
                   <>
-                    <Archive className="w-3.5 h-3.5" /> Archivia
+                    <Archive className="w-3.5 h-3.5" /> {tr('Archivia', 'Archive')}
                   </>
                 )}
               </button>
               <button
                 onClick={() => onOpenClientPortal(activePkg.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[#111111] text-[12px] font-semibold hover:border-[#111111] whitespace-nowrap cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> Client View
               </button>
@@ -802,18 +953,33 @@ export default function PackagesModule({
                                 {fb.state === 'request_option' ? 'Request Option' : 'Shortlist'}
                               </span>
                             ))}
+                            {activePkg.shootStartDate && (() => {
+                              const avail = computePackageModelAvailability(m.id, activePkg, bookingEvents);
+                              if (!avail) return null;
+                              const meta = PACKAGE_AVAILABILITY_META[avail.overall];
+                              return (
+                                <span
+                                  title={avail.breakdownText}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-semibold ${meta.badgeClass}`}
+                                >
+                                  <span aria-hidden="true">{meta.symbol}</span>
+                                  <span>{translatePackageAvailability(avail.overall, lang)}</span>
+                                  {avail.isMixed && (
+                                    <span className="font-normal opacity-80 hidden sm:inline">
+                                      · {avail.breakdownText}
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })()}
                           </div>
 
                           <p className="text-[11.5px] text-[#8A8A8A]">
-                            {m.heightCm} cm · {m.bust}–{m.waist}–{m.hips} · Scarpa {m.shoe} · {m.city}
+                            {m.heightCm} cm · {m.bust}–{m.waist}–{m.hips}
+                            {m.sizes?.it ? ` · ${formatClothingSizeFull(m.sizes.it, m.division)}` : ''}
+                            {m.shoe ? ` · Scarpa ${formatShoeSizeFull(m.shoe)}` : ''}
+                            {m.city ? ` · ${m.city}` : ''}
                           </p>
-
-                          {item.aiMicroNote && (
-                            <p className="text-[11.5px] text-[#6B6B6B] flex items-center gap-1.5">
-                              <Sparkles className="w-3 h-3 text-[#8A8A8A] shrink-0" />
-                              {item.aiMicroNote}
-                            </p>
-                          )}
 
                           {/* Visible Booker Note */}
                           {isEditingNote ? (
@@ -828,7 +994,7 @@ export default function PackagesModule({
                                     setEditingNoteModelId(null);
                                   }
                                 }}
-                                placeholder='Es. "Available only on Sunday"'
+                                placeholder={tr('Es. "Available only on Sunday"', 'e.g. "Available only on Sunday"')}
                                 className="flex-1 px-2.5 py-1 text-[12px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
                               />
                               <button
@@ -838,7 +1004,7 @@ export default function PackagesModule({
                                 }}
                                 className="px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[11px] font-semibold"
                               >
-                                Salva
+                                {tr('Salva', 'Save')}
                               </button>
                             </div>
                           ) : item.note ? (
@@ -952,10 +1118,14 @@ export default function PackagesModule({
               <div>
                 <div className="flex items-center gap-2 mb-3">
                   <Sparkles className="w-4 h-4 text-[#111111]" />
-                  <h2 className="text-[14px] font-semibold text-[#111111]">AI Engagement Radar (Tracking Predittivo)</h2>
+                  <h2 className="text-[14px] font-semibold text-[#111111]">
+                    {tr('AI Engagement Radar (Tracking Predittivo)', 'AI Engagement Radar (Predictive Tracking)')}
+                  </h2>
                 </div>
                 {radarInsights.length === 0 ? (
-                  <p className="text-[12.5px] text-[#8A8A8A]">Aggiungi destinatari per attivare il tracking predittivo.</p>
+                  <p className="text-[12.5px] text-[#8A8A8A]">
+                    {tr('Aggiungi destinatari per attivare il tracking predittivo.', 'Add recipients to enable predictive tracking.')}
+                  </p>
                 ) : (
                   <div className="grid gap-3 md:grid-cols-2">
                     {radarInsights.map((ins) => (
@@ -984,7 +1154,7 @@ export default function PackagesModule({
                         </div>
                         <p className="text-[12px] text-[#6B6B6B] mt-1.5 leading-relaxed">{ins.detail}</p>
                         <p className="text-[11px] font-medium text-[#111111] mt-2 pt-2 border-t border-[#F0F0EF]">
-                          Suggerimento: {ins.suggestedAction}
+                          {tr('Suggerimento:', 'Suggestion:')} {ins.suggestedAction}
                         </p>
                       </div>
                     ))}
@@ -996,30 +1166,30 @@ export default function PackagesModule({
               <div className="rounded-xl border border-[#E5E5E5] bg-white overflow-hidden">
                 <div className="px-4 py-3 border-b border-[#E5E5E5] bg-[#FAFAF9] flex items-center justify-between">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A] flex items-center gap-1.5">
-                    <Link2 className="w-3.5 h-3.5" /> Tabella Link Tracking Univoci
+                    <Link2 className="w-3.5 h-3.5" /> {tr('Tabella Link Tracking Univoci', 'Unique Tracking Links Table')}
                   </p>
                   <button
                     onClick={() => setRecipientsOpen(true)}
                     className="text-[11.5px] font-semibold text-[#111111] hover:underline"
                   >
-                    + Add Recipients
+                    + {tr('Aggiungi Destinatari', 'Add Recipients')}
                   </button>
                 </div>
 
                 {activePkg.recipients.length === 0 ? (
                   <p className="py-10 text-center text-[12.5px] text-[#8A8A8A]">
-                    Nessun destinatario aggiunto. Clicca “Add Recipients” per generare link tracciati.
+                    {tr('Nessun destinatario aggiunto. Clicca “Aggiungi Destinatari” per generare link tracciati.', 'No recipients added yet. Click “Add Recipients” to generate tracked links.')}
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left">
                       <thead>
                         <tr className="text-[10px] uppercase tracking-wider text-[#8A8A8A] border-b border-[#E5E5E5]">
-                          <th className="px-4 py-2.5 font-semibold">Destinatario</th>
-                          <th className="px-4 py-2.5 font-semibold">Stato</th>
-                          <th className="px-4 py-2.5 font-semibold">Ultima apertura</th>
-                          <th className="px-4 py-2.5 font-semibold">Aperture</th>
-                          <th className="px-4 py-2.5 font-semibold text-right">Azioni</th>
+                          <th className="px-4 py-2.5 font-semibold">{tr('Destinatario', 'Recipient')}</th>
+                          <th className="px-4 py-2.5 font-semibold">{tr('Stato', 'Status')}</th>
+                          <th className="px-4 py-2.5 font-semibold">{tr('Ultima apertura', 'Last opened')}</th>
+                          <th className="px-4 py-2.5 font-semibold">{tr('Aperture', 'Opens')}</th>
+                          <th className="px-4 py-2.5 font-semibold text-right">{tr('Azioni', 'Actions')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E5E5E5] text-[12px]">
@@ -1082,9 +1252,9 @@ export default function PackagesModule({
             <div className="space-y-3">
               {activePkg.feedbacks.filter((f) => f.state !== 'none' || f.comment).length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-[#D4D4D4] bg-white py-16 text-center">
-                  <p className="text-[13.5px] font-semibold text-[#111111]">Nessun feedback cliente ancora</p>
+                  <p className="text-[13.5px] font-semibold text-[#111111]">{tr('Nessun feedback cliente ancora', 'No client feedback yet')}</p>
                   <p className="text-[12px] text-[#8A8A8A] mt-1">
-                    Apri “Preview Client View” per testare Shortlist, Request Option e commenti sincronizzati in tempo reale.
+                    {tr('Apri “Anteprima Cliente” per testare Shortlist, Request Option e commenti sincronizzati in tempo reale.', 'Open “Client Preview” to test Shortlist, Request Option, and live-synced comments.')}
                   </p>
                 </div>
               ) : (
@@ -1144,6 +1314,7 @@ export default function PackagesModule({
         <AddModelsToPackageModal
           models={models}
           sets={sets}
+          bookingEvents={bookingEvents}
           savedSearches={savedSearches}
           onSaveSearch={onSaveSearch}
           onDeleteSavedSearch={onDeleteSavedSearch}
@@ -1168,6 +1339,8 @@ export default function PackagesModule({
           pkg={activePkg}
           models={models}
           usageRights={usageRights}
+          clients={clients}
+          contacts={contacts}
           onRemoveModel={(modelId) => {
             onUpdatePackage(activePkg.id, (p) => ({
               ...p,
@@ -1175,10 +1348,6 @@ export default function PackagesModule({
               updatedAt: new Date().toISOString(),
             }));
             onToast('Modella rimossa dal package per conflitto di esclusiva');
-          }}
-          onGeneratePitch={() => {
-            const res = generateCoverPitch(activePkg, models, settings);
-            return { emailSubject: res.emailSubject, emailBody: res.emailBody };
           }}
           onSaveAndSend={(patch) => {
             onUpdatePackage(activePkg.id, (p) => ({
@@ -1188,7 +1357,22 @@ export default function PackagesModule({
             }));
             onToast('Destinatari aggiornati e link univoci tracciati generati');
           }}
+          onOpenSendModal={() => setSendModalPkgId(activePkg.id)}
           onClose={() => setRecipientsOpen(false)}
+        />
+      )}
+
+      {sendModalPkg && (
+        <SendPackageModal
+          pkg={sendModalPkg}
+          models={models}
+          settings={settings}
+          project={sendModalPkg.projectId ? projectMap.get(sendModalPkg.projectId) : undefined}
+          clients={clients}
+          contacts={contacts}
+          onCommitSend={(patch) => handleCommitSendPackage(sendModalPkg.id, patch)}
+          onClose={() => setSendModalPkgId(null)}
+          onToast={onToast}
         />
       )}
     </div>

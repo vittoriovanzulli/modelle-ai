@@ -3,9 +3,9 @@ import {
   SlidersHorizontal, Bookmark, RotateCcw, Save, Plus, Zap, UserCheck, CalendarClock, X, Search, Trash2,
 } from 'lucide-react';
 import {
-  DEFAULT_FILTERS, BOARDS, ROSTER_DEPARTMENTS, STATUSES, ALL_TAGS, EYE_COLORS, HAIR_COLORS, HAIRSTYLES, ETHNICITIES,
-  TRAIT_LABELS, STATUS_LABELS, CUPS, CURRENT_USER, normalizeHairstyle, normalizeRosterDepartments,
-  type FilterState, type Board, type RosterDepartment, type Status, type TraitKey, type TraitFilter,
+  DEFAULT_FILTERS, BOARDS, ROSTER_DEPARTMENTS, ALL_TAGS, EYE_COLORS, HAIR_COLORS, HAIRSTYLES, ETHNICITIES,
+  TRAIT_LABELS, CUPS, CURRENT_USER, normalizeHairstyle, normalizeRosterDepartments,
+  type FilterState, type Board, type RosterDepartment, type TraitKey, type TraitFilter,
   type SavedSearch, type ModelSet,
 } from '../lib/types';
 import {
@@ -15,6 +15,15 @@ import {
   FALLBACK_MEASUREMENT_BOUNDS,
   type MeasurementBounds,
 } from '../lib/modelFilter';
+import { formatClothingRangeLabel, formatShoeRangeLabel } from '../lib/sizeCharts';
+import {
+  useI18n,
+  translateHairColor,
+  translateHairstyle,
+  translateEyeColor,
+  translateEthnicity,
+  translateTrait,
+} from '../lib/i18n';
 
 export type SmartListId = 'today' | 'intown' | 'mine';
 
@@ -35,10 +44,6 @@ function cmToFeetInches(cm: number): string {
   const feet = Math.floor(totalInches / 12);
   const inches = totalInches % 12;
   return `${feet}'${inches}"`;
-}
-
-function euToUsSize(eu: number): number {
-  return Math.max(0, eu - 34);
 }
 
 interface Props {
@@ -106,9 +111,9 @@ function RangeSlider({
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-2 mb-1.5">
-        <span className="text-[11.5px] font-medium text-[#111111] shrink-0">{label}</span>
-        <span className="text-[10px] text-[#8A8A8A] text-right truncate">{displayValue}</span>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mb-1.5">
+        <span className="text-[11.5px] font-medium text-[#111111]">{label}</span>
+        <span className="text-[10px] text-[#8A8A8A] text-right whitespace-normal break-words leading-snug">{displayValue}</span>
       </div>
       <div className="relative h-5">
         <div className="absolute top-1/2 -translate-y-1/2 w-full h-1 rounded-full bg-[#E5E5E5]" />
@@ -140,8 +145,9 @@ function RangeSlider({
 }
 
 function TraitToggle({ label, value, onChange }: { label: string; value: TraitFilter; onChange: (v: TraitFilter) => void }) {
+  const { t } = useI18n();
   const options: TraitFilter[] = ['any', 'yes', 'no'];
-  const labels: Record<TraitFilter, string> = { any: 'Ind.', yes: 'Sì', no: 'No' };
+  const labels: Record<TraitFilter, string> = { any: t.common.any, yes: t.common.yes, no: t.common.no };
   return (
     <div className="flex items-center justify-between gap-2">
       <span className="text-[11.5px] text-[#111111]">{label}</span>
@@ -183,7 +189,13 @@ export default function FilterSidebar({
   smartListCounts,
   bounds = FALLBACK_MEASUREMENT_BOUNDS,
 }: Props) {
+  const { lang, t, fmt } = useI18n();
   const [tab, setTab] = useState<'filters' | 'saved'>('filters');
+  const smartLists: SmartList[] = [
+    { id: 'today', name: t.browser.smartToday, description: t.browser.smartTodayDesc },
+    { id: 'intown', name: t.browser.smartInTown, description: t.browser.smartInTownDesc },
+    { id: 'mine', name: t.browser.smartMine, description: fmt(t.browser.smartMineDesc, { name: CURRENT_USER }) },
+  ];
   const [tagSearch, setTagSearch] = useState('');
   const [saveOpen, setSaveOpen] = useState(false);
   const [searchName, setSearchName] = useState('');
@@ -250,7 +262,7 @@ export default function FilterSidebar({
               }`}
             >
               <SlidersHorizontal className="w-3 h-3 shrink-0" />
-              <span>FILTERS</span>
+              <span>{t.browser.filtersTab}</span>
               {activeCount > 0 && (
                 <span className="px-1 rounded-full text-[8.5px] bg-[#111111] text-white leading-tight">{activeCount}</span>
               )}
@@ -262,13 +274,13 @@ export default function FilterSidebar({
               }`}
             >
               <Bookmark className="w-3 h-3 shrink-0" />
-              <span>SAVED SEARCHES</span>
+              <span>{t.browser.savedSearchesTab}</span>
             </button>
           </div>
           <button
             onClick={onClose}
             className="p-2 hover:bg-[#F8F8F7] rounded-md shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
-            aria-label="Nascondi pannello"
+            aria-label={t.browser.hidePanel}
           >
             <X className="w-5 h-5 md:w-4 md:h-4 text-[#8A8A8A]" />
           </button>
@@ -279,8 +291,8 @@ export default function FilterSidebar({
             <>
               <div className="space-y-1.5">
                 {([
-                  ['mineOnly', <span key="m" className="flex items-center gap-1.5"><UserCheck className="w-3.5 h-3.5" /> Mine Only</span>],
-                  ['inTownOnly', <span key="i" className="flex items-center gap-1.5"><CalendarClock className="w-3.5 h-3.5" /> In Town Only</span>],
+                  ['mineOnly', <span key="m" className="flex items-center gap-1.5"><UserCheck className="w-3.5 h-3.5" /> {t.browser.mineOnly}</span>],
+                  ['inTownOnly', <span key="i" className="flex items-center gap-1.5"><CalendarClock className="w-3.5 h-3.5" /> {t.browser.inTownOnly}</span>],
                 ] as [keyof FilterState, React.ReactNode][]).map(([key, label]) => (
                   <button
                     key={key}
@@ -297,10 +309,10 @@ export default function FilterSidebar({
                 ))}
               </div>
 
-              <Section title="Board & Departments">
+              <Section title={t.browser.boardAndDepts}>
                 <div className="space-y-2.5">
                   <div>
-                    <p className="text-[10px] font-medium uppercase tracking-wider text-[#B0B0B0] mb-1.5">Board</p>
+                    <p className="text-[10px] font-medium uppercase tracking-wider text-[#B0B0B0] mb-1.5">{t.browser.board}</p>
                     <div className="flex flex-wrap gap-1">
                       {BOARDS.map((b) => (
                         <Chip
@@ -314,7 +326,7 @@ export default function FilterSidebar({
                     </div>
                   </div>
                   <div>
-                    <p className="text-[10px] font-medium uppercase tracking-wider text-[#B0B0B0] mb-1.5">Department</p>
+                    <p className="text-[10px] font-medium uppercase tracking-wider text-[#B0B0B0] mb-1.5">{t.browser.department}</p>
                     <div className="flex flex-wrap gap-1">
                       {ROSTER_DEPARTMENTS.map((dept) => {
                         const selectedDepts = filters.departments ?? [];
@@ -338,37 +350,29 @@ export default function FilterSidebar({
                 </div>
               </Section>
 
-              <Section title="Disponibilità">
-                <div className="flex flex-wrap gap-1">
-                  {STATUSES.map((s) => (
-                    <Chip key={s} active={filters.statuses.includes(s)} onClick={() => onChange({ ...filters, statuses: toggle<Status>(filters.statuses, s) })}>{STATUS_LABELS[s]}</Chip>
-                  ))}
-                </div>
-              </Section>
-
-              <Section title="Tag">
+              <Section title={t.browser.tags}>
                 <div className="relative mb-2">
                   <Search className="w-3.5 h-3.5 text-[#8A8A8A] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     value={tagSearch}
                     onChange={(e) => setTagSearch(e.target.value)}
-                    placeholder="Cerca tag (es. Runway)…"
+                    placeholder={t.browser.searchTags}
                     className="w-full pl-8 pr-3 py-1.5 text-[11.5px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:bg-white focus:border-[#E5E5E5]"
                   />
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {visibleTags.length > 0 ? visibleTags.map((t) => (
-                    <Chip key={t} active={filters.tags.includes(t)} onClick={() => onChange({ ...filters, tags: toggle(filters.tags, t) })}>{t}</Chip>
+                  {visibleTags.length > 0 ? visibleTags.map((tag) => (
+                    <Chip key={tag} active={filters.tags.includes(tag)} onClick={() => onChange({ ...filters, tags: toggle(filters.tags, tag) })}>{tag}</Chip>
                   )) : (
-                    <span className="text-[11px] text-[#B0B0B0]">Nessun tag corrispondente.</span>
+                    <span className="text-[11px] text-[#B0B0B0]">{t.browser.noTags}</span>
                   )}
                 </div>
               </Section>
 
-              <Section title="Range Misure">
+              <Section title={t.browser.measurementRange}>
                 <div className="space-y-3">
                   <RangeSlider
-                    label="Altezza"
+                    label={t.browser.height}
                     displayValue={`${clampedHeightMin}–${clampedHeightMax} cm (${cmToFeetInches(clampedHeightMin)}–${cmToFeetInches(clampedHeightMax)})`}
                     absMin={bounds.height.min}
                     absMax={bounds.height.max}
@@ -378,7 +382,7 @@ export default function FilterSidebar({
                     onMax={(v) => onChange({ ...filters, heightMax: v })}
                   />
                   <RangeSlider
-                    label="Busto"
+                    label={t.browser.bust}
                     displayValue={`${clampedBustMin}–${clampedBustMax} cm`}
                     absMin={bounds.bust.min}
                     absMax={bounds.bust.max}
@@ -388,7 +392,7 @@ export default function FilterSidebar({
                     onMax={(v) => onChange({ ...filters, bustMax: v })}
                   />
                   <RangeSlider
-                    label="Vita"
+                    label={t.browser.waist}
                     displayValue={`${clampedWaistMin}–${clampedWaistMax} cm`}
                     absMin={bounds.waist.min}
                     absMax={bounds.waist.max}
@@ -398,7 +402,7 @@ export default function FilterSidebar({
                     onMax={(v) => onChange({ ...filters, waistMax: v })}
                   />
                   <RangeSlider
-                    label="Fianchi"
+                    label={t.browser.hips}
                     displayValue={`${clampedHipsMin}–${clampedHipsMax} cm`}
                     absMin={bounds.hips.min}
                     absMax={bounds.hips.max}
@@ -408,8 +412,8 @@ export default function FilterSidebar({
                     onMax={(v) => onChange({ ...filters, hipsMax: v })}
                   />
                   <RangeSlider
-                    label="Taglia"
-                    displayValue={`EU ${clampedSizeMin}–${clampedSizeMax} (US ${euToUsSize(clampedSizeMin)}–${euToUsSize(clampedSizeMax)})`}
+                    label={t.browser.dressSize}
+                    displayValue={formatClothingRangeLabel(clampedSizeMin, clampedSizeMax)}
                     absMin={bounds.size.min}
                     absMax={bounds.size.max}
                     min={clampedSizeMin}
@@ -419,7 +423,7 @@ export default function FilterSidebar({
                   />
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-[11.5px] font-medium text-[#111111]">Coppa</span>
+                      <span className="text-[11.5px] font-medium text-[#111111]">{t.browser.cup}</span>
                       <span className="text-[10px] text-[#8A8A8A]">{CUPS[filters.cupMin]}–{CUPS[filters.cupMax]}</span>
                     </div>
                     <div className="flex gap-1">
@@ -439,8 +443,8 @@ export default function FilterSidebar({
                     </div>
                   </div>
                   <RangeSlider
-                    label="Scarpe"
-                    displayValue={`${clampedShoeMin}–${clampedShoeMax} EU`}
+                    label={t.browser.shoes}
+                    displayValue={formatShoeRangeLabel(clampedShoeMin, clampedShoeMax)}
                     absMin={bounds.shoe.min}
                     absMax={bounds.shoe.max}
                     min={clampedShoeMin}
@@ -449,7 +453,7 @@ export default function FilterSidebar({
                     onMax={(v) => onChange({ ...filters, shoeMax: v })}
                   />
                   <RangeSlider
-                    label="Peso"
+                    label={t.browser.weight}
                     displayValue={`${clampedWeightMin}–${clampedWeightMax} kg`}
                     absMin={bounds.weight.min}
                     absMax={bounds.weight.max}
@@ -461,31 +465,37 @@ export default function FilterSidebar({
                 </div>
               </Section>
 
-              <Section title="Colore Capelli">
+              <Section title={t.browser.hairColor}>
                 <div className="flex flex-wrap gap-1">
                   {HAIR_COLORS.map((c) => (
-                    <Chip key={c} active={filters.hair.includes(c)} onClick={() => onChange({ ...filters, hair: toggle(filters.hair, c) })}>{c}</Chip>
+                    <Chip key={c} active={filters.hair.includes(c)} onClick={() => onChange({ ...filters, hair: toggle(filters.hair, c) })}>
+                      {translateHairColor(c, lang)}
+                    </Chip>
                   ))}
                 </div>
               </Section>
 
-              <Section title="Hairstyle">
+              <Section title={t.browser.hairstyle}>
                 <div className="flex flex-wrap gap-1">
                   {HAIRSTYLES.map((h) => (
-                    <Chip key={h} active={(filters.hairstyles ?? []).includes(h)} onClick={() => onChange({ ...filters, hairstyles: toggle(filters.hairstyles ?? [], h) })}>{h}</Chip>
+                    <Chip key={h} active={(filters.hairstyles ?? []).includes(h)} onClick={() => onChange({ ...filters, hairstyles: toggle(filters.hairstyles ?? [], h) })}>
+                      {translateHairstyle(h, lang)}
+                    </Chip>
                   ))}
                 </div>
               </Section>
 
-              <Section title="Colore Occhi">
+              <Section title={t.browser.eyeColor}>
                 <div className="flex flex-wrap gap-1">
                   {EYE_COLORS.map((c) => (
-                    <Chip key={c} active={filters.eyes.includes(c)} onClick={() => onChange({ ...filters, eyes: toggle(filters.eyes, c) })}>{c}</Chip>
+                    <Chip key={c} active={filters.eyes.includes(c)} onClick={() => onChange({ ...filters, eyes: toggle(filters.eyes, c) })}>
+                      {translateEyeColor(c, lang)}
+                    </Chip>
                   ))}
                 </div>
               </Section>
 
-              <Section title="Ethnicity / Etnia">
+              <Section title={t.browser.ethnicity}>
                 <div className="flex flex-wrap gap-1">
                   {ETHNICITIES.map((eth) => (
                     <Chip
@@ -495,18 +505,18 @@ export default function FilterSidebar({
                         onChange({ ...filters, ethnicities: toggle(filters.ethnicities ?? [], eth) })
                       }
                     >
-                      {eth}
+                      {translateEthnicity(eth, lang)}
                     </Chip>
                   ))}
                 </div>
               </Section>
 
-              <Section title="Dettagli">
+              <Section title={t.browser.details}>
                 <div className="space-y-2">
                   {(Object.keys(TRAIT_LABELS) as TraitKey[]).map((k) => (
                     <TraitToggle
                       key={k}
-                      label={TRAIT_LABELS[k]}
+                      label={translateTrait(k, lang)}
                       value={filters.traits[k]}
                       onChange={(v) => onChange({ ...filters, traits: { ...filters.traits, [k]: v } })}
                     />
@@ -516,9 +526,9 @@ export default function FilterSidebar({
             </>
           ) : (
             <>
-              <Section title="Smart Lists">
+              <Section title={t.browser.smartLists}>
                 <div className="space-y-1.5">
-                  {SMART_LISTS.map((s) => {
+                  {smartLists.map((s) => {
                     const active = activeSmartList === s.id;
                     return (
                       <button
@@ -544,9 +554,9 @@ export default function FilterSidebar({
                 </div>
               </Section>
 
-              <Section title={`Ricerche salvate (${savedSearches.length})`}>
+              <Section title={`${t.browser.savedSearches} (${savedSearches.length})`}>
                 {savedSearches.length === 0 ? (
-                  <p className="text-[11.5px] text-[#B0B0B0]">Imposta dei filtri e premi “Save Search” per riutilizzarli con un clic.</p>
+                  <p className="text-[11.5px] text-[#B0B0B0]">{t.browser.savedSearchesEmpty}</p>
                 ) : (
                   <div className="space-y-1">
                     {savedSearches.map((s) => (
@@ -582,9 +592,9 @@ export default function FilterSidebar({
                           >
                             <Bookmark className="w-3.5 h-3.5 text-[#8A8A8A] shrink-0" />
                             <span className="min-w-0 flex-1">
-                              <span className="block text-[12px] text-[#111111] truncate">{s.name}</span>
+                              <span className="block text-[12px] text-[#111111] whitespace-normal break-words leading-snug">{s.name}</span>
                               {((s.filters.divisions?.length ?? 0) > 0 || ((s.filters as Partial<FilterState>).departments?.length ?? 0) > 0) && (
-                                <span className="block text-[9.5px] uppercase tracking-wider text-[#8A8A8A] truncate">
+                                <span className="block text-[9.5px] uppercase tracking-wider text-[#8A8A8A] whitespace-normal break-words leading-snug">
                                   {[
                                     ...(s.filters.divisions ?? []).filter((d) => d === 'Women' || d === 'Men'),
                                     ...normalizeRosterDepartments((s.filters as Partial<FilterState>).departments),
@@ -608,11 +618,11 @@ export default function FilterSidebar({
                   onClick={() => setSaveOpen(true)}
                   className="mt-2 w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#E5E5E5] text-[11.5px] font-semibold text-[#111111] hover:bg-[#F8F8F7] transition-colors"
                 >
-                  <Save className="w-3.5 h-3.5" /> Save Search
+                  <Save className="w-3.5 h-3.5" /> {t.browser.saveSearch}
                 </button>
               </Section>
 
-              <Section title={`Sets manuali (${sets.length})`}>
+              <Section title={`${t.browser.manualSets} (${sets.length})`}>
                 <div className="space-y-1">
                   {sets.map((s) => {
                     const active = activeSetId === s.id;
@@ -628,7 +638,7 @@ export default function FilterSidebar({
                           className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left"
                         >
                           <Bookmark className={`w-3.5 h-3.5 shrink-0 ${active ? 'fill-white' : 'text-[#8A8A8A]'}`} />
-                          <span className="text-[12px] truncate">{s.name}</span>
+                          <span className="text-[12px] whitespace-normal break-words leading-snug">{s.name}</span>
                           <span className={`ml-auto text-[10px] ${active ? 'text-white/70' : 'text-[#B0B0B0]'}`}>{s.modelIds.length}</span>
                         </button>
                         {sets.length > 1 && (
@@ -650,7 +660,7 @@ export default function FilterSidebar({
                   onClick={() => setNewSetOpen(true)}
                   className="mt-2 w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-[#D4D4D4] text-[11.5px] font-semibold text-[#6B6B6B] hover:border-[#111111] hover:text-[#111111] transition-colors"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Add New Set
+                  <Plus className="w-3.5 h-3.5" /> {t.browser.addNewSet}
                 </button>
               </Section>
             </>
@@ -665,16 +675,16 @@ export default function FilterSidebar({
             }}
             className="flex items-center gap-1.5 min-h-[40px] px-2 text-[12px] text-[#8A8A8A] hover:text-[#111111] transition-colors shrink-0"
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Azzera
+            <RotateCcw className="w-3.5 h-3.5" /> {t.common.reset}
           </button>
           <span className="hidden md:inline ml-auto text-[11.5px] font-semibold text-[#111111]">
-            {resultCount} profili
+            {resultCount} {t.common.profiles}
           </span>
           <button
             onClick={onClose}
             className="md:hidden ml-auto flex-1 min-h-[42px] px-4 rounded-xl bg-[#111111] text-white text-[13px] font-semibold hover:bg-[#2A2A2A] transition-colors"
           >
-            Mostra {resultCount} Risultati
+            {fmt(t.common.showResults, { count: resultCount })}
           </button>
         </div>
       </div>
@@ -683,12 +693,12 @@ export default function FilterSidebar({
         <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/40" onClick={() => setSaveOpen(false)} />
           <div className="relative w-full max-w-xs bg-white rounded-2xl shadow-2xl p-5">
-            <h3 className="text-[14px] font-semibold text-[#111111] mb-3">Save Search</h3>
+            <h3 className="text-[14px] font-semibold text-[#111111] mb-3">{t.browser.saveSearch}</h3>
             <input
               value={searchName}
               onChange={(e) => setSearchName(e.target.value)}
               autoFocus
-              placeholder='Es. "178 Occhi Verdi"'
+              placeholder={t.browser.saveSearchPlaceholder}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && searchName.trim()) {
                   onSaveSearch(searchName.trim());
@@ -699,7 +709,7 @@ export default function FilterSidebar({
               className="w-full px-3 py-2 text-[13px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:border-[#E5E5E5] mb-3"
             />
             <div className="flex gap-2 justify-end">
-              <button onClick={() => setSaveOpen(false)} className="px-3 py-2 text-[12px] text-[#6B6B6B] hover:text-[#111111]">Annulla</button>
+              <button onClick={() => setSaveOpen(false)} className="px-3 py-2 text-[12px] text-[#6B6B6B] hover:text-[#111111]">{t.common.cancel}</button>
               <button
                 onClick={() => {
                   if (searchName.trim()) {
@@ -710,7 +720,7 @@ export default function FilterSidebar({
                 }}
                 className="px-4 py-2 bg-[#111111] text-white text-[12.5px] font-semibold rounded-lg hover:bg-[#2A2A2A] transition-colors"
               >
-                Salva
+                {t.common.save}
               </button>
             </div>
           </div>
@@ -721,12 +731,12 @@ export default function FilterSidebar({
         <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/40" onClick={() => setNewSetOpen(false)} />
           <div className="relative w-full max-w-xs bg-white rounded-2xl shadow-2xl p-5">
-            <h3 className="text-[14px] font-semibold text-[#111111] mb-3">Nuovo Set manuale</h3>
+            <h3 className="text-[14px] font-semibold text-[#111111] mb-3">{t.browser.newSetTitle}</h3>
             <input
               value={newSetName}
               onChange={(e) => setNewSetName(e.target.value)}
               autoFocus
-              placeholder='Es. "Casting Vogue FW26"'
+              placeholder={t.browser.newSetPlaceholder}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && newSetName.trim()) {
                   onAddSet(newSetName.trim());
@@ -737,7 +747,7 @@ export default function FilterSidebar({
               className="w-full px-3 py-2 text-[13px] bg-[#F8F8F7] border border-transparent rounded-lg outline-none focus:border-[#E5E5E5] mb-3"
             />
             <div className="flex gap-2 justify-end">
-              <button onClick={() => setNewSetOpen(false)} className="px-3 py-2 text-[12px] text-[#6B6B6B] hover:text-[#111111]">Annulla</button>
+              <button onClick={() => setNewSetOpen(false)} className="px-3 py-2 text-[12px] text-[#6B6B6B] hover:text-[#111111]">{t.common.cancel}</button>
               <button
                 onClick={() => {
                   if (newSetName.trim()) {
@@ -748,7 +758,7 @@ export default function FilterSidebar({
                 }}
                 className="px-4 py-2 bg-[#111111] text-white text-[12.5px] font-semibold rounded-lg hover:bg-[#2A2A2A] transition-colors"
               >
-                Crea Set
+                {t.browser.createSet}
               </button>
             </div>
           </div>

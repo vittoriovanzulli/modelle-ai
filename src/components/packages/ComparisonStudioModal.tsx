@@ -3,6 +3,7 @@ import { CalendarPlus, Check, Heart, X } from 'lucide-react';
 import type { Model } from '../../lib/types';
 import type { ClientFeedbackState, PackageModelItem } from '../../lib/packageTypes';
 import AdaptiveCoverImg from '../AdaptiveCoverImg';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../../lib/sizeCharts';
 
 interface Props {
   models: Model[];
@@ -24,7 +25,8 @@ const COMPARE_ROWS: CompareRow[] = [
   { label: 'Busto', getValue: (m) => `${m.bust} cm` },
   { label: 'Vita', getValue: (m) => `${m.waist} cm` },
   { label: 'Fianchi', getValue: (m) => `${m.hips} cm` },
-  { label: 'Scarpe', getValue: (m) => m.shoe },
+  { label: 'Taglia', getValue: (m) => (m.sizes?.it ? formatClothingSizeFull(m.sizes.it, m.division) : '—') },
+  { label: 'Scarpe', getValue: (m) => (m.shoe ? formatShoeSizeFull(m.shoe) : '—') },
   { label: 'Occhi', getValue: (m) => m.eyes },
   { label: 'Capelli', getValue: (m) => m.hair },
   { label: 'Hairstyle', getValue: (m) => m.hairstyle },
@@ -144,10 +146,10 @@ export default function ComparisonStudioModal({
                       )}
                     </div>
                     <div className="p-3.5">
-                      <p className="text-[15px] font-semibold text-[#111111] tracking-tight truncate">
+                      <p className="text-[15px] font-semibold text-[#111111] tracking-tight whitespace-normal break-words leading-snug">
                         {m.name}
                       </p>
-                      <p className="text-[11px] text-[#8A8A8A] truncate">
+                      <p className="text-[11px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
                         {m.city} · {m.division}
                       </p>
                     </div>

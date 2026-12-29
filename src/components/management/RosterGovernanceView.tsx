@@ -318,7 +318,7 @@ export default function RosterGovernanceView({
             <div className="flex items-center gap-3 px-6 h-16 border-b border-[#E5E5E5] shrink-0">
               <img src={editingModel.cover} alt={editingModel.name} className="w-9 h-12 rounded-md object-cover border border-[#E5E5E5]" />
               <div className="min-w-0 flex-1">
-                <p className="text-[14px] font-semibold text-[#111111] truncate">{editingModel.name}</p>
+                <p className="text-[14px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{editingModel.name}</p>
                 <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A8A8A]">
                   {formatBoardDepartmentBadge(editingModel)}
                 </p>
@@ -483,18 +483,31 @@ export default function RosterGovernanceView({
                     return (
                       <label
                         key={item.id}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-[#E5E5E5] cursor-pointer hover:bg-[#FAFAF9] text-[12px]"
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border cursor-pointer text-[12px] transition-colors ${
+                          done
+                            ? 'bg-emerald-50/70 border-emerald-200 hover:bg-emerald-50'
+                            : 'border-[#E5E5E5] hover:bg-[#FAFAF9]'
+                        }`}
                       >
                         <input
                           type="checkbox"
                           checked={done}
                           onChange={() => toggleChecklist(editingModel.id, item.id)}
-                          className="accent-[#111111]"
+                          className={done ? 'accent-emerald-600' : 'accent-[#111111]'}
                         />
-                        <span className="flex-1 text-[#111111] font-medium">{item.label}</span>
-                        {item.required && (
+                        <span className={`flex-1 font-medium ${done ? 'text-emerald-950' : 'text-[#111111]'}`}>
+                          {item.label}
+                        </span>
+                        {done ? (
+                          <span
+                            title="Completata"
+                            className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 shrink-0"
+                          >
+                            <Check className="w-2.5 h-2.5 stroke-[2.75]" />
+                          </span>
+                        ) : item.required ? (
                           <span className="text-[9.5px] uppercase font-bold text-[#8A8A8A]">Obbl.</span>
-                        )}
+                        ) : null}
                       </label>
                     );
                   })}

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
-  ChevronDown, ChevronLeft, Copy, Check, ExternalLink,
-  Package as PackageIcon, Pencil, Plus, Sparkles, Trash2, Users, Calendar, MapPin, FileText, X,
+  AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, Copy, Check, ExternalLink,
+  Package as PackageIcon, Pencil, Plus, RotateCcw, Send, Sparkles, Trash2, Users, Calendar, MapPin, FileText, X,
 } from 'lucide-react';
 import type { AgencySettings, Model, Package as SmartPkg } from '../../lib/types';
 import {
@@ -10,7 +10,6 @@ import {
   type CuratedPackage,
   type PackageBucket,
 } from '../../lib/packageTypes';
-import { generateCoverPitch } from '../../lib/packageAi';
 import type { UsageRightsContract } from '../../lib/usageRightsTypes';
 import ProjectPackageBuilderModal from './ProjectPackageBuilderModal';
 import AddModelsToProjectModal from './AddModelsToProjectModal';
@@ -18,32 +17,48 @@ import RemoveModelFromProjectModal from './RemoveModelFromProjectModal';
 import DeleteProjectModal from './DeleteProjectModal';
 import EditProjectModal from './EditProjectModal';
 import AddRecipientsDrawer from '../packages/AddRecipientsDrawer';
+import SendPackageModal from '../packages/SendPackageModal';
 import PackageListCard, { PackageStatusTabs } from '../packages/PackageListCard';
-import type { ClientBrand } from '../../lib/contactsTypes';
+import { isBillingClientValid, type ClientBrand, type ContactPerson } from '../../lib/contactsTypes';
+import { formatClothingSizeFull } from '../../lib/sizeCharts';
 import {
   DAY_STATUS_LABELS,
   DAY_STATUS_SHORT,
+  EVENT_TYPE_COLORS,
   EVENT_TYPE_LABELS,
   formatShortDay,
   getDateRange,
+  getEventFieldLabels,
+  PROJECT_STATUS_BADGE_STYLES,
+  PROJECT_STATUS_LABELS,
+  PROJECT_STATUS_ORDER,
+  PROJECT_STATUS_SHORT_LABELS,
+  getEffectiveProjectStatus,
   getProjectBillingClient,
+  isProjectNeedingMoveToBillable,
   type BookingEvent,
   type BookingProject,
   type ModelDayStatus,
   type ProjectExpense,
+  type ProjectStatus,
 } from '../../lib/bookingTypes';
+import { useI18n, translateProjectStatus } from '../../lib/i18n';
 import {
   computeFourPillarsSummary,
+  computeModelFiscalSettlement,
   EXPENSE_PAID_BY_BADGES,
   EXPENSE_PAID_BY_LABELS,
   formatMoney,
   EXPENSE_CATEGORIES,
+  getExpenseAllocation,
   getTransactionAgencyProfit,
   getTransactionCategoryBadge,
   getTransactionCategoryLabel,
   getTransactionClientAgencyFee,
   getTransactionModelNet,
   isExpenseCategory,
+  isExpenseClientBillable,
+  round2,
   type AccountingTransaction,
   type Invoice,
 } from '../../lib/accountingTypes';
@@ -61,10 +76,12 @@ interface Props {
   initialTab?: ProjectDetailTab;
   onBack: () => void;
   onUpdateProject: (projectId: string, patch: Partial<BookingProject>) => void;
+  onChangeProjectStatus?: (projectId: string, nextStatus: ProjectStatus) => void;
   onUpdateEvent: (eventId: string, patch: Partial<BookingEvent>) => void;
   onOpenEventDrawer: (eventId: string) => void;
   onAddEvent: (projectId: string) => void;
   onOpenCallSheet: (event: BookingEvent) => void;
+  onOpenDigitalCallSheet?: (event: BookingEvent, modelId: string) => void;
   onOpenConflicts: () => void;
   onCreatePackageFromModels: (title: string, note: string, modelIds: string[]) => Promise<void>;
   onOpenCasting: (pkg: SmartPkg) => void;
@@ -103,13 +120,18 @@ interface Props {
   ) => void;
   accountingInvoices?: Invoice[];
   clients?: ClientBrand[];
+  contacts?: ContactPerson[];
   projectCategories?: string[];
   exclusivitySectors?: string[];
   expenseCategories?: string[];
+  clientTypes?: string[];
+  paymentTermsOptions?: string[];
+  modelCommissionsById?: Record<string, number>;
+  onSaveClient?: (client: ClientBrand) => void;
   onDeleteProject?: (projectId: string, options: { deletePackages: boolean }) => void;
 }
 
-const MATRIX_CYCLE: ModelDayStatus[] = ['option-1', 'option-2', 'option-3', 'option-4', 'confirmed', 'casting', 'canceled'];
+const MATRIX_CYCLE: ModelDayStatus[] = ['option-1', 'option-2', 'option-3', 'option-4', 'confirmed', 'casting', 'fitting', 'canceled'];
 
 function cellStyle(st?: ModelDayStatus): string {
   switch (st) {
@@ -128,9 +150,11 @@ function cellStyle(st?: ModelDayStatus): string {
     case 'external':
       return 'bg-violet-50 text-violet-800 border-violet-200';
     case 'travel':
-      return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+      return 'bg-indigo-50 text-indigo-800 border-indigo-200';
     case 'accommodation':
-      return 'bg-stone-100 text-stone-700 border-stone-300';
+      return 'bg-teal-50 text-teal-800 border-teal-200';
+    case 'fitting':
+      return 'bg-rose-50 text-rose-800 border-rose-200';
     case 'canceled':
       return 'bg-red-50 text-red-600 border-red-200 line-through';
     default:
@@ -146,10 +170,12 @@ export default function ProjectDetailView({
   initialTab = 'overview',
   onBack,
   onUpdateProject,
+  onChangeProjectStatus,
   onUpdateEvent,
   onOpenEventDrawer,
   onAddEvent,
   onOpenCallSheet,
+  onOpenDigitalCallSheet,
   onOpenConflicts,
   onCreatePackageFromModels,
   onOpenCasting,
@@ -180,11 +206,18 @@ export default function ProjectDetailView({
   onRemoveModelFromProject,
   accountingInvoices = [],
   clients = [],
+  contacts = [],
   projectCategories = [],
   exclusivitySectors = [],
   expenseCategories = [],
+  clientTypes = [],
+  paymentTermsOptions = [],
+  modelCommissionsById = {},
+  onSaveClient,
   onDeleteProject,
 }: Props) {
+  const { lang, tr } = useI18n();
+  const effectiveStatus = getEffectiveProjectStatus(project, allEvents ?? projectEvents);
   const dynamicExpenseCategories = useMemo(
     () => (expenseCategories.length > 0 ? expenseCategories : EXPENSE_CATEGORIES),
     [expenseCategories],
@@ -195,7 +228,29 @@ export default function ProjectDetailView({
   const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
   const [editProjectOpen, setEditProjectOpen] = useState(false);
   const billingClientName = getProjectBillingClient(project);
-  const hasDistinctBilling = billingClientName.toLowerCase() !== project.client.trim().toLowerCase();
+  const hasDistinctBilling =
+    Boolean(billingClientName) &&
+    billingClientName.toLowerCase() !== project.client.trim().toLowerCase();
+  const billingCheck = useMemo(
+    () =>
+      isBillingClientValid({
+        clientId: project.billingClientId,
+        clientName: billingClientName,
+        clients,
+      }),
+    [project.billingClientId, billingClientName, clients],
+  );
+  const billingIncomplete = !billingClientName || !billingCheck.valid;
+  const needsMoveToBillable = useMemo(
+    () =>
+      isProjectNeedingMoveToBillable({
+        project,
+        events: allEvents ?? projectEvents,
+        transactions: accountingTransactions,
+        invoices: accountingInvoices,
+      }),
+    [project, allEvents, projectEvents, accountingTransactions, accountingInvoices],
+  );
   const [newRecipient, setNewRecipient] = useState('');
   const [expLabel, setExpLabel] = useState('');
   const [expAmount, setExpAmount] = useState('');
@@ -203,6 +258,7 @@ export default function ProjectDetailView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pkgBuilderOpen, setPkgBuilderOpen] = useState(false);
   const [recipientsPkgId, setRecipientsPkgId] = useState<string | null>(null);
+  const [sendModalPkgId, setSendModalPkgId] = useState<string | null>(null);
   const [pkgBucket, setPkgBucket] = useState<PackageBucket>(() => {
     const mine = curatedPackages.filter((p) => p.projectId === project.id || project.packageIds.includes(p.id));
     if (mine.some((p) => getPackageBucket(p) === 'sent')) return 'sent';
@@ -242,7 +298,63 @@ export default function ProjectDetailView({
     [projectTxs],
   );
   const pillars = useMemo(() => computeFourPillarsSummary(projectTxs), [projectTxs]);
-  const unbilledNotBillableCount = projectTxs.filter((t) => !t.billable && !t.invoiced).length;
+  const projectFiscalSummary = useMemo(() => {
+    const byModel = new Map<string, { gross: number; comm: number; fee: number; reimb: number; deductions: number }>();
+    for (const tx of projectTxs) {
+      if (tx.category === 'agency_fee') continue;
+      const cur = byModel.get(tx.modelId) ?? { gross: 0, comm: 0, fee: 0, reimb: 0, deductions: 0 };
+      if (isExpenseCategory(tx.category)) {
+        const { paidBy, chargedTo } = getExpenseAllocation(tx);
+        if (paidBy === 'model') cur.reimb += tx.amount;
+        else if (chargedTo === 'model') cur.deductions += tx.amount;
+      } else {
+        cur.gross += tx.amount;
+        cur.comm += tx.agencyCommissionAmount;
+        cur.fee += getTransactionClientAgencyFee(tx);
+      }
+      byModel.set(tx.modelId, cur);
+    }
+    let totalVat = 0;
+    let totalWithholding = 0;
+    let stampDutyCount = 0;
+    let totalNetPayable = 0;
+    let totalMaShare = 0;
+    let totalAgencyNetAfterMa = 0;
+    let hasFiscalMeta = false;
+    let missingCertCount = 0;
+    for (const [mId, bucket] of byModel.entries()) {
+      const m = models.find((x) => x.id === mId);
+      const s = computeModelFiscalSettlement({
+        model: m,
+        honorariumNet: round2(bucket.gross - bucket.comm),
+        reimbursements: round2(bucket.reimb),
+        deductions: round2(bucket.deductions),
+        agencyCommission: round2(bucket.comm),
+        clientAgencyFee: round2(bucket.fee),
+      });
+      if (s.regimeCode || s.motherAgencySplitPct > 0) hasFiscalMeta = true;
+      totalVat += s.vatAmount;
+      totalWithholding += s.withholdingAmount;
+      if (s.stampDutyApplies) stampDutyCount += 1;
+      if (s.missingTreatyCertWarning) missingCertCount += 1;
+      totalNetPayable += s.netPayableToModel;
+      totalMaShare += s.motherAgencyShare;
+      totalAgencyNetAfterMa += s.agencyNetAfterMa;
+    }
+    return {
+      hasFiscalMeta,
+      totalVat: round2(totalVat),
+      totalWithholding: round2(totalWithholding),
+      stampDutyCount,
+      missingCertCount,
+      totalNetPayable: round2(totalNetPayable),
+      totalMaShare: round2(totalMaShare),
+      totalAgencyNetAfterMa: round2(totalAgencyNetAfterMa),
+    };
+  }, [projectTxs, models]);
+  const unbilledNotBillableCount = projectTxs.filter(
+    (t) => !t.billable && !t.invoiced && isExpenseClientBillable(t),
+  ).length;
 
   const involvedModelIds = useMemo(() => {
     const ids = new Set<string>(project.modelIds ?? []);
@@ -401,6 +513,74 @@ export default function ProjectDetailView({
           </div>
           <h1 className="text-[20px] font-semibold text-[#111111] tracking-tight mt-2">{project.client}</h1>
           <p className="text-[13px] text-[#6B6B6B]">{project.title}</p>
+
+          {/* Status Selector + Move to Options */}
+          <div className="mt-3 p-3 rounded-xl bg-[#FAFAF9] border border-[#E5E5E5] space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+                {tr('Stato Progetto', 'Project Status')}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${PROJECT_STATUS_BADGE_STYLES[effectiveStatus]}`}
+              >
+                {PROJECT_STATUS_SHORT_LABELS[effectiveStatus]}
+              </span>
+            </div>
+            {onChangeProjectStatus && (
+              <>
+                <select
+                  value={effectiveStatus}
+                  onChange={(e) => onChangeProjectStatus(project.id, e.target.value as ProjectStatus)}
+                  aria-label={tr('Stato Progetto', 'Project Status')}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[12px] font-semibold text-[#111111] outline-none focus:border-[#111111]"
+                >
+                  {PROJECT_STATUS_ORDER.map((st) => (
+                    <option key={st} value={st}>
+                      {translateProjectStatus(st, lang) || PROJECT_STATUS_LABELS[st]}
+                    </option>
+                  ))}
+                </select>
+                {effectiveStatus !== 'option' && effectiveStatus !== 'request' && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeProjectStatus(project.id, 'option')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold hover:bg-amber-100 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tr('Riporta in Opzione', 'Move to Option')}</span>
+                  </button>
+                )}
+                {effectiveStatus === 'option' && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeProjectStatus(project.id, 'request')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 text-[11px] font-semibold hover:bg-slate-100 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tr('Riporta in Richiesta', 'Move to Request')}</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+          {needsMoveToBillable && (
+            <div className="mt-3 p-3 rounded-xl border-2 border-amber-300 bg-amber-50 space-y-2">
+              <div className="flex items-start gap-2 text-[11px] text-amber-900 font-semibold leading-snug">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700" />
+                <span>{tr('Da Spostare in Billable', 'Move to Billable')}</span>
+              </div>
+              {onSetAllProjectBillable && (
+                <button
+                  type="button"
+                  onClick={() => onSetAllProjectBillable(project.id)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-600 text-white text-[11.5px] font-semibold hover:bg-amber-700 transition-colors"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{tr('Sposta in Billable', 'Move to Billable')}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-2.5 pt-3 border-t border-[#E5E5E5] text-[12px]">
@@ -421,7 +601,15 @@ export default function ProjectDetailView({
                 </span>
               )}
             </div>
-            <span className="font-semibold text-[#111111]">{billingClientName}</span>
+            <span className={`font-semibold block ${billingClientName ? 'text-[#111111]' : 'text-[#8A8A8A] italic font-medium'}`}>
+              {billingClientName || tr('Da definire in seguito', 'To be defined later')}
+            </span>
+            {billingIncomplete && (
+              <span className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[9.5px] font-medium text-amber-800 whitespace-normal leading-tight">
+                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                {tr('Dati fatturazione cliente da completare', 'Client billing details incomplete')}
+              </span>
+            )}
           </div>
           <div className="flex justify-between pt-1">
             <span className="text-[#8A8A8A]">Eventi</span>
@@ -482,7 +670,7 @@ export default function ProjectDetailView({
                 >
                   <img src={m.cover} alt={m.name} className="w-7 h-9 rounded object-cover shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <p className="text-[12px] font-semibold text-[#111111] truncate">{m.name}</p>
+                    <p className="text-[12px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{m.name}</p>
                     <p className="text-[10px] text-[#8A8A8A]">{m.division} · {m.heightCm} cm</p>
                   </div>
                   <button
@@ -520,7 +708,7 @@ export default function ProjectDetailView({
 
       {/* Main Tabbed Content */}
       <div className="flex-1 flex flex-col overflow-hidden">
-        <div className="px-6 h-14 bg-white border-b border-[#E5E5E5] flex items-center gap-1 shrink-0">
+        <div className="px-4 sm:px-6 py-2 min-h-[56px] bg-white border-b border-[#E5E5E5] flex flex-wrap items-center gap-1.5 shrink-0">
           {([
             ['overview', 'Overview / Timeline'],
             ['matrix', 'Models Availability Matrix'],
@@ -530,7 +718,7 @@ export default function ProjectDetailView({
             <button
               key={id}
               onClick={() => setTab(id)}
-              className={`px-3.5 py-1.5 rounded-lg text-[12px] font-semibold transition-colors ${
+              className={`px-3.5 py-1.5 rounded-lg text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0 min-w-fit ${
                 tab === id ? 'bg-[#111111] text-white' : 'text-[#6B6B6B] hover:bg-[#F8F8F7] hover:text-[#111111]'
               }`}
             >
@@ -571,47 +759,107 @@ export default function ProjectDetailView({
                   {projectEvents
                     .slice()
                     .sort((a, b) => a.startDate.localeCompare(b.startDate))
-                    .map((evt) => (
+                    .map((evt) => {
+                      const evtLabels = getEventFieldLabels(evt.type);
+                      const confirmedCount = evt.assignments.filter((a) => a.confirmedByModel).length;
+                      const issueCount = evt.assignments.filter((a) => Boolean(a.modelIssueNote?.trim())).length;
+                      return (
                       <div
                         key={evt.id}
-                        className={`rounded-xl border border-[#E5E5E5] bg-white p-4 flex items-center gap-4 hover:shadow-sm transition-shadow cursor-pointer ${
+                        className={`rounded-xl border border-[#E5E5E5] bg-white p-4 hover:shadow-sm transition-shadow cursor-pointer space-y-3 ${
                           evt.canceled ? 'opacity-60' : ''
                         }`}
                         onClick={() => onOpenEventDrawer(evt.id)}
                       >
-                        <div className="w-24 shrink-0">
-                          <span className="px-2 py-0.5 rounded-full bg-[#F8F8F7] border border-[#E5E5E5] text-[10px] font-bold uppercase text-[#111111]">
-                            {EVENT_TYPE_LABELS[evt.type]}
-                          </span>
-                          <p className="text-[11px] text-[#8A8A8A] mt-1">{evt.startTime}–{evt.endTime}</p>
+                        <div className="flex flex-wrap items-center gap-4">
+                          <div className="min-w-[132px] w-auto shrink-0">
+                            <span className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${EVENT_TYPE_COLORS[evt.type].bg} ${EVENT_TYPE_COLORS[evt.type].border} ${EVENT_TYPE_COLORS[evt.type].text}`}>
+                              {EVENT_TYPE_LABELS[evt.type]}
+                            </span>
+                            <p className="text-[10.5px] text-[#6B6B6B] mt-1 leading-snug">
+                              {evtLabels.timeRangeSummary(evt.startTime, evt.endTime)}
+                            </p>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className={`text-[14px] font-semibold text-[#111111] whitespace-normal break-words leading-snug ${evt.canceled ? 'line-through' : ''}`}>
+                                {evt.title}
+                              </p>
+                              {confirmedCount > 0 && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 min-w-fit">
+                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                  {confirmedCount}/{evt.assignments.length} confermat{confirmedCount === 1 ? 'a' : 'e'}
+                                </span>
+                              )}
+                              {issueCount > 0 && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-50 border border-orange-300 text-[10px] font-bold text-orange-900 min-w-fit">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  {issueCount} segnalazion{issueCount === 1 ? 'e' : 'i'}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[12px] text-[#8A8A8A] flex items-center gap-3 mt-0.5 flex-wrap">
+                              <span className="flex items-center gap-1"><Calendar className="w-3 h-3 shrink-0" /> {evt.startDate}{evt.endDate !== evt.startDate ? ` → ${evt.endDate}` : ''}</span>
+                              {evt.location && <span className="flex items-center gap-1 whitespace-normal break-words"><MapPin className="w-3 h-3 shrink-0" /> {evtLabels.locationShort}: {evt.location}</span>}
+                            </p>
+                          </div>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenCallSheet(evt);
+                            }}
+                            className="shrink-0 px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] text-[11px] font-semibold text-[#111111] hover:bg-[#F8F8F7] min-w-fit"
+                          >
+                            Call Sheet AI
+                          </button>
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <p className={`text-[14px] font-semibold text-[#111111] ${evt.canceled ? 'line-through' : ''}`}>
-                            {evt.title}
-                          </p>
-                          <p className="text-[12px] text-[#8A8A8A] flex items-center gap-3 mt-0.5 flex-wrap">
-                            <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {evt.startDate}{evt.endDate !== evt.startDate ? ` → ${evt.endDate}` : ''}</span>
-                            {evt.location && <span className="flex items-center gap-1"><MapPin className="w-3 h-3" /> {evt.location}</span>}
-                          </p>
-                        </div>
-                        <div className="flex -space-x-2 shrink-0">
-                          {evt.assignments.slice(0, 4).map((a) => {
-                            const m = models.find((x) => x.id === a.modelId);
-                            if (!m) return null;
-                            return <img key={m.id} src={m.cover} alt={m.name} className="w-8 h-8 rounded-full object-cover border-2 border-white" />;
-                          })}
-                        </div>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenCallSheet(evt);
-                          }}
-                          className="shrink-0 px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] text-[11px] font-semibold text-[#111111] hover:bg-[#F8F8F7]"
-                        >
-                          Call Sheet
-                        </button>
+
+                        {evt.assignments.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-[#EFEFED]">
+                            {evt.assignments.map((a) => {
+                              const m = models.find((x) => x.id === a.modelId);
+                              if (!m) return null;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (onOpenDigitalCallSheet) onOpenDigitalCallSheet(evt, m.id);
+                                    else onOpenEventDrawer(evt.id);
+                                  }}
+                                  title={
+                                    a.confirmedByModel
+                                      ? `${m.name}: Confermato dal modello — clicca per aprire Call Sheet`
+                                      : a.modelIssueNote
+                                        ? `${m.name}: "${a.modelIssueNote}" — clicca per aprire Call Sheet`
+                                        : `Invia Call Sheet a ${m.name}`
+                                  }
+                                  className={`inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors min-w-fit ${
+                                    a.confirmedByModel
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100'
+                                      : a.modelIssueNote
+                                        ? 'bg-orange-50 border-orange-300 text-orange-950 hover:bg-orange-100'
+                                        : 'bg-[#FAFAF9] border-[#E5E5E5] text-[#111111] hover:border-[#111111]'
+                                  }`}
+                                >
+                                  <img src={m.cover} alt={m.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
+                                  <span>{m.name}</span>
+                                  {a.confirmedByModel ? (
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-700 shrink-0" />
+                                  ) : a.modelIssueNote ? (
+                                    <AlertTriangle className="w-3 h-3 text-orange-700 shrink-0" />
+                                  ) : (
+                                    <Send className="w-2.5 h-2.5 text-[#8A8A8A] shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-                    ))}
+                      );
+                    })}
                 </div>
 
                 <div className="rounded-xl border border-[#E5E5E5] bg-white p-4">
@@ -703,8 +951,10 @@ export default function ProjectDetailView({
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <img src={m.cover} alt={m.name} className="w-8 h-10 rounded object-cover shrink-0" />
                                 <div className="min-w-0">
-                                  <p className="text-[12.5px] font-semibold text-[#111111] truncate">{m.name}</p>
-                                  <p className="text-[10.5px] text-[#8A8A8A]">{m.heightCm} cm · IT {m.sizes.it}</p>
+                                  <p className="text-[12.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{m.name}</p>
+                                  <p className="text-[10.5px] text-[#8A8A8A]">
+                                    {m.heightCm} cm{m.sizes?.it ? ` · ${formatClothingSizeFull(m.sizes.it, m.division)}` : ''}
+                                  </p>
                                 </div>
                               </div>
                               <button
@@ -899,6 +1149,9 @@ export default function ProjectDetailView({
                             onOpenRecipients={
                               onUpdateCuratedPackage ? () => setRecipientsPkgId(pkg.id) : undefined
                             }
+                            onSendPackage={
+                              onUpdateCuratedPackage ? () => setSendModalPkgId(pkg.id) : undefined
+                            }
                             onToggleArchive={
                               onUpdateCuratedPackage ? () => toggleArchiveProjectPkg(pkg) : undefined
                             }
@@ -923,7 +1176,7 @@ export default function ProjectDetailView({
                             ))}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="text-[13px] font-semibold text-[#111111] truncate">{pkg.title}</p>
+                          <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{pkg.title}</p>
                           <p className="text-[11.5px] text-[#8A8A8A]">{pkg.modelIds.length} modelle incluse</p>
                         </div>
                         <button
@@ -1020,8 +1273,9 @@ export default function ProjectDetailView({
                       {formatMoney(pillars.modelNetPayout)}
                     </p>
                     <p className="text-[10.5px] text-emerald-800/80 mt-1 tabular-nums">
-                      Lordo − {formatMoney(pillars.modelCommissions)} trattenuta
+                      Lordo − {formatMoney(pillars.modelCommissions)} tratt.
                       {pillars.modelReimbursements > 0 ? ` + ${formatMoney(pillars.modelReimbursements)} rimb.` : ''}
+                      {pillars.modelDeductions > 0 ? ` − ${formatMoney(pillars.modelDeductions)} spese mod.` : ''}
                     </p>
                   </div>
 
@@ -1033,7 +1287,7 @@ export default function ProjectDetailView({
                       {formatMoney(pillars.passThroughExpenses)}
                     </p>
                     <p className="text-[10.5px] text-[#8A8A8A] mt-1 tabular-nums">
-                      Pass-through ({formatMoney(pillars.billableExpenses)} bill. · {formatMoney(pillars.nonBillableExpenses)} hold) · €0 margine
+                      Cli. {formatMoney(pillars.billableExpenses)} · Ag. {formatMoney(pillars.agencyPaidExpenses)} · Mod. {formatMoney(pillars.modelDeductions)}
                     </p>
                   </div>
 
@@ -1046,14 +1300,58 @@ export default function ProjectDetailView({
                         {pillars.agencyMarginPct.toFixed(1)}%
                       </span>
                     </div>
-                    <p className="text-[22px] font-semibold text-[#111111] mt-1 tabular-nums">
+                    <p className={`text-[22px] font-semibold mt-1 tabular-nums ${pillars.agencyNetProfit < 0 ? 'text-rose-700' : 'text-[#111111]'}`}>
                       {formatMoney(pillars.agencyNetProfit)}
                     </p>
                     <p className="text-[10.5px] text-[#6B6B6B] mt-1 tabular-nums">
-                      Fee cliente {formatMoney(pillars.clientAgencyFees)} + Tratt. {formatMoney(pillars.modelCommissions)}
+                      Fee {formatMoney(pillars.clientAgencyFees)} + Tratt. {formatMoney(pillars.modelCommissions)}
+                      {pillars.agencyPaidExpenses > 0 ? ` − ${formatMoney(pillars.agencyPaidExpenses)} costi ag.` : ''}
                     </p>
                   </div>
                 </div>
+
+                {projectFiscalSummary.hasFiscalMeta && projectTxs.length > 0 && (
+                  <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[11.5px]">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#525252]">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+                        Fiscale &amp; Mother Agency
+                      </span>
+                      {projectFiscalSummary.totalVat > 0 && (
+                        <span>
+                          IVA Modelle: <strong className="text-sky-700 tabular-nums">+{formatMoney(projectFiscalSummary.totalVat)}</strong>
+                        </span>
+                      )}
+                      {projectFiscalSummary.totalWithholding > 0 && (
+                        <span>
+                          Ritenute: <strong className="text-rose-700 tabular-nums">−{formatMoney(projectFiscalSummary.totalWithholding)}</strong>
+                        </span>
+                      )}
+                      {projectFiscalSummary.stampDutyCount > 0 && (
+                        <span>
+                          Bollo Forfett.: <strong className="text-[#111111]">{projectFiscalSummary.stampDutyCount}× €2,00</strong>
+                        </span>
+                      )}
+                      <span>
+                        Netto Reale Liquidazione: <strong className="text-emerald-700 tabular-nums">{formatMoney(projectFiscalSummary.totalNetPayable)}</strong>
+                      </span>
+                      {projectFiscalSummary.missingCertCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                          {projectFiscalSummary.missingCertCount} cert. residenza mancante
+                        </span>
+                      )}
+                    </div>
+                    {projectFiscalSummary.totalMaShare > 0 && (
+                      <div className="flex flex-wrap items-center gap-3 shrink-0 tabular-nums">
+                        <span className="text-indigo-700 font-semibold">
+                          Quota MA: {formatMoney(projectFiscalSummary.totalMaShare)}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[11px] font-semibold">
+                          Netto Ag. Post-MA: {formatMoney(projectFiscalSummary.totalAgencyNetAfterMa)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Section A: Compensi Lavoro & Diritti (Tipo A) */}
                 {onAddAccountingTx && (
@@ -1118,9 +1416,6 @@ export default function ProjectDetailView({
                                       {m && <span className="font-semibold text-[#111111]">{m.name}</span>}
                                     </div>
                                     <p className="text-[11px] text-[#6B6B6B] mt-0.5">{tx.description}</p>
-                                    {tx.usageDetails && (
-                                      <p className="text-[10.5px] text-indigo-700 mt-0.5">{tx.usageDetails}</p>
-                                    )}
                                     {expanded && tx.notes && (
                                       <p className="text-[10.5px] text-[#8A8A8A] mt-1 italic">Note: {tx.notes}</p>
                                     )}
@@ -1245,10 +1540,10 @@ export default function ProjectDetailView({
                     <div className="px-4 py-3 border-b border-[#E5E5E5] bg-[#FAFAF9] flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <p className="text-[11px] font-bold uppercase tracking-wider text-[#111111]">
-                          Tipo B — Spese Accessorie &amp; Rimborsi ({expenseTxs.length})
+                          Tipo B — Spese Accessorie ({expenseTxs.length})
                         </p>
                         <p className="text-[11px] text-[#8A8A8A]">
-                          Treni, taxi, voli, hotel, H&amp;M e catering. Costi vivi pass-through: non generano mai guadagno agenzia (€0,00).
+                          Treni, taxi, voli, hotel, manicure e catering. Scegli chi sostiene il costo: Riaddebito Cliente, A Carico Agenzia o A Carico Modella.
                         </p>
                       </div>
                       <button
@@ -1270,17 +1565,18 @@ export default function ProjectDetailView({
                               <th className="px-4 py-2.5">Data</th>
                               <th className="px-3 py-2.5">Categoria &amp; Descrizione</th>
                               <th className="px-3 py-2.5">Modella</th>
-                              <th className="px-3 py-2.5 text-center">Pagata da</th>
+                              <th className="px-3 py-2.5 text-center">Pagata da → A carico di</th>
                               <th className="px-3 py-2.5 text-center">Fatturabile Cliente</th>
                               <th className="px-3 py-2.5 text-right">Importo</th>
-                              <th className="px-3 py-2.5 text-right">Margine Ag.</th>
+                              <th className="px-3 py-2.5 text-right">Impatto Ag. / Mod.</th>
                               <th className="px-4 py-2.5 text-center">Stato</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#EFEFED]">
                             {expenseTxs.map((tx) => {
                               const m = models.find((x) => x.id === tx.modelId);
-                              const paidBy = tx.paidBy ?? 'agency';
+                              const { paidBy, chargedTo } = getExpenseAllocation(tx);
+                              const isClientExpense = chargedTo === 'client';
                               return (
                                 <tr key={tx.id} className="hover:bg-[#FAFAF9]">
                                   <td className="px-4 py-3 text-[11px] text-[#6B6B6B] tabular-nums whitespace-nowrap">
@@ -1305,12 +1601,22 @@ export default function ProjectDetailView({
                                     {m?.name ?? '—'}
                                   </td>
                                   <td className="px-3 py-3 text-center whitespace-nowrap">
-                                    <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${EXPENSE_PAID_BY_BADGES[paidBy]}`}>
-                                      {EXPENSE_PAID_BY_LABELS[paidBy]}
-                                    </span>
+                                    <div className="inline-flex items-center gap-1 flex-wrap justify-center">
+                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${paidBy === 'model' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-neutral-100 text-neutral-700 border-neutral-200'}`}>
+                                        {paidBy === 'model' ? 'Ant. Modella' : 'Agenzia'}
+                                      </span>
+                                      <span className="text-[9px] text-[#A0A0A0]">→</span>
+                                      <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${EXPENSE_PAID_BY_BADGES[chargedTo]}`}>
+                                        {EXPENSE_PAID_BY_LABELS[chargedTo]}
+                                      </span>
+                                    </div>
                                   </td>
                                   <td className="px-3 py-3 text-center whitespace-nowrap">
-                                    {onToggleTxBillable && !tx.invoiced ? (
+                                    {!isClientExpense ? (
+                                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${EXPENSE_PAID_BY_BADGES[chargedTo]}`}>
+                                        {chargedTo === 'agency' ? 'No (Interna)' : 'No (Modella)'}
+                                      </span>
+                                    ) : onToggleTxBillable && !tx.invoiced ? (
                                       <button
                                         onClick={() => onToggleTxBillable(tx.id)}
                                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
@@ -1319,7 +1625,7 @@ export default function ProjectDetailView({
                                             : 'bg-neutral-100 text-neutral-600 border-neutral-200 hover:bg-neutral-200'
                                         }`}
                                       >
-                                        {tx.billable ? 'Sì (Pass-Through)' : 'No (Hold)'}
+                                        {tx.billable ? 'Sì (In Fattura)' : 'No (Hold)'}
                                       </button>
                                     ) : (
                                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${tx.billable ? 'bg-sky-50 text-sky-800 border-sky-200' : 'bg-neutral-100 text-neutral-600 border-neutral-200'}`}>
@@ -1330,21 +1636,55 @@ export default function ProjectDetailView({
                                   <td className="px-3 py-3 text-right tabular-nums font-semibold text-[#111111] whitespace-nowrap">
                                     {formatMoney(tx.amount)}
                                   </td>
-                                  <td className="px-3 py-3 text-right tabular-nums text-[#8A8A8A] whitespace-nowrap">
-                                    €0,00
+                                  <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
+                                    {paidBy === 'model' && chargedTo === 'agency' ? (
+                                      <div className="space-y-0.5">
+                                        <span className="block text-[10.5px] font-semibold text-emerald-700">+{formatMoney(tx.amount)} Rimb. Mod.</span>
+                                        <span className="block text-[10.5px] font-semibold text-rose-700">−{formatMoney(tx.amount)} Marg. Ag.</span>
+                                      </div>
+                                    ) : paidBy === 'model' ? (
+                                      <span className="font-semibold text-emerald-700">
+                                        +{formatMoney(tx.amount)}
+                                        <span className="block text-[9px] font-normal text-emerald-600">Rimb. Mod.</span>
+                                      </span>
+                                    ) : chargedTo === 'agency' ? (
+                                      <span className="font-semibold text-rose-700">
+                                        −{formatMoney(tx.amount)}
+                                        <span className="block text-[9px] font-normal text-rose-600">Margine Ag.</span>
+                                      </span>
+                                    ) : chargedTo === 'model' ? (
+                                      <span className="font-semibold text-amber-800">
+                                        −{formatMoney(tx.amount)}
+                                        <span className="block text-[9px] font-normal text-amber-700">Netto Mod.</span>
+                                      </span>
+                                    ) : (
+                                      <span className="text-[#8A8A8A]">€0,00</span>
+                                    )}
                                   </td>
                                   <td className="px-4 py-3 text-center whitespace-nowrap">
                                     <div className="inline-flex items-center gap-1.5">
                                       <span
                                         className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${
-                                          tx.invoiced
-                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                            : tx.billable
-                                              ? 'bg-sky-50 text-sky-800 border-sky-200'
-                                              : 'bg-neutral-100 text-neutral-600 border-neutral-200'
+                                          chargedTo === 'agency'
+                                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                            : chargedTo === 'model'
+                                              ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                              : tx.invoiced
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                : tx.billable
+                                                  ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                                  : 'bg-neutral-100 text-neutral-600 border-neutral-200'
                                         }`}
                                       >
-                                        {tx.invoiced ? (tx.clientPaid ? 'Incassato' : 'Fatturato') : tx.billable ? 'To Bill' : 'Hold'}
+                                        {chargedTo === 'agency'
+                                          ? (paidBy === 'model' ? 'Rimb. + Interno' : 'Costo Interno')
+                                          : chargedTo === 'model'
+                                            ? 'Scala Modella'
+                                            : tx.invoiced
+                                              ? (tx.clientPaid ? 'Incassato' : 'Fatturato')
+                                              : tx.billable
+                                                ? 'To Bill'
+                                                : 'Hold'}
                                       </span>
                                       {confirmDeleteTxId === tx.id ? (
                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-[10px]">
@@ -1553,6 +1893,7 @@ export default function ProjectDetailView({
           initialKind={addTxModal?.kind ?? 'work'}
           editingTransaction={editingTx ?? undefined}
           expenseCategories={dynamicExpenseCategories}
+          modelCommissionsById={modelCommissionsById}
           onAdd={(tx) => onAddAccountingTx?.(tx)}
           onSaveEdit={(tx) => {
             onUpdateAccountingTx?.(tx);
@@ -1569,12 +1910,16 @@ export default function ProjectDetailView({
           project={project}
           projectModels={involvedModels}
           allModels={models}
+          bookingEvents={allEvents ?? projectEvents}
           settings={settings}
+          clients={clients}
+          contacts={contacts}
           onSave={(pkg) => {
             onCreateCuratedPackage(project.id, pkg);
             setPkgBucket(getPackageBucket(pkg));
-            setPkgBuilderOpen(false);
           }}
+          onOpenClientPortal={(pkgId) => onOpenClientPortal?.(pkgId)}
+          onOpenEditor={(pkgId) => onOpenPackageEditor?.(pkgId)}
           onClose={() => setPkgBuilderOpen(false)}
         />
       )}
@@ -1584,6 +1929,8 @@ export default function ProjectDetailView({
           pkg={activeRecipientsPkg}
           models={models}
           usageRights={usageRights}
+          clients={clients}
+          contacts={contacts}
           onRemoveModel={(modelId) => {
             onUpdateCuratedPackage(activeRecipientsPkg.id, (p) => ({
               ...p,
@@ -1603,19 +1950,41 @@ export default function ProjectDetailView({
             }
             onToast?.('Destinatari aggiornati e link tracciati pronti');
           }}
-          onGeneratePitch={() => {
-            if (settings) {
-              const res = generateCoverPitch(activeRecipientsPkg, models, settings);
-              return { emailSubject: res.emailSubject, emailBody: res.emailBody };
-            }
-            return {
-              emailSubject: activeRecipientsPkg.emailSubject,
-              emailBody: activeRecipientsPkg.emailBody,
-            };
-          }}
+          onOpenSendModal={() => setSendModalPkgId(activeRecipientsPkg.id)}
           onClose={() => setRecipientsPkgId(null)}
         />
       )}
+
+      {sendModalPkgId && onUpdateCuratedPackage && (() => {
+        const targetPkg = projectCuratedPackages.find((p) => p.id === sendModalPkgId);
+        if (!targetPkg) return null;
+        return (
+          <SendPackageModal
+            pkg={targetPkg}
+            models={models}
+            settings={settings ?? { name: 'Maison Nova', logoText: 'MAISON NOVA', city: 'Milano', accentColor: '#111111' }}
+            project={project}
+            clients={clients}
+            contacts={contacts}
+            onCommitSend={(patch) => {
+              onUpdateCuratedPackage(targetPkg.id, (p) => ({
+                ...p,
+                status: patch.status,
+                shareToken: patch.shareToken,
+                shareMode: patch.shareMode,
+                lastSentAt: patch.lastSentAt,
+                emailSubject: patch.emailSubject,
+                emailBody: patch.emailBody,
+                recipients: patch.recipients,
+                updatedAt: patch.lastSentAt,
+              }));
+              setPkgBucket('sent');
+            }}
+            onClose={() => setSendModalPkgId(null)}
+            onToast={onToast}
+          />
+        );
+      })()}
 
       {addModelsOpen && (
         <AddModelsToProjectModal
@@ -1681,6 +2050,9 @@ export default function ProjectDetailView({
           clients={clients}
           projectCategories={projectCategories}
           exclusivitySectors={exclusivitySectors}
+          clientTypes={clientTypes}
+          paymentTermsOptions={paymentTermsOptions}
+          onCreateClient={onSaveClient}
           onSave={(patch) => {
             onUpdateProject(project.id, patch);
             onToast?.('Dettagli progetto aggiornati');

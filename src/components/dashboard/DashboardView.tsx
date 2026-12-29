@@ -30,6 +30,7 @@ import type { UsageRightsContract } from '../../lib/usageRightsTypes';
 import type { Model } from '../../lib/types';
 import type { TodoTask } from '../../lib/modelDetail';
 import PersistentTodoCard from '../PersistentTodoCard';
+import { useI18n } from '../../lib/i18n';
 
 export interface ExpiringRightsAlertItem {
   contract: UsageRightsContract;
@@ -55,6 +56,8 @@ interface Props {
   onOpenCallSheet: (item: TodayOnSetItem) => void;
   onOpenModel: (model: Model) => void;
   onOpenBooking: () => void;
+  onOpenProject?: (projectId: string) => void;
+  onMoveProjectToBillable?: (projectId: string) => void;
   onOpenPackages: () => void;
   onOpenAccounting: () => void;
   onOpenAiPackageBuilder: () => void;
@@ -104,6 +107,8 @@ export default function DashboardView({
   onOpenCallSheet,
   onOpenModel,
   onOpenBooking,
+  onOpenProject,
+  onMoveProjectToBillable,
   onOpenPackages,
   onOpenAccounting,
   onOpenAiPackageBuilder,
@@ -113,6 +118,7 @@ export default function DashboardView({
   onDeleteAgencyTodo,
   onUpdateAgencyTodo,
 }: Props) {
+  const { locale, tr } = useI18n();
   const [leaderboardTab, setLeaderboardTab] = useState<'models' | 'bookers'>('models');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dismissedIds, setDismissedIds] = useState<string[]>(() => loadDismissedUrgentActions());
@@ -178,9 +184,11 @@ export default function DashboardView({
   };
 
   const activeExpiringRights = expiringRights ?? metrics.urgent.expiringRights ?? [];
+  const completedToBillable = metrics.urgent.completedToBillable ?? [];
 
   const firstName = userName.split(' ')[0] || userName;
   const allUrgentIds = [
+    ...completedToBillable.map((item) => `billable:${item.project.id}`),
     ...metrics.urgent.pendingRequests.map((req) => `req:${req.id}`),
     ...metrics.urgent.conflicts.map((cf) => `conflict:${cf.id}`),
     ...metrics.urgent.optionsToConfirm.map((item) => `option:${item.event.id}`),
@@ -211,9 +219,19 @@ export default function DashboardView({
   const visibleRights = activeExpiringRights.filter(
     (r) => showDismissed || !dismissedSet.has(`rights:${r.contract.id}`),
   );
+  const visibleCompletedToBillable = completedToBillable.filter(
+    (item) => showDismissed || !dismissedSet.has(`billable:${item.project.id}`),
+  );
+
+  const formatShortDateIt = (iso: string): string => {
+    if (!iso) return '';
+    const [y, m, d] = iso.slice(0, 10).split('-');
+    if (!y || !m || !d) return iso;
+    return `${d}/${m}/${y}`;
+  };
 
   return (
-    <main className="flex-1 overflow-y-auto px-3.5 sm:px-7 py-4 sm:py-6 pb-24 md:pb-6 bg-[#F8F8F7]">
+    <main className="relative z-10 flex-1 overflow-y-auto px-3.5 sm:px-7 py-4 sm:py-6 pb-24 md:pb-6 bg-[#F8F8F7]">
       <div className="max-w-[1380px] mx-auto space-y-6 pb-12">
         {/* 1. Editorial Hero Banner "Morning Briefing" */}
         <section className="rounded-2xl bg-[#111111] text-white p-6 sm:p-8 shadow-sm relative overflow-hidden">
@@ -221,34 +239,73 @@ export default function DashboardView({
             <div className="space-y-2.5 max-w-3xl">
               <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-bold uppercase tracking-[0.2em] text-white/60">
                 <Sparkles className="w-3.5 h-3.5 text-white" />
-                <span>AI Morning Briefing · {agencyName}</span>
+                <span>{tr('AI Morning Briefing', 'AI Morning Briefing')} · {agencyName}</span>
                 <span>·</span>
                 <span>{metrics.greetingDateLabel}</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight">
-                Buongiorno, {firstName}.
+                {tr(`Buongiorno, ${firstName}.`, `Good morning, ${firstName}.`)}
               </h1>
               <p className="text-[13.5px] sm:text-[14px] text-white/75 leading-relaxed">
-                Oggi hai{' '}
+                {tr('Oggi hai', 'Today you have')}{' '}
                 <strong className="text-white">
                   {metrics.modelsOnSetToday}{' '}
-                  {metrics.modelsOnSetToday === 1 ? 'modella sul set' : 'modelle sul set'}
+                  {tr(
+                    metrics.modelsOnSetToday === 1 ? 'modella sul set' : 'modelle sul set',
+                    metrics.modelsOnSetToday === 1 ? 'model on set' : 'models on set',
+                  )}
                 </strong>
                 ,{' '}
                 <strong className="text-white">
                   {metrics.optionsExpiringSoon}{' '}
-                  {metrics.optionsExpiringSoon === 1 ? 'opzione' : 'opzioni'} in scadenza
+                  {tr(
+                    metrics.optionsExpiringSoon === 1 ? 'opzione in scadenza' : 'opzioni in scadenza',
+                    metrics.optionsExpiringSoon === 1 ? 'expiring option' : 'expiring options',
+                  )}
                 </strong>{' '}
-                nei prossimi giorni,{' '}
+                {tr('nei prossimi giorni,', 'over the next few days,')}{' '}
                 <strong className="text-white">
                   {metrics.pendingRequestsCount}{' '}
-                  {metrics.pendingRequestsCount === 1 ? 'richiesta cliente' : 'richieste cliente'}
+                  {tr(
+                    metrics.pendingRequestsCount === 1 ? 'richiesta cliente' : 'richieste cliente',
+                    metrics.pendingRequestsCount === 1 ? 'client request' : 'client requests',
+                  )}
                 </strong>{' '}
-                in attesa nella Inbox e{' '}
+                {tr('in attesa nella Inbox e', 'pending in your Inbox, and')}{' '}
                 <strong className="text-white">
                   {formatMoney(metrics.projectedWeekRevenue, 'EUR')}
                 </strong>{' '}
-                di commissioni previste in settimana.
+                {tr('di commissioni previste in settimana.', 'in projected commissions this week.')}
+                {metrics.urgent.overdueInvoices.length > 0 && (
+                  <>
+                    {' '}
+                    <strong className="text-red-300">
+                      {metrics.urgent.overdueInvoices.length}{' '}
+                      {tr(
+                        metrics.urgent.overdueInvoices.length === 1 ? 'fattura scaduta' : 'fatture scadute',
+                        metrics.urgent.overdueInvoices.length === 1 ? 'overdue invoice' : 'overdue invoices',
+                      )}
+                    </strong>{' '}
+                    {tr('da sollecitare.', 'requiring follow-up.')}
+                  </>
+                )}
+                {completedToBillable.length > 0 && (
+                  <>
+                    {' '}
+                    <strong className="text-amber-300">
+                      {completedToBillable.length}{' '}
+                      {tr(
+                        completedToBillable.length === 1
+                          ? 'progetto concluso da spostare in Billable'
+                          : 'progetti conclusi da spostare in Billable',
+                        completedToBillable.length === 1
+                          ? 'completed project to move to Billable'
+                          : 'completed projects to move to Billable',
+                      )}
+                    </strong>
+                    .
+                  </>
+                )}
               </p>
             </div>
 
@@ -258,21 +315,21 @@ export default function DashboardView({
                 className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white text-[#111111] text-[12px] font-semibold hover:bg-neutral-100 transition-colors"
               >
                 <Command className="w-3.5 h-3.5" />
-                AI Command Bar (⌘K)
+                {tr('AI Command Bar (⌘K)', 'AI Command Bar (⌘K)')}
               </button>
               <button
                 onClick={onOpenClientRequests}
                 className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white text-[12px] font-semibold hover:bg-white/15 transition-colors"
               >
                 <Inbox className="w-3.5 h-3.5" />
-                Inbox ({metrics.pendingRequestsCount})
+                {tr('Inbox', 'Inbox')} ({metrics.pendingRequestsCount})
               </button>
               <button
                 onClick={onOpenAiPackageBuilder}
                 className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white text-[12px] font-semibold hover:bg-white/15 transition-colors"
               >
                 <Package className="w-3.5 h-3.5" />
-                AI Package
+                {tr('AI Package', 'AI Package')}
               </button>
             </div>
           </div>
@@ -313,8 +370,14 @@ export default function DashboardView({
                     </p>
                     <p className="text-[12.5px] font-semibold text-[#111111]">
                       {allSent
-                        ? `${sentCount} ${sentCount === 1 ? 'proposta di rinnovo inviata' : 'proposte di rinnovo inviate'} — in attesa di risposta cliente`
-                        : `${pendingCount} ${pendingCount === 1 ? 'diritto d’uso in scadenza' : 'diritti d’uso in scadenza'} entro 30 giorni${sentCount > 0 ? ` · ${sentCount} ${sentCount === 1 ? 'proposta inviata' : 'proposte inviate'}` : ''}`}
+                        ? tr(
+                            `${sentCount} ${sentCount === 1 ? 'proposta di rinnovo inviata' : 'proposte di rinnovo inviate'} — in attesa di risposta cliente`,
+                            `${sentCount} ${sentCount === 1 ? 'renewal proposal sent' : 'renewal proposals sent'} — awaiting client response`,
+                          )
+                        : tr(
+                            `${pendingCount} ${pendingCount === 1 ? 'diritto d’uso in scadenza' : 'diritti d’uso in scadenza'} entro 30 giorni${sentCount > 0 ? ` · ${sentCount} ${sentCount === 1 ? 'proposta inviata' : 'proposte inviate'}` : ''}`,
+                            `${pendingCount} ${pendingCount === 1 ? 'usage right expiring' : 'usage rights expiring'} within 30 days${sentCount > 0 ? ` · ${sentCount} ${sentCount === 1 ? 'proposal sent' : 'proposals sent'}` : ''}`,
+                          )}
                     </p>
                   </div>
                 </div>
@@ -325,7 +388,7 @@ export default function DashboardView({
                       : 'bg-amber-200/70 text-amber-900'
                   }`}
                 >
-                  {allSent ? 'Proposte Inviate' : 'Upsell Attivo'}
+                  {allSent ? tr('Proposte Inviate', 'Proposals Sent') : tr('Upsell Attivo', 'Active Upsell')}
                 </span>
               </div>
 
@@ -345,34 +408,34 @@ export default function DashboardView({
                           <p className="text-[13px] font-semibold text-[#111111]">
                             {proposal ? (
                               <>
-                                Proposta di rinnovo inviata: {contract.campaignTitle} per {modelName}
+                                {tr('Proposta di rinnovo inviata:', 'Renewal proposal sent:')} {contract.campaignTitle} {tr('per', 'for')} {modelName}
                               </>
                             ) : (
                               <>
-                                Scadenza Diritti tra{' '}
+                                {tr('Scadenza Diritti tra', 'Rights Expiring in')}{' '}
                                 <span className={daysRemaining <= 15 ? 'text-red-600' : 'text-amber-700'}>
-                                  {daysRemaining} giorni
+                                  {daysRemaining} {tr('giorni', 'days')}
                                 </span>
-                                : {contract.campaignTitle} per {modelName}
+                                : {contract.campaignTitle} {tr('per', 'for')} {modelName}
                               </>
                             )}
                           </p>
                           {proposal && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
-                              <CheckCircle2 className="w-3 h-3" /> Inviata via {proposal.via}
+                              <CheckCircle2 className="w-3 h-3" /> {tr('Inviata via', 'Sent via')} {proposal.via}
                             </span>
                           )}
                         </div>
                         <p className="text-[11.5px] text-[#6B6B6B]">
-                          Cliente: <strong>{contract.client}</strong> · Scade tra{' '}
-                          <strong>{daysRemaining} gg</strong> · Territorio: {contract.territory}
+                          {tr('Cliente:', 'Client:')} <strong>{contract.client}</strong> · {tr('Scade tra', 'Expires in')}{' '}
+                          <strong>{daysRemaining} {tr('gg', 'd')}</strong> · {tr('Territorio:', 'Territory:')} {contract.territory}
                           {contract.exclusivityEnabled && contract.exclusivityCategory
-                            ? ` · Esclusiva: ${contract.exclusivityCategory}`
+                            ? ` · ${tr('Esclusiva:', 'Exclusivity:')} ${contract.exclusivityCategory}`
                             : ''}
                         </p>
                         {proposal && (
                           <p className="text-[11px] font-medium text-emerald-700">
-                            Proposta inviata il {new Date(proposal.sentAt).toLocaleDateString('it-IT')} · Estensione +{proposal.extensionMonths} mesi · {formatMoney(proposal.proposedFeeEur, 'EUR')}
+                            {tr('Proposta inviata il', 'Proposal sent on')} {new Date(proposal.sentAt).toLocaleDateString(locale)} · {tr('Estensione', 'Extension')} +{proposal.extensionMonths} {tr('mesi', 'months')} · {formatMoney(proposal.proposedFeeEur, 'EUR')}
                           </p>
                         )}
                       </div>
@@ -380,7 +443,7 @@ export default function DashboardView({
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         {isConfirming ? (
                           <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-50 border border-red-200 text-[11px]">
-                            <span className="font-semibold text-red-800">Eliminare avviso?</span>
+                            <span className="font-semibold text-red-800">{tr('Eliminare avviso?', 'Delete alert?')}</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -389,7 +452,7 @@ export default function DashboardView({
                               }}
                               className="px-2 py-0.5 rounded bg-red-600 text-white font-semibold hover:bg-red-700"
                             >
-                              Sì
+                              {tr('Sì', 'Yes')}
                             </button>
                             <button
                               type="button"
@@ -411,25 +474,25 @@ export default function DashboardView({
                                 }`}
                               >
                                 <Sparkles className="w-3.5 h-3.5" />
-                                {proposal ? 'Rinvia Proposta' : 'Proponi Rinnovo (Upsell)'}
+                                {proposal ? tr('Rinvia Proposta', 'Resend Proposal') : tr('Proponi Rinnovo (Upsell)', 'Propose Renewal (Upsell)')}
                               </button>
                             )}
                             {onDismissRightsAlert && (
                               <button
                                 type="button"
                                 onClick={() => onDismissRightsAlert(contract.id)}
-                                title="Nascondi avviso (il contratto e l’esclusiva restano attivi)"
+                                title={tr('Nascondi avviso (il contratto e l’esclusiva restano attivi)', 'Hide alert (contract and exclusivity remain active)')}
                                 className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-medium text-[#6B6B6B] hover:text-[#111111] hover:border-[#111111] transition-colors whitespace-nowrap"
                               >
                                 <EyeOff className="w-3.5 h-3.5" />
-                                <span className="hidden sm:inline">Nascondi</span>
+                                <span className="hidden sm:inline">{tr('Nascondi', 'Hide')}</span>
                               </button>
                             )}
                             {onEditRightsContract && (
                               <button
                                 type="button"
                                 onClick={() => onEditRightsContract(contract)}
-                                title="Modifica contratto diritti"
+                                title={tr('Modifica contratto diritti', 'Edit rights contract')}
                                 className="p-2 rounded-lg border border-[#E5E5E5] bg-white text-[#6B6B6B] hover:text-[#111111] hover:border-[#111111] transition-colors"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -439,7 +502,7 @@ export default function DashboardView({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteId(contract.id)}
-                                title="Elimina avviso e contratto diritti"
+                                title={tr('Elimina avviso e contratto diritti', 'Delete alert and rights contract')}
                                 className="p-2 rounded-lg border border-[#E5E5E5] bg-white text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -469,11 +532,13 @@ export default function DashboardView({
               <span className="text-3xl font-semibold text-[#111111] tracking-tight tabular-nums">
                 {metrics.kpis.activeBookingsCount}
               </span>
-              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md">
-                <TrendingUp className="w-3 h-3" />+{metrics.kpis.activeBookingsDeltaPct}%
-              </span>
             </div>
-            <p className="text-[11.5px] text-[#8A8A8A]">Mese corrente · vs mese scorso</p>
+            <p className="text-[11.5px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
+              {tr(
+                `${metrics.kpis.jobsThisWeekCount} Job a calendario questa settimana • ${metrics.kpis.pendingOptionsCount} Opzioni in attesa`,
+                `${metrics.kpis.jobsThisWeekCount} Jobs on calendar this week • ${metrics.kpis.pendingOptionsCount} Pending options`,
+              )}
+            </p>
           </div>
 
           <div className="rounded-2xl bg-white border border-[#E5E5E5] p-5 flex flex-col justify-between gap-3">
@@ -512,7 +577,7 @@ export default function DashboardView({
               onClick={onOpenAccounting}
               className="text-left text-[11.5px] text-[#6B6B6B] hover:text-[#111111] inline-flex items-center gap-1 font-medium"
             >
-              Margine reale da movimenti <ArrowUpRight className="w-3 h-3" />
+              {tr('Margine reale da movimenti', 'Real margin from ledger')} <ArrowUpRight className="w-3 h-3" />
             </button>
           </div>
 
@@ -547,7 +612,7 @@ export default function DashboardView({
             <div className="px-5 py-4 border-b border-[#EFEFED] flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A]">
-                  Coda Operativa Prioritaria
+                  {tr('Coda Operativa Prioritaria', 'Priority Action Queue')}
                 </p>
                 <h2 className="text-[15.5px] font-semibold text-[#111111] tracking-tight mt-0.5">
                   Urgent Action Feed ({totalUrgent})
@@ -562,15 +627,15 @@ export default function DashboardView({
                       className="text-[11px] font-semibold text-[#6B6B6B] hover:text-[#111111] underline underline-offset-2 whitespace-nowrap"
                     >
                       {showDismissed
-                        ? `Nascondi archiviate (${hiddenCount})`
-                        : `Mostra nascoste (${hiddenCount})`}
+                        ? tr(`Nascondi archiviate (${hiddenCount})`, `Hide dismissed (${hiddenCount})`)
+                        : tr(`Mostra nascoste (${hiddenCount})`, `Show hidden (${hiddenCount})`)}
                     </button>
                     <button
                       type="button"
                       onClick={restoreAllVisibleDismissed}
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#111111] hover:text-[#525252] whitespace-nowrap"
                     >
-                      <RotateCcw className="w-3 h-3" /> Ripristina avvisi
+                      <RotateCcw className="w-3 h-3" /> {tr('Ripristina avvisi', 'Restore alerts')}
                     </button>
                   </>
                 )}
@@ -578,7 +643,7 @@ export default function DashboardView({
                   onClick={onOpenBooking}
                   className="text-[11.5px] font-semibold text-[#6B6B6B] hover:text-[#111111] inline-flex items-center gap-1 whitespace-nowrap"
                 >
-                  Calendario <ArrowRight className="w-3.5 h-3.5" />
+                  {tr('Calendario', 'Calendar')} <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -588,10 +653,10 @@ export default function DashboardView({
                 <div className="py-12 text-center space-y-2">
                   <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
                   <p className="text-[13.5px] font-semibold text-[#111111]">
-                    Tutte le priorità sono sotto controllo!
+                    {tr('Tutte le priorità sono sotto controllo!', 'All priorities are under control!')}
                   </p>
                   <p className="text-[12px] text-[#8A8A8A]">
-                    Nessuna richiesta, conflitto o fattura scaduta in sospeso.
+                    {tr('Nessuna richiesta, conflitto o fattura scaduta in sospeso.', 'No pending requests, conflicts, or overdue invoices.')}
                   </p>
                   {hiddenCount > 0 && (
                     <button
@@ -599,12 +664,107 @@ export default function DashboardView({
                       onClick={() => setShowDismissed(true)}
                       className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-[#FAFAF9] text-[11.5px] font-semibold text-[#111111] hover:border-[#111111]"
                     >
-                      Mostra nascoste ({hiddenCount})
+                      {tr(`Mostra nascoste (${hiddenCount})`, `Show hidden (${hiddenCount})`)}
                     </button>
                   )}
                 </div>
               ) : (
                 <>
+                  {/* Completed Projects Needing Move to Billable */}
+                  {visibleCompletedToBillable.map((item) => {
+                    const actionId = `billable:${item.project.id}`;
+                    const isDismissed = dismissedSet.has(actionId);
+                    const billingLabel = item.project.billingClient?.trim() || item.project.client;
+                    return (
+                      <div
+                        key={actionId}
+                        className={`rounded-xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 to-yellow-50/60 p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          isDismissed ? 'opacity-65' : ''
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <span className="w-8 h-8 rounded-lg bg-amber-200/80 text-amber-900 flex items-center justify-center shrink-0">
+                            <Receipt className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                                {tr('Da Spostare in Billable', 'Move to Billable')}
+                              </p>
+                              {isDismissed && (
+                                <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
+                                  {tr('Nascosta', 'Hidden')}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[12.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug mt-0.5">
+                              {tr(
+                                `Progetto concluso: '${item.project.title}' (${billingLabel}) è passato in Concluso il ${formatShortDateIt(item.endDate)}. Spostalo in Billable per avviare la fatturazione.`,
+                                `Completed project: '${item.project.title}' (${billingLabel}) ended on ${formatShortDateIt(item.endDate)}. Move it to Billable to start invoicing.`,
+                              )}
+                            </p>
+                            {item.unbilledTxCount > 0 && (
+                              <p className="text-[11px] text-amber-900/80 mt-0.5">
+                                {item.unbilledTxCount}{' '}
+                                {tr(
+                                  item.unbilledTxCount === 1
+                                    ? 'voce pronta da marcare Billable'
+                                    : 'voci pronte da marcare Billable',
+                                  item.unbilledTxCount === 1
+                                    ? 'entry ready to mark Billable'
+                                    : 'entries ready to mark Billable',
+                                )}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onMoveProjectToBillable && (
+                            <button
+                              type="button"
+                              onClick={() => onMoveProjectToBillable(item.project.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11.5px] font-semibold hover:bg-amber-700 whitespace-nowrap transition-colors"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{tr('Sposta in Billable', 'Move to Billable')}</span>
+                            </button>
+                          )}
+                          {onOpenProject && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenProject(item.project.id)}
+                              className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-[11.5px] font-semibold text-amber-900 hover:bg-amber-100/60 whitespace-nowrap"
+                            >
+                              {tr('Apri', 'Open')}
+                            </button>
+                          )}
+                          {isDismissed ? (
+                            <button
+                              type="button"
+                              onClick={() => restoreUrgentAction(actionId)}
+                              title={tr('Ripristina avviso', 'Restore alert')}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                            >
+                              <RotateCcw className="w-3 h-3" /> {tr('Ripristina', 'Restore')}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                dismissUrgentAction(actionId, `Progetto ${item.project.title}`)
+                              }
+                              title={tr("Nascondi dall'elenco", 'Hide from feed')}
+                              aria-label={tr(`Nascondi avviso ${item.project.title}`, `Dismiss alert ${item.project.title}`)}
+                              className="p-1.5 rounded-lg border border-transparent text-amber-900/60 hover:text-amber-900 hover:bg-amber-100/80 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
                   {/* Pending Client Requests */}
                   {visibleRequests.map((req) => {
                     const actionId = `req:${req.id}`;
@@ -627,17 +787,17 @@ export default function DashboardView({
                               </p>
                               {isDismissed && (
                                 <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
-                                  Nascosta
+                                  {tr('Nascosta', 'Hidden')}
                                 </span>
                               )}
                             </div>
-                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                            <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                               {`${req.optionType === 'Direct Booking' ? 'Confirmed Job' : req.optionType === 'Casting Request' ? 'Casting' : req.optionType} — ${req.dates.join(', ')}`}
                             </p>
-                            <p className="text-[11px] text-[#6B6B6B] truncate">
-                              Da {req.recipientName} · {req.modelIds.length}{' '}
-                              {req.modelIds.length === 1 ? 'modella' : 'modelle'}
-                              {req.offeredFeeEur ? ` · Budget €${req.offeredFeeEur.toLocaleString('it-IT')}` : ''}
+                            <p className="text-[11px] text-[#6B6B6B] whitespace-normal break-words leading-snug">
+                              {tr('Da', 'From')} {req.recipientName} · {req.modelIds.length}{' '}
+                              {tr(req.modelIds.length === 1 ? 'modella' : 'modelle', req.modelIds.length === 1 ? 'model' : 'models')}
+                              {req.offeredFeeEur ? ` · Budget €${req.offeredFeeEur.toLocaleString(locale)}` : ''}
                             </p>
                           </div>
                         </div>
@@ -646,23 +806,23 @@ export default function DashboardView({
                             onClick={onOpenClientRequests}
                             className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
                           >
-                            Apri Inbox
+                            {tr('Apri Inbox', 'Open Inbox')}
                           </button>
                           {isDismissed ? (
                             <button
                               type="button"
                               onClick={() => restoreUrgentAction(actionId)}
-                              title="Ripristina avviso"
+                              title={tr('Ripristina avviso', 'Restore alert')}
                               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                             >
-                              <RotateCcw className="w-3 h-3" /> Ripristina
+                              <RotateCcw className="w-3 h-3" /> {tr('Ripristina', 'Restore')}
                             </button>
                           ) : (
                             <button
                               type="button"
                               onClick={() => dismissUrgentAction(actionId, `Client Request ${req.client}`)}
-                              title="Ignora / Elimina dall'elenco"
-                              aria-label={`Ignora richiesta cliente ${req.client}`}
+                              title={tr("Ignora / Elimina dall'elenco", 'Dismiss / Remove from list')}
+                              aria-label={tr(`Ignora richiesta cliente ${req.client}`, `Dismiss client request ${req.client}`)}
                               className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
@@ -691,18 +851,18 @@ export default function DashboardView({
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">
-                                Conflitto Calendario · {cf.date}
+                                {tr('Conflitto Calendario', 'Calendar Conflict')} · {cf.date}
                               </p>
                               {isDismissed && (
                                 <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
-                                  Nascosta
+                                  {tr('Nascosta', 'Hidden')}
                                 </span>
                               )}
                             </div>
-                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                            <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                               {cf.modelName} — {cf.primaryEvent.title} / {cf.secondaryEvent.title}
                             </p>
-                            <p className="text-[11px] text-[#6B6B6B] line-clamp-1">{cf.recommendation}</p>
+                            <p className="text-[11px] text-[#6B6B6B] whitespace-normal break-words leading-snug">{cf.recommendation}</p>
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -710,23 +870,23 @@ export default function DashboardView({
                             onClick={onOpenConflictResolver}
                             className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 text-white text-[11.5px] font-semibold hover:bg-red-700 whitespace-nowrap"
                           >
-                            <Sparkles className="w-3 h-3" /> Risolvi con AI
+                            <Sparkles className="w-3 h-3" /> {tr('Risolvi con AI', 'Resolve with AI')}
                           </button>
                           {isDismissed ? (
                             <button
                               type="button"
                               onClick={() => restoreUrgentAction(actionId)}
-                              title="Ripristina avviso"
+                              title={tr('Ripristina avviso', 'Restore alert')}
                               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                             >
-                              <RotateCcw className="w-3 h-3" /> Ripristina
+                              <RotateCcw className="w-3 h-3" /> {tr('Ripristina', 'Restore')}
                             </button>
                           ) : (
                             <button
                               type="button"
-                              onClick={() => dismissUrgentAction(actionId, `Conflitto ${cf.modelName}`)}
-                              title="Ignora / Elimina dall'elenco"
-                              aria-label={`Ignora conflitto ${cf.modelName}`}
+                              onClick={() => dismissUrgentAction(actionId, `${tr('Conflitto', 'Conflict')} ${cf.modelName}`)}
+                              title={tr("Ignora / Elimina dall'elenco", 'Dismiss / Remove from list')}
+                              aria-label={tr(`Ignora conflitto ${cf.modelName}`, `Dismiss conflict ${cf.modelName}`)}
                               className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
@@ -755,24 +915,24 @@ export default function DashboardView({
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-                                Opzione da confermare ·{' '}
+                                {tr('Opzione da confermare', 'Option to confirm')} ·{' '}
                                 {item.daysUntil <= 0
-                                  ? 'Oggi'
+                                  ? tr('Oggi', 'Today')
                                   : item.daysUntil === 1
-                                    ? 'Domani'
-                                    : `Tra ${item.daysUntil} gg`}
+                                    ? tr('Domani', 'Tomorrow')
+                                    : tr(`Tra ${item.daysUntil} gg`, `In ${item.daysUntil} d`)}
                               </p>
                               {isDismissed && (
                                 <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
-                                  Nascosta
+                                  {tr('Nascosta', 'Hidden')}
                                 </span>
                               )}
                             </div>
-                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                            <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                               {item.project.client} — {item.event.title}
                             </p>
-                            <p className="text-[11px] text-[#6B6B6B] truncate">
-                              {item.models.map((m) => m.name).join(', ') || 'Nessuna modella'} ·{' '}
+                            <p className="text-[11px] text-[#6B6B6B] whitespace-normal break-words leading-snug">
+                              {item.models.map((m) => m.name).join(', ') || tr('Nessuna modella', 'No models')} ·{' '}
                               {item.event.startDate}
                             </p>
                           </div>
@@ -782,23 +942,23 @@ export default function DashboardView({
                             onClick={() => onConfirmOptionEvent(item.event.id)}
                             className="px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
                           >
-                            Confirm Job
+                            {tr('Conferma Job', 'Confirm Job')}
                           </button>
                           {isDismissed ? (
                             <button
                               type="button"
                               onClick={() => restoreUrgentAction(actionId)}
-                              title="Ripristina avviso"
+                              title={tr('Ripristina avviso', 'Restore alert')}
                               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                             >
-                              <RotateCcw className="w-3 h-3" /> Ripristina
+                              <RotateCcw className="w-3 h-3" /> {tr('Ripristina', 'Restore')}
                             </button>
                           ) : (
                             <button
                               type="button"
-                              onClick={() => dismissUrgentAction(actionId, `Opzione ${item.event.title}`)}
-                              title="Ignora / Elimina dall'elenco"
-                              aria-label={`Ignora opzione ${item.event.title}`}
+                              onClick={() => dismissUrgentAction(actionId, `${tr('Opzione', 'Option')} ${item.event.title}`)}
+                              title={tr("Ignora / Elimina dall'elenco", 'Dismiss / Remove from list')}
+                              aria-label={tr(`Ignora opzione ${item.event.title}`, `Dismiss option ${item.event.title}`)}
                               className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
@@ -827,18 +987,20 @@ export default function DashboardView({
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">
-                                Fattura Scaduta · {inv.invoiceNumber}
+                                {tr('Fattura Scaduta', 'Overdue Invoice')} · {inv.invoiceNumber}
                               </p>
                               {isDismissed && (
                                 <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
-                                  Nascosta
+                                  {tr('Nascosta', 'Hidden')}
                                 </span>
                               )}
                             </div>
-                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                            <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                               {inv.client} — {formatMoney(inv.total, inv.currency)}
                             </p>
-                            <p className="text-[11px] text-[#6B6B6B]">Scaduta il {inv.dueDate}</p>
+                            <p className="text-[11px] text-[#6B6B6B]">
+                              {tr('Scaduta il', 'Due on')} {inv.dueDate}
+                            </p>
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -846,23 +1008,23 @@ export default function DashboardView({
                             onClick={() => onSendInvoiceReminder(inv)}
                             className="flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-800 text-[11.5px] font-semibold hover:bg-red-100 whitespace-nowrap"
                           >
-                            <Sparkles className="w-3 h-3" /> Invia Sollecito AI
+                            <Sparkles className="w-3 h-3" /> {tr('Apri / Sollecito AI', 'Open / AI Reminder')}
                           </button>
                           {isDismissed ? (
                             <button
                               type="button"
                               onClick={() => restoreUrgentAction(actionId)}
-                              title="Ripristina avviso"
+                              title={tr('Ripristina avviso', 'Restore alert')}
                               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                             >
-                              <RotateCcw className="w-3 h-3" /> Ripristina
+                              <RotateCcw className="w-3 h-3" /> {tr('Ripristina', 'Restore')}
                             </button>
                           ) : (
                             <button
                               type="button"
-                              onClick={() => dismissUrgentAction(actionId, `Fattura ${inv.invoiceNumber}`)}
-                              title="Ignora / Elimina dall'elenco"
-                              aria-label={`Ignora fattura ${inv.invoiceNumber}`}
+                              onClick={() => dismissUrgentAction(actionId, `${tr('Fattura', 'Invoice')} ${inv.invoiceNumber}`)}
+                              title={tr("Ignora / Elimina dall'elenco", 'Dismiss / Remove from list')}
+                              aria-label={tr(`Ignora fattura ${inv.invoiceNumber}`, `Dismiss invoice ${inv.invoiceNumber}`)}
                               className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
@@ -900,21 +1062,21 @@ export default function DashboardView({
                                   isCritical ? 'text-red-700' : 'text-amber-700'
                                 }`}
                               >
-                                Compliance · {isCritical ? 'Critico' : 'Attenzione'}
+                                Compliance · {isCritical ? tr('Critico', 'Critical') : tr('Attenzione', 'Warning')}
                               </p>
                               {isDismissed && (
                                 <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
-                                  Nascosta
+                                  {tr('Nascosta', 'Hidden')}
                                 </span>
                               )}
                             </div>
-                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                            <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                               {al.model.name} — {al.missingItems.join(', ')}
                             </p>
-                            <p className="text-[11px] text-[#6B6B6B] line-clamp-1">
+                            <p className="text-[11px] text-[#6B6B6B] whitespace-normal break-words leading-snug">
                               {al.upcomingConfirmedEventTitle
-                                ? `Evento confermato: ${al.upcomingConfirmedEventTitle}${al.upcomingDate ? ` (${al.upcomingDate})` : ''}`
-                                : 'Verifica documentazione nella scheda modella o in Management'}
+                                ? `${tr('Evento confermato:', 'Confirmed event:')} ${al.upcomingConfirmedEventTitle}${al.upcomingDate ? ` (${al.upcomingDate})` : ''}`
+                                : tr('Verifica documentazione nella scheda modella o in Management', 'Check documents in model profile or Management')}
                             </p>
                           </div>
                         </div>
@@ -924,7 +1086,7 @@ export default function DashboardView({
                             onClick={() => onOpenModel(al.model)}
                             className="px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-semibold text-[#111111] hover:border-[#111111] whitespace-nowrap"
                           >
-                            Apri Scheda
+                            {tr('Apri Scheda', 'Open Profile')}
                           </button>
                           <button
                             onClick={onOpenCompliance}
@@ -934,23 +1096,23 @@ export default function DashboardView({
                                 : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
                             }`}
                           >
-                            Verifica
+                            {tr('Verifica', 'Review')}
                           </button>
                           {isDismissed ? (
                             <button
                               type="button"
                               onClick={() => restoreUrgentAction(actionId)}
-                              title="Ripristina avviso"
+                              title={tr('Ripristina avviso', 'Restore alert')}
                               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                             >
-                              <RotateCcw className="w-3 h-3" /> Ripristina
+                              <RotateCcw className="w-3 h-3" /> {tr('Ripristina', 'Restore')}
                             </button>
                           ) : (
                             <button
                               type="button"
                               onClick={() => dismissUrgentAction(actionId, `Compliance ${al.model.name}`)}
-                              title="Ignora / Elimina dall'elenco"
-                              aria-label={`Ignora alert compliance ${al.model.name}`}
+                              title={tr("Ignora / Elimina dall'elenco", 'Dismiss / Remove from list')}
+                              aria-label={tr(`Ignora alert compliance ${al.model.name}`, `Dismiss compliance alert ${al.model.name}`)}
                               className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
@@ -988,18 +1150,20 @@ export default function DashboardView({
                                   proposal ? 'text-emerald-700' : 'text-amber-700'
                                 }`}
                               >
-                                {proposal ? 'Rinnovo Proposto' : `Rinnovo Diritti · ${daysRemaining} gg`}
+                                {proposal
+                                  ? tr('Rinnovo Proposto', 'Renewal Proposed')
+                                  : tr(`Rinnovo Diritti · ${daysRemaining} gg`, `Rights Renewal · ${daysRemaining} d`)}
                               </p>
                               {isDismissed && (
                                 <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[9px] font-bold uppercase">
-                                  Nascosta
+                                  {tr('Nascosta', 'Hidden')}
                                 </span>
                               )}
                             </div>
-                            <p className="text-[13px] font-semibold text-[#111111] truncate">
+                            <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                               {contract.campaignTitle} — {modelName}
                             </p>
-                            <p className="text-[11px] text-[#6B6B6B] truncate">
+                            <p className="text-[11px] text-[#6B6B6B] whitespace-normal break-words leading-snug">
                               {contract.client} · {contract.territory}
                             </p>
                           </div>
@@ -1010,15 +1174,15 @@ export default function DashboardView({
                               onClick={() => onProposeRenewal(contract)}
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-[11.5px] font-semibold hover:bg-[#2A2A2A] whitespace-nowrap"
                             >
-                              <Sparkles className="w-3 h-3" /> {proposal ? 'Rinvia' : 'Rinnova'}
+                              <Sparkles className="w-3 h-3" /> {proposal ? tr('Rinvia', 'Resend') : tr('Rinnova', 'Renew')}
                             </button>
                           )}
                           {onEditRightsContract && (
                             <button
                               type="button"
                               onClick={() => onEditRightsContract(contract)}
-                              title="Modifica contratto diritti"
-                              aria-label={`Modifica diritti ${contract.campaignTitle}`}
+                              title={tr('Modifica contratto diritti', 'Edit rights contract')}
+                              aria-label={tr(`Modifica diritti ${contract.campaignTitle}`, `Edit rights ${contract.campaignTitle}`)}
                               className="p-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[#6B6B6B] hover:text-[#111111] hover:border-[#111111] transition-colors"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -1028,17 +1192,17 @@ export default function DashboardView({
                             <button
                               type="button"
                               onClick={() => restoreUrgentAction(actionId)}
-                              title="Ripristina avviso"
+                              title={tr('Ripristina avviso', 'Restore alert')}
                               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
                             >
-                              <RotateCcw className="w-3 h-3" /> Ripristina
+                              <RotateCcw className="w-3 h-3" /> {tr('Ripristina', 'Restore')}
                             </button>
                           ) : (
                             <button
                               type="button"
-                              onClick={() => dismissUrgentAction(actionId, `Rinnovo ${contract.campaignTitle}`)}
-                              title="Ignora / Elimina dall'elenco"
-                              aria-label={`Ignora rinnovo diritti ${contract.campaignTitle}`}
+                              onClick={() => dismissUrgentAction(actionId, `${tr('Rinnovo', 'Renewal')} ${contract.campaignTitle}`)}
+                              title={tr("Ignora / Elimina dall'elenco", 'Dismiss / Remove from list')}
+                              aria-label={tr(`Ignora rinnovo diritti ${contract.campaignTitle}`, `Dismiss rights renewal ${contract.campaignTitle}`)}
                               className="p-1.5 rounded-lg border border-transparent text-[#8A8A8A] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
@@ -1075,7 +1239,7 @@ export default function DashboardView({
                 <div className="py-12 text-center space-y-2">
                   <CalendarDays className="w-8 h-8 text-[#C5C5C5] mx-auto" />
                   <p className="text-[13px] font-medium text-[#111111]">
-                    Nessuno shooting confermato per oggi.
+                    {tr('Nessuno shooting confermato per oggi.', 'No confirmed shoots for today.')}
                   </p>
                 </div>
               ) : (
@@ -1100,7 +1264,7 @@ export default function DashboardView({
                             {item.project.client}
                           </span>
                         </div>
-                        <p className="text-[13px] font-semibold text-[#111111] mt-1 truncate">
+                        <p className="text-[13px] font-semibold text-[#111111] mt-1 whitespace-normal break-words leading-snug">
                           {item.event.title}
                         </p>
                       </div>
@@ -1109,9 +1273,9 @@ export default function DashboardView({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#6B6B6B]">
-                      <MapPin className="w-3.5 h-3.5 shrink-0 text-[#8A8A8A]" />
-                      <span className="truncate">{item.event.location}</span>
+                    <div className="flex items-start gap-1.5 text-[11px] text-[#6B6B6B]">
+                      <MapPin className="w-3.5 h-3.5 shrink-0 text-[#8A8A8A] mt-0.5" />
+                      <span className="whitespace-normal break-words leading-snug">{item.event.location}</span>
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1">
@@ -1127,7 +1291,7 @@ export default function DashboardView({
                           </button>
                         ))}
                         {item.models.length === 0 && (
-                          <span className="text-[11px] text-[#8A8A8A]">Nessun talento assegnato</span>
+                          <span className="text-[11px] text-[#8A8A8A]">{tr('Nessun talento assegnato', 'No talent assigned')}</span>
                         )}
                       </div>
                       <button
@@ -1151,10 +1315,10 @@ export default function DashboardView({
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#8A8A8A]">
-                  Pipeline Commerciale
+                  {tr('Pipeline Commerciale', 'Commercial Pipeline')}
                 </p>
                 <h2 className="text-[15.5px] font-semibold text-[#111111] tracking-tight mt-0.5">
-                  Funnel di Conversione Casting → Job
+                  {tr('Funnel di Conversione Casting → Job', 'Casting → Job Conversion Funnel')}
                 </h2>
               </div>
               <button
@@ -1255,7 +1419,7 @@ export default function DashboardView({
                       className="w-8 h-10 rounded-lg object-cover shrink-0 border border-[#E5E5E5]"
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-semibold text-[#111111] truncate">
+                      <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                         {entry.model.name}
                       </p>
                       <p className="text-[11px] text-[#8A8A8A]">
@@ -1287,11 +1451,11 @@ export default function DashboardView({
                         .toUpperCase()}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-semibold text-[#111111] truncate">
+                      <p className="text-[13px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                         {entry.name}
                       </p>
                       <p className="text-[11px] text-[#8A8A8A]">
-                        {entry.bookingsCount} eventi · {entry.projectsCount} progetti
+                        {entry.bookingsCount} {tr('eventi', 'events')} · {entry.projectsCount} {tr('progetti', 'projects')}
                       </p>
                     </div>
                     <span className="text-[12px] font-bold text-[#111111] tabular-nums">
@@ -1307,14 +1471,19 @@ export default function DashboardView({
         {onToggleAgencyTodo && onAddAgencyTodo && onDeleteAgencyTodo && (
           <section>
             <PersistentTodoCard
-              title="To-Do List Agenzia"
-              subtitle="Attività operative condivise e personali, salvate automaticamente."
+              title={tr('To-Do List Agenzia', 'Agency To-Do List')}
+              subtitle={tr('Attività operative condivise e personali, salvate automaticamente.', 'Shared and personal operational tasks, saved automatically.')}
               todos={agencyTodos}
               onToggle={onToggleAgencyTodo}
               onAdd={onAddAgencyTodo}
               onDelete={onDeleteAgencyTodo}
               onUpdate={onUpdateAgencyTodo}
-              placeholder="Aggiungi un task operativo per il team…"
+              placeholder={tr('Aggiungi un task operativo per il team…', 'Add an operational task for the team…')}
+              emptyText={tr(
+                'Nessuna attività in programma — Aggiungi un promemoria per il team',
+                'No scheduled tasks — Add a reminder for the team',
+              )}
+              addButtonLabel={tr('Aggiungi Task', 'Add Task')}
             />
           </section>
         )}
@@ -1326,8 +1495,8 @@ export default function DashboardView({
           aria-live="polite"
           className="fixed bottom-20 md:bottom-6 right-4 md:right-6 left-4 md:left-auto z-[75] px-4 py-3 bg-[#111111] text-white text-[13px] font-medium rounded-xl shadow-2xl flex items-center justify-between gap-4"
         >
-          <span className="truncate">
-            Azione nascosta: <strong className="font-semibold">{undoToast.label}</strong>
+          <span className="whitespace-normal break-words leading-snug">
+            {tr('Azione nascosta:', 'Action hidden:')} <strong className="font-semibold">{undoToast.label}</strong>
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -1335,7 +1504,7 @@ export default function DashboardView({
               onClick={() => restoreUrgentAction(undoToast.id)}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-[#111111] text-[12px] font-semibold hover:bg-white/90 transition-colors"
             >
-              <RotateCcw className="w-3 h-3" /> Annulla
+              <RotateCcw className="w-3 h-3" /> {tr('Annulla', 'Undo')}
             </button>
             <button
               type="button"
@@ -1346,7 +1515,7 @@ export default function DashboardView({
                 }
                 setUndoToast(null);
               }}
-              aria-label="Chiudi notifica"
+              aria-label={tr('Chiudi notifica', 'Close notification')}
               className="p-1 rounded text-white/60 hover:text-white"
             >
               <X className="w-3.5 h-3.5" />

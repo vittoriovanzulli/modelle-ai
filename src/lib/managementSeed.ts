@@ -5,7 +5,11 @@ import {
   DEFAULT_EXPENSE_CATEGORIES,
   DEFAULT_PAYMENT_TERMS,
   DEFAULT_PROJECT_CATEGORIES,
+  DEFAULT_ROLES,
   DEFAULT_USAGE_TYPES,
+  cloneRolePermissions,
+  resolveLegacyRoleId,
+  syncLegacyPermissionsFromGranular,
   type Department,
   type ManagementState,
   type ModelGovernanceRecord,
@@ -122,57 +126,54 @@ export function createDefaultWebsiteDivisions(withSeedModels: boolean): WebsiteD
 export function createInitialManagementState(): ManagementState {
   const departments: Department[] = DEFAULT_DEPARTMENTS.map((d) => ({ ...d }));
 
+  const roles = DEFAULT_ROLES.map((r) => ({
+    ...r,
+    moduleAccess: { ...r.moduleAccess },
+    actions: { ...r.actions },
+  }));
+  const adminRole = roles.find((r) => r.id === 'role-admin')!;
+  const bookerRole = roles.find((r) => r.id === 'role-booker')!;
+  const accountingRole = roles.find((r) => r.id === 'role-accounting')!;
+
   const users = [
+    {
+      id: 'user-marco',
+      name: 'Marco Bianchi',
+      email: 'marco.bianchi@maisonnova.it',
+      phone: '+39 02 4567 1001',
+      role: adminRole.name,
+      roleId: adminRole.id,
+      status: 'active' as const,
+      departmentIds: ['dept-image', 'dept-main', 'dept-newfaces'],
+      color: '#111111',
+      maxCapacityModels: 10,
+      permissions: syncLegacyPermissionsFromGranular(cloneRolePermissions(adminRole), true),
+    },
     {
       id: 'user-giulia',
       name: 'Giulia Sartori',
       email: 'giulia@maisonnova.it',
-      role: 'Agency Manager' as const,
-      departmentIds: ['dept-image', 'dept-main', 'dept-newfaces'],
-      color: '#111111',
-      maxCapacityModels: 8,
-      permissions: {
-        AccessAccounting: 'ALL' as const,
-        ChangeModelCommission: 'ALL' as const,
-        CreateInvoices: 'ALL' as const,
-        DeleteModels: 'ALL' as const,
-        EditWebsite: 'ALL' as const,
-        ManageUsers: 'ALL' as const,
-      },
-    },
-    {
-      id: 'user-marco',
-      name: 'Marco Bellini',
-      email: 'marco@maisonnova.it',
-      role: 'Senior Booker' as const,
+      phone: '+39 02 4567 1002',
+      role: bookerRole.name,
+      roleId: bookerRole.id,
+      status: 'active' as const,
       departmentIds: ['dept-image', 'dept-main'],
       color: '#0369A1',
-      maxCapacityModels: 5,
-      permissions: {
-        AccessAccounting: 'PERSONAL' as const,
-        ChangeModelCommission: 'PERSONAL' as const,
-        CreateInvoices: 'PERSONAL' as const,
-        DeleteModels: 'NO_ACCESS' as const,
-        EditWebsite: 'ALL' as const,
-        ManageUsers: 'NO_ACCESS' as const,
-      },
+      maxCapacityModels: 8,
+      permissions: syncLegacyPermissionsFromGranular(cloneRolePermissions(bookerRole), false),
     },
     {
-      id: 'user-alice',
-      name: 'Alice Conti',
-      email: 'alice@maisonnova.it',
-      role: 'Junior Booker' as const,
-      departmentIds: ['dept-newfaces'],
-      color: '#059669',
-      maxCapacityModels: 4,
-      permissions: {
-        AccessAccounting: 'NO_ACCESS' as const,
-        ChangeModelCommission: 'NO_ACCESS' as const,
-        CreateInvoices: 'NO_ACCESS' as const,
-        DeleteModels: 'NO_ACCESS' as const,
-        EditWebsite: 'PERSONAL' as const,
-        ManageUsers: 'NO_ACCESS' as const,
-      },
+      id: 'user-elena',
+      name: 'Elena Conti',
+      email: 'elena.conti@maisonnova.it',
+      phone: '+39 02 4567 1003',
+      role: accountingRole.name,
+      roleId: accountingRole.id,
+      status: 'active' as const,
+      departmentIds: ['dept-image', 'dept-main', 'dept-newfaces'],
+      color: '#7C3AED',
+      maxCapacityModels: 0,
+      permissions: syncLegacyPermissionsFromGranular(cloneRolePermissions(accountingRole), false),
     },
   ];
 
@@ -228,7 +229,8 @@ export function createInitialManagementState(): ManagementState {
   return {
     departments,
     users,
-    activeUserId: 'user-giulia',
+    roles,
+    activeUserId: 'user-marco',
     modelGovernance,
     websiteDivisions: createDefaultWebsiteDivisions(true),
     config: {
@@ -299,16 +301,33 @@ export function loadManagementState(): ManagementState {
         : DEFAULT_DEPARTMENTS.map((d) => ({ ...d }));
       if (!exactDeptsMatch) changed = true;
 
-      // 2. Migrate users' departmentIds to valid IDs only
+      // 2. Ensure RBAC roles catalog exists
+      const nextRoles =
+        Array.isArray(parsed.roles) && parsed.roles.length > 0
+          ? parsed.roles
+          : DEFAULT_ROLES.map((r) => ({
+              ...r,
+              moduleAccess: { ...r.moduleAccess },
+              actions: { ...r.actions },
+            }));
+      if (!Array.isArray(parsed.roles) || parsed.roles.length === 0) changed = true;
+
+      // 3. Migrate users' departmentIds, roleId, and status cleanly
       const nextUsers = parsed.users.map((u) => {
         const cleaned = (u.departmentIds ?? []).filter((id) => VALID_DEPT_ID_SET.has(id));
         const finalIds = cleaned.length > 0 ? cleaned : ['dept-main'];
+        const resolvedRoleId = u.roleId && nextRoles.some((r) => r.id === u.roleId)
+          ? u.roleId
+          : resolveLegacyRoleId(u.role, nextRoles);
+        const resolvedStatus = u.status === 'suspended' ? 'suspended' as const : 'active' as const;
         if (
           finalIds.length !== (u.departmentIds ?? []).length ||
-          finalIds.some((id, i) => id !== u.departmentIds?.[i])
+          finalIds.some((id, i) => id !== u.departmentIds?.[i]) ||
+          resolvedRoleId !== u.roleId ||
+          resolvedStatus !== u.status
         ) {
           changed = true;
-          return { ...u, departmentIds: finalIds };
+          return { ...u, departmentIds: finalIds, roleId: resolvedRoleId, status: resolvedStatus };
         }
         return u;
       });
@@ -469,6 +488,7 @@ export function loadManagementState(): ManagementState {
             ...parsed,
             departments: nextDepartments,
             users: nextUsers,
+            roles: nextRoles,
             modelGovernance: nextGovernance,
             websiteDivisions: nextWebsiteDivisions,
             config: {

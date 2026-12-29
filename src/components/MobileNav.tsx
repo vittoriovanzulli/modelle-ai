@@ -9,6 +9,7 @@ import {
   Inbox,
   LayoutDashboard,
   LayoutGrid,
+  LogOut,
   Menu,
   Package as PackageIcon,
   Receipt,
@@ -17,6 +18,7 @@ import {
   SlidersHorizontal,
   Sparkle,
   Sparkles,
+  User,
   UserCog,
   Users,
   X,
@@ -24,7 +26,13 @@ import {
 import type { AgencySettings } from '../lib/types';
 import type { AppMode } from './Topbar';
 import type { AccountingTab } from '../lib/accountingTypes';
-import type { AgencyUser, ManagementTab } from '../lib/managementTypes';
+import {
+  canUserAccessView,
+  type AgencyUser,
+  type EffectiveUserPermissions,
+  type ManagementTab,
+} from '../lib/managementTypes';
+import { LanguageSwitcher, useI18n } from '../lib/i18n';
 
 export interface MobileNavProps {
   activeView: string;
@@ -43,10 +51,11 @@ export function MobileBottomNav({
   onOpenMore,
   conflictCount = 0,
 }: MobileNavProps) {
+  const { t, tr } = useI18n();
   const items = [
     {
       id: 'dashboard',
-      label: 'Home',
+      label: t.nav.home,
       icon: LayoutDashboard,
       active: activeView === 'dashboard',
       onClick: () => {
@@ -56,7 +65,7 @@ export function MobileBottomNav({
     },
     {
       id: 'browser',
-      label: 'Models',
+      label: tr('Modelle', 'Models'),
       icon: LayoutGrid,
       active: activeView === 'browser',
       onClick: () => {
@@ -66,7 +75,7 @@ export function MobileBottomNav({
     },
     {
       id: 'booking',
-      label: 'Booking',
+      label: t.nav.bookingMode,
       icon: CalendarDays,
       badge: conflictCount,
       active: activeView === 'booking',
@@ -87,7 +96,7 @@ export function MobileBottomNav({
     },
     {
       id: 'more',
-      label: 'More',
+      label: t.nav.more,
       icon: Menu,
       active:
         activeView === 'contacts' ||
@@ -154,7 +163,11 @@ interface DrawerProps {
   onOpenCompliance: () => void;
   users: AgencyUser[];
   activeUserId?: string;
+  isRealAdmin?: boolean;
+  effectivePermissions?: EffectiveUserPermissions;
   onSelectSimulatedUser: (id: string) => void;
+  onOpenProfile?: () => void;
+  onLogout?: () => void;
   conflictCount?: number;
   overdueCount?: number;
   complianceCount?: number;
@@ -179,13 +192,19 @@ export function MobileMenuDrawer({
   onOpenCompliance,
   users,
   activeUserId,
+  isRealAdmin = true,
+  effectivePermissions,
   onSelectSimulatedUser,
+  onOpenProfile,
+  onLogout,
   conflictCount = 0,
   overdueCount = 0,
   complianceCount = 0,
   clientRequestsCount = 0,
 }: DrawerProps) {
+  const { t, tr } = useI18n();
   if (!open) return null;
+  const activeUsers = users.filter((u) => u.status !== 'suspended');
 
   const go = (fn: () => void) => {
     fn();
@@ -210,8 +229,8 @@ export function MobileMenuDrawer({
             </div>
           )}
           <div className="min-w-0">
-            <p className="text-[13.5px] font-semibold text-[#111111] truncate">{settings.logoText}</p>
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] truncate">
+            <p className="text-[13.5px] font-semibold text-[#111111] break-words leading-snug">{settings.logoText}</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] break-words leading-snug">
               {settings.city}
             </p>
           </div>
@@ -227,17 +246,36 @@ export function MobileMenuDrawer({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5 pb-safe">
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+            {t.common.language}
+          </span>
+          <LanguageSwitcher />
+        </div>
+
         {/* Mode switcher */}
         <div>
           <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-2">
-            Contesto Applicazione
+            {t.nav.appContext}
           </p>
           <div className="grid grid-cols-3 gap-1.5 bg-[#F8F8F7] p-1 rounded-xl border border-[#E5E5E5]">
             {([
               ['booking', 'Booking', conflictCount],
               ['accounting', 'Accounting', overdueCount],
               ['management', 'Management', complianceCount],
-            ] as const).map(([mode, label, count]) => (
+            ] as const)
+              .filter(([mode]) => {
+                if (!effectivePermissions) return true;
+                if (mode === 'accounting') return effectivePermissions.moduleAccess.accounting;
+                if (mode === 'management') return effectivePermissions.moduleAccess.management;
+                return (
+                  effectivePermissions.moduleAccess.booking ||
+                  effectivePermissions.moduleAccess.models !== 'none' ||
+                  effectivePermissions.moduleAccess.packages ||
+                  effectivePermissions.moduleAccess.contacts
+                );
+              })
+              .map(([mode, label, count]) => (
               <button
                 key={mode}
                 onClick={() => go(() => onSwitchMode(mode))}
@@ -263,16 +301,18 @@ export function MobileMenuDrawer({
         {/* Primary Views */}
         <div>
           <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-1.5">
-            Navigazione Booking
+            {t.nav.bookingNav}
           </p>
           <div className="space-y-1">
             {([
-              ['dashboard', 'Dashboard', LayoutDashboard],
-              ['browser', 'Models Browser', LayoutGrid],
-              ['contacts', 'Contacts CRM', Building2],
-              ['packages', 'Smart Packages', PackageIcon],
-              ['booking', 'Booking & Calendar', CalendarDays],
-            ] as const).map(([id, label, Icon]) => (
+              ['dashboard', t.nav.dashboard, LayoutDashboard],
+              ['browser', t.nav.modelsBrowser, LayoutGrid],
+              ['contacts', t.nav.contactsCrm, Building2],
+              ['packages', t.nav.smartPackages, PackageIcon],
+              ['booking', t.nav.bookingCalendar, CalendarDays],
+            ] as const)
+              .filter(([id]) => (effectivePermissions ? canUserAccessView(effectivePermissions, id) : true))
+              .map(([id, label, Icon]) => (
               <button
                 key={id}
                 onClick={() =>
@@ -335,8 +375,8 @@ export function MobileMenuDrawer({
             {([
               ['roster', 'Roster Gov.', Users],
               ['website', 'Website CMS', Globe],
-              ['config', 'Configurazioni', SlidersHorizontal],
-              ['rbac', 'Users & RBAC', ShieldCheck],
+              ['config', tr('Configurazioni', 'Configurations'), SlidersHorizontal],
+              ['rbac', t.nav.usersRbac, ShieldCheck],
             ] as const).map(([id, label, Icon]) => (
               <button
                 key={id}
@@ -363,20 +403,20 @@ export function MobileMenuDrawer({
         {/* Quick AI & Tools */}
         <div>
           <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] mb-1.5">
-            Strumenti Rapidi
+            {t.nav.quickTools}
           </p>
           <div className="space-y-1.5">
             <button
               onClick={() => go(onOpenCommandBar)}
               className="w-full flex items-center gap-3 px-3 min-h-[44px] rounded-xl bg-[#111111] text-white text-[13px] font-semibold"
             >
-              <Command className="w-4 h-4" /> AI Command Bar (⌘K)
+              <Command className="w-4 h-4" /> {t.dashboard.aiCommandBar}
             </button>
             <button
               onClick={() => go(onOpenAi)}
               className="w-full flex items-center gap-3 px-3 min-h-[44px] rounded-xl border border-[#E5E5E5] bg-white text-[#111111] text-[13px] font-medium"
             >
-              <Sparkles className="w-4 h-4" /> AI Co-Pilot (WhatsApp → Filtri)
+              <Sparkles className="w-4 h-4" /> {tr('AI Co-Pilot (WhatsApp → Filtri)', 'AI Co-Pilot (WhatsApp → Filters)')}
             </button>
             <button
               onClick={() => go(onOpenClientRequests)}
@@ -396,7 +436,7 @@ export function MobileMenuDrawer({
               className="w-full flex items-center justify-between px-3 min-h-[44px] rounded-xl border border-red-200 bg-red-50 text-red-800 text-[13px] font-medium"
             >
               <span className="flex items-center gap-3">
-                <AlertTriangle className="w-4 h-4" /> AI Compliance Sentinel
+                <AlertTriangle className="w-4 h-4" /> {t.nav.complianceSentinel}
               </span>
               {complianceCount > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold">
@@ -404,24 +444,48 @@ export function MobileMenuDrawer({
                 </span>
               )}
             </button>
-            <button
-              onClick={() => go(() => onNavigate('settings'))}
-              className={`w-full flex items-center gap-3 px-3 min-h-[44px] rounded-xl border text-[13px] font-medium ${
-                activeView === 'settings'
-                  ? 'bg-[#111111] text-white border-[#111111]'
-                  : 'border-[#E5E5E5] bg-white text-[#111111]'
-              }`}
-            >
-              <Settings className="w-4 h-4" /> Settings, Brand &amp; Backup
-            </button>
+            {(!effectivePermissions || effectivePermissions.moduleAccess.settings) && (
+              <button
+                onClick={() => go(() => onNavigate('settings'))}
+                className={`w-full flex items-center gap-3 px-3 min-h-[44px] rounded-xl border text-[13px] font-medium ${
+                  activeView === 'settings'
+                    ? 'bg-[#111111] text-white border-[#111111]'
+                    : 'border-[#E5E5E5] bg-white text-[#111111]'
+                }`}
+              >
+                <Settings className="w-4 h-4" /> {t.management.settingsTitle}
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Role Simulator */}
-        {users.length > 0 && (
+        {/* Account actions */}
+        <div className="pt-3 border-t border-[#E5E5E5] space-y-2">
+          {onOpenProfile && (
+            <button
+              type="button"
+              onClick={() => go(onOpenProfile)}
+              className="w-full flex items-center gap-3 px-3 min-h-[44px] rounded-xl border border-[#E5E5E5] bg-white text-[#111111] text-[13px] font-medium"
+            >
+              <User className="w-4 h-4 text-[#6B6B6B]" /> {t.common.myProfile}
+            </button>
+          )}
+          {onLogout && (
+            <button
+              type="button"
+              onClick={() => go(onLogout)}
+              className="w-full flex items-center gap-3 px-3 min-h-[44px] rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-[13px] font-semibold"
+            >
+              <LogOut className="w-4 h-4" /> {t.common.logout}
+            </button>
+          )}
+        </div>
+
+        {/* Role Simulator (Admin only) */}
+        {isRealAdmin && activeUsers.length > 0 && (
           <div className="pt-3 border-t border-[#E5E5E5]">
             <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-1.5">
-              <UserCog className="w-3.5 h-3.5" /> Simula Ruolo Utente
+              <UserCog className="w-3.5 h-3.5" /> {t.nav.switchUserAdmin}
             </label>
             <select
               value={activeUserId}
@@ -431,9 +495,9 @@ export function MobileMenuDrawer({
               }}
               className="w-full px-3 min-h-[44px] rounded-xl bg-[#F8F8F7] border border-[#E5E5E5] text-[13px] font-semibold text-[#111111] outline-none"
             >
-              {users.map((u) => (
+              {activeUsers.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.role} — {u.name}
+                  {u.name} — {u.role}
                 </option>
               ))}
             </select>

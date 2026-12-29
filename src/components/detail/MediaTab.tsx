@@ -144,7 +144,7 @@ function MediaGalleryTile({
               ))}
             </select>
           ) : (
-            <p className="text-[10px] font-medium text-[#525252] truncate px-1">{polasCategory}</p>
+            <p className="text-[10px] font-medium text-[#525252] whitespace-normal break-words leading-snug px-1">{polasCategory}</p>
           )}
         </div>
       )}

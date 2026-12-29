@@ -236,25 +236,56 @@ export function generateRenewalEmail(params: {
   extensionMonths: 6 | 12;
   agencyName: string;
   bookerName: string;
+  emailSignature?: string;
+  lang?: 'it' | 'en';
 }): {
   subject: string;
   body: string;
   proposedFeeEur: number;
   whatsappText: string;
 } {
-  const { contract, model, extensionMonths, agencyName, bookerName } = params;
-  const modelName = model?.name ?? 'la nostra modella';
+  const { contract, model, extensionMonths, agencyName, bookerName, emailSignature, lang = 'it' } = params;
+  const sigFooter = emailSignature?.trim() || `${agencyName} — Usage Rights & Licensing`;
+  const modelName = model?.name ?? (lang === 'en' ? 'our talent' : 'la nostra modella');
   const expFormatted = formatItalianShortDate(contract.expirationDate);
   const ratio = extensionMonths === 6 ? 0.55 : 0.85;
   const proposedFeeEur = Math.max(
     1800,
     Math.round(((contract.estimatedValueEur || 8000) * ratio) / 100) * 100,
   );
-  const feeFormatted = new Intl.NumberFormat('it-IT', {
+  const feeFormatted = new Intl.NumberFormat(lang === 'en' ? 'en-US' : 'it-IT', {
     style: 'currency',
     currency: 'EUR',
     maximumFractionDigits: 0,
   }).format(proposedFeeEur);
+
+  if (lang === 'en') {
+    const exclLine = contract.exclusivityEnabled && contract.exclusivityCategory
+      ? `• Category exclusivity maintained: ${contract.exclusivityCategory}`
+      : '• No additional category exclusivity (available on request)';
+    const subject = `Usage Rights Renewal — ${contract.campaignTitle} (${modelName})`;
+    const body = `Dear ${contract.client} Team,
+
+We are writing regarding the usage rights for the "${contract.campaignTitle}" campaign featuring ${modelName}, expiring on ${expFormatted}.
+
+To ensure seamless continuity of your active assets, we are pleased to offer a rights extension under the following preferred terms:
+
+• Extension duration: +${extensionMonths} months from the expiration date
+• Channels included: ${contract.channels.join(', ')}
+• Territory: ${contract.territory}
+${exclLine}
+• Proposed renewal fee: ${feeFormatted} (+ VAT)
+
+Should you wish to expand channels or extend the territory worldwide, we would be happy to send a tailored quote today.
+
+We look forward to hearing from you.
+
+Warm regards,
+${bookerName}
+${sigFooter}`;
+    const whatsappText = `Hi ${contract.client} Team! Usage rights for "${contract.campaignTitle}" (${modelName}) expire on ${expFormatted}. We can renew for +${extensionMonths} months (${contract.territory}) at ${feeFormatted} + VAT. Shall I send the formal confirmation by email? — ${bookerName}, ${agencyName}`;
+    return { subject, body, proposedFeeEur, whatsappText };
+  }
 
   const exclLine = contract.exclusivityEnabled && contract.exclusivityCategory
     ? `• Esclusiva merceologica mantenuta: ${contract.exclusivityCategory}`
@@ -278,7 +309,7 @@ Qualora desideriate ampliare i canali o estendere il territorio a Worldwide, res
 In attesa di un vostro riscontro, porgiamo cordiali saluti.
 
 ${bookerName}
-${agencyName} — Usage Rights & Licensing`;
+${sigFooter}`;
 
   const whatsappText = `Ciao Team ${contract.client}! I diritti di "${contract.campaignTitle}" (${modelName}) scadono il ${expFormatted}. Possiamo rinnovarli per +${extensionMonths} mesi (${contract.territory}) a ${feeFormatted} + IVA. Vi invio conferma formale via mail? — ${bookerName}, ${agencyName}`;
 

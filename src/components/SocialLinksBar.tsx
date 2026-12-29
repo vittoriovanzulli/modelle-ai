@@ -83,7 +83,7 @@ export default function SocialLinksBar({
             className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E5E5E5] bg-white text-[10.5px] font-medium text-[#111111] hover:border-[#111111] hover:bg-[#F8F8F7] transition-colors"
           >
             <SocialIcon id={link.id} className="w-3 h-3 text-[#6B6B6B] shrink-0" />
-            <span className="truncate max-w-[110px]">
+            <span className="whitespace-normal break-words">
               {link.handle ?? link.label.replace('Portfolio ', '')}
             </span>
             {showFollowers && link.followers && (
@@ -111,10 +111,10 @@ export default function SocialLinksBar({
             <SocialIcon id={link.id} className="w-4 h-4" />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-[12.5px] font-semibold text-[#111111] truncate">
+            <p className="text-[12.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
               {link.label}
             </p>
-            <p className="text-[11px] text-[#8A8A8A] truncate">
+            <p className="text-[11px] text-[#8A8A8A] break-all">
               {link.handle ?? link.url}
             </p>
           </div>

@@ -1,22 +1,31 @@
 import { useMemo, useState } from 'react';
 import {
-  Check, Mail, Plus, Search, Sparkles, Users, X,
+  CalendarDays, Check, Link2, Mail, Plus, Search, Send, Sparkles, Users, X,
 } from 'lucide-react';
 import { CURRENT_USER, DIVISIONS, type AgencySettings, type Model } from '../../lib/types';
-import type { BookingProject } from '../../lib/bookingTypes';
+import type { BookingEvent, BookingProject } from '../../lib/bookingTypes';
+import type { ClientBrand, ContactPerson } from '../../lib/contactsTypes';
 import {
+  collectSuggestedProjectEmails,
   createTrackingToken,
   DEFAULT_PACKAGE_ROLES,
+  getProjectDateRangeFromEvents,
   type CuratedPackage,
   type PackageRecipient,
 } from '../../lib/packageTypes';
+import PackageShareReadyView from '../packages/PackageShareReadyView';
 
 interface Props {
   project: BookingProject;
   projectModels: Model[];
   allModels: Model[];
+  bookingEvents?: BookingEvent[];
   settings?: AgencySettings;
+  clients?: ClientBrand[];
+  contacts?: ContactPerson[];
   onSave: (pkg: CuratedPackage) => void;
+  onOpenClientPortal?: (pkgId: string) => void;
+  onOpenEditor?: (pkgId: string) => void;
   onClose: () => void;
 }
 
@@ -30,16 +39,28 @@ export default function ProjectPackageBuilderModal({
   project,
   projectModels,
   allModels,
+  bookingEvents = [],
   settings,
+  clients = [],
+  contacts = [],
   onSave,
+  onOpenClientPortal,
+  onOpenEditor,
   onClose,
 }: Props) {
+  const initialRange = useMemo(
+    () => getProjectDateRangeFromEvents(project.id, bookingEvents),
+    [project.id, bookingEvents],
+  );
   const [title, setTitle] = useState(`${project.client} — ${project.title}`);
   const [client, setClient] = useState(project.client);
   const [expiresAt, setExpiresAt] = useState(defaultExpiryDate);
+  const [shootStartDate, setShootStartDate] = useState(initialRange?.startDate ?? '');
+  const [shootEndDate, setShootEndDate] = useState(initialRange?.endDate ?? '');
+  const [showAvailabilityToClient, setShowAvailabilityToClient] = useState(true);
   const [role, setRole] = useState<string>('MODELS');
   const [note, setNote] = useState(
-    `Gentile Team ${project.client},\n\ndi seguito la selezione curata per il progetto "${project.title}". Restiamo a disposizione per opzioni e disponibilità.`,
+    `Buongiorno${project.client ? ` Team ${project.client}` : ''},\n\ncon piacere condividiamo di seguito il link per visionare la nostra selezione di talenti.\n\nRestiamo a completa disposizione per qualsiasi informazione o disponibilità.\n\nUn cordiale saluto,\n${settings?.emailSignature?.trim() ? [project.booker || CURRENT_USER, settings.emailSignature.trim()].filter(Boolean).join('\n') : [project.booker || CURRENT_USER, settings?.name || settings?.logoText || 'Agenzia'].filter(Boolean).join(' / ')}`,
   );
 
   // Pre-select all models already involved in the project
@@ -47,13 +68,23 @@ export default function ProjectPackageBuilderModal({
     projectModels.map((m) => m.id),
   );
 
-  // Pre-populate suggested recipients from the project
-  const [recipientEmails, setRecipientEmails] = useState<string[]>(() => [...project.recipients]);
+  // Collect all emails linked to the project + CRM client/contacts
+  const suggestedFromProjectAndCrm = useMemo(
+    () => collectSuggestedProjectEmails(project, clients, contacts),
+    [project, clients, contacts],
+  );
+  const [shareMode, setShareMode] = useState<'link' | 'email'>(() =>
+    suggestedFromProjectAndCrm.length > 0 ? 'email' : 'link',
+  );
+  const [recipientEmails, setRecipientEmails] = useState<string[]>(() =>
+    suggestedFromProjectAndCrm.map((s) => s.email),
+  );
   const [selectedRecipientEmails, setSelectedRecipientEmails] = useState<string[]>(() =>
-    [...project.recipients],
+    suggestedFromProjectAndCrm.map((s) => s.email),
   );
   const [newRecipientEmail, setNewRecipientEmail] = useState('');
   const [newRecipientName, setNewRecipientName] = useState('');
+  const [createdResult, setCreatedResult] = useState<{ pkg: CuratedPackage; mode: 'link' | 'email' } | null>(null);
 
   // Roster search / filter for adding extra models
   const [rosterQuery, setRosterQuery] = useState('');
@@ -114,37 +145,59 @@ export default function ProjectPackageBuilderModal({
     setNewRecipientName('');
   };
 
+  const canSubmitEmail = shareMode !== 'email' || selectedRecipientEmails.length > 0;
+
   const handleSave = () => {
+    if (!canSubmitEmail) return;
     const now = new Date().toISOString();
     const modelMap = new Map(allModels.map((m) => [m.id, m]));
     const cleanClient = client.trim() || project.client;
     const cleanTitle = title.trim() || `${cleanClient} — ${project.title}`;
     const agencyLabel = settings?.logoText || settings?.name || 'Maison Nova';
+    const shareToken = createTrackingToken();
 
-    const recipients: PackageRecipient[] = selectedRecipientEmails.map((email, idx) => ({
-      id: `rec-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-      name:
-        email === newRecipientEmail.trim() && newRecipientName.trim()
-          ? newRecipientName.trim()
-          : email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
-      email,
-      company: cleanClient,
-      token: createTrackingToken(),
-      status: 'not_visited',
-      lastVisitedAt: null,
-      openCount: 0,
-      modelViews: {},
-    }));
+    const recipients: PackageRecipient[] =
+      shareMode === 'email'
+        ? selectedRecipientEmails.map((email, idx) => {
+            const matched = suggestedFromProjectAndCrm.find(
+              (s) => s.email.toLowerCase() === email.toLowerCase(),
+            );
+            return {
+              id: `rec-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+              name:
+                matched?.name ||
+                (email === newRecipientEmail.trim() && newRecipientName.trim()
+                  ? newRecipientName.trim()
+                  : email
+                      .split('@')[0]
+                      .replace(/[._-]+/g, ' ')
+                      .replace(/\b\w/g, (c) => c.toUpperCase())),
+              email,
+              company: cleanClient,
+              token: createTrackingToken(),
+              status: 'not_visited',
+              lastVisitedAt: null,
+              openCount: 0,
+              modelViews: {},
+            };
+          })
+        : [];
 
     const pkg: CuratedPackage = {
       id: `pkg-${Date.now()}`,
       title: cleanTitle,
       client: cleanClient,
       projectId: project.id,
-      status: recipients.length > 0 ? 'sent' : 'draft',
+      status: shareMode === 'email' && recipients.length > 0 ? 'sent' : 'draft',
       expiresAt: expiresAt || defaultExpiryDate(),
+      shootStartDate: shootStartDate || undefined,
+      shootEndDate:
+        shootStartDate && shootEndDate && shootEndDate >= shootStartDate
+          ? shootEndDate
+          : shootStartDate || undefined,
+      showAvailabilityToClient,
       booker: project.booker || CURRENT_USER,
-      emailSubject: `${agencyLabel} × ${cleanClient} — ${cleanTitle}`,
+      emailSubject: `${agencyLabel} — Selezione Talenti`,
       emailBody: note.trim(),
       items: selectedIds.map((id) => {
         const m = modelMap.get(id);
@@ -158,11 +211,15 @@ export default function ProjectPackageBuilderModal({
       }),
       recipients,
       feedbacks: [],
+      shareToken,
+      shareMode,
+      lastSentAt: shareMode === 'email' && recipients.length > 0 ? now : undefined,
       createdAt: now,
       updatedAt: now,
     };
 
     onSave(pkg);
+    setCreatedResult({ pkg, mode: shareMode });
   };
 
   const selectedProjectCount = projectModels.filter((m) => selectedIdSet.has(m.id)).length;
@@ -179,24 +236,36 @@ export default function ProjectPackageBuilderModal({
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#111111] text-white text-[10px] font-bold uppercase tracking-wider">
                 <Sparkles className="w-3 h-3" /> Progetto collegato
               </span>
-              <span className="text-[11px] font-semibold text-[#6B6B6B] truncate">
+              <span className="text-[11px] font-semibold text-[#6B6B6B] whitespace-normal break-words">
                 {project.client} — {project.title}
               </span>
             </div>
             <h3 className="text-[16px] font-semibold text-[#111111] tracking-tight">
-              Crea Smart Package per questo Progetto
+              {createdResult ? 'Smart Package Pronto' : 'Crea Smart Package per questo Progetto'}
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[#E5E5E5]/60 text-[#6B6B6B]"
+            className="p-1.5 rounded-lg hover:bg-[#E5E5E5]/60 text-[#6B6B6B] cursor-pointer"
             aria-label="Chiudi"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        {createdResult ? (
+          <div className="overflow-y-auto">
+            <PackageShareReadyView
+              pkg={createdResult.pkg}
+              mode={createdResult.mode}
+              onOpenClientPortal={onOpenClientPortal}
+              onOpenEditor={onOpenEditor}
+              onClose={onClose}
+            />
+          </div>
+        ) : (
+        <>
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
           {/* 1. Core Package Info */}
@@ -248,6 +317,57 @@ export default function ProjectPackageBuilderModal({
                     <option key={r} value={r}>{r}</option>
                   ))}
                 </select>
+              </div>
+            </div>
+
+            {/* Date Lavoro / Shooting di Riferimento + Toggle Disponibilità */}
+            <div className="sm:col-span-2 rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-[#111111] flex items-center gap-1.5">
+                  <CalendarDays className="w-3.5 h-3.5 text-[#6B6B6B]" />
+                  Date Lavoro / Shooting di Riferimento
+                  {initialRange && (
+                    <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-full">
+                      Precompilate dal progetto
+                    </span>
+                  )}
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#525252] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showAvailabilityToClient}
+                    onChange={(e) => setShowAvailabilityToClient(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#111111] rounded cursor-pointer"
+                  />
+                  Mostra disponibilità al cliente
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <span className="text-[10px] font-medium text-[#8A8A8A] block mb-0.5">Dal</span>
+                  <input
+                    type="date"
+                    value={shootStartDate}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setShootStartDate(next);
+                      if (next && (!shootEndDate || shootEndDate < next)) {
+                        setShootEndDate(next);
+                      }
+                    }}
+                    className="w-full px-2.5 py-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                  />
+                </div>
+                <div>
+                  <span className="text-[10px] font-medium text-[#8A8A8A] block mb-0.5">Al (opzionale)</span>
+                  <input
+                    type="date"
+                    value={shootEndDate}
+                    min={shootStartDate || undefined}
+                    onChange={(e) => setShootEndDate(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -315,8 +435,8 @@ export default function ProjectPackageBuilderModal({
                         className="w-9 h-11 rounded-lg object-cover shrink-0 border border-[#E5E5E5]"
                       />
                       <div className="min-w-0 flex-1">
-                        <p className="text-[12.5px] font-semibold text-[#111111] truncate">{m.name}</p>
-                        <p className="text-[10.5px] text-[#8A8A8A] truncate">
+                        <p className="text-[12.5px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{m.name}</p>
+                        <p className="text-[10.5px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
                           {m.division} · {m.heightCm} cm · {m.city}
                         </p>
                       </div>
@@ -410,8 +530,8 @@ export default function ProjectPackageBuilderModal({
                             className="w-8 h-10 rounded object-cover shrink-0"
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="text-[12px] font-semibold text-[#111111] truncate">{m.name}</p>
-                            <p className="text-[10px] text-[#8A8A8A] truncate">
+                            <p className="text-[12px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{m.name}</p>
+                            <p className="text-[10px] text-[#8A8A8A] whitespace-normal break-words leading-snug">
                               {m.division} · {m.heightCm} cm · {m.city}
                             </p>
                           </div>
@@ -424,57 +544,104 @@ export default function ProjectPackageBuilderModal({
             )}
           </div>
 
-          {/* 4. Suggested Recipients from Project */}
-          <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 space-y-2.5">
-            <div className="flex items-center gap-2">
-              <Mail className="w-3.5 h-3.5 text-[#111111]" />
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">
-                Destinatario suggerito — {project.client} ({selectedRecipientEmails.length})
-              </p>
-            </div>
-            {recipientEmails.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {recipientEmails.map((email) => {
-                  const active = selectedRecipientEmails.includes(email);
-                  return (
-                    <button
-                      key={email}
-                      type="button"
-                      onClick={() => toggleRecipient(email)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-medium transition-colors ${
-                        active
-                          ? 'bg-[#111111] border-[#111111] text-white'
-                          : 'bg-[#F8F8F7] border-[#E5E5E5] text-[#6B6B6B] hover:border-[#111111]'
-                      }`}
-                    >
-                      {active && <Check className="w-3 h-3" />}
-                      {email}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            <div className="flex flex-wrap gap-2">
-              <input
-                value={newRecipientEmail}
-                onChange={(e) => setNewRecipientEmail(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addRecipientEmail();
-                  }
-                }}
-                placeholder={`Aggiungi email per ${project.client}…`}
-                className="flex-1 min-w-[200px] px-3 py-1.5 text-[12px] bg-[#F8F8F7] border border-[#E5E5E5] rounded-lg outline-none focus:bg-white focus:border-[#111111]"
-              />
+          {/* 4. Modalità di Condivisione: Link da Copiare vs Invia alla Mail del Progetto */}
+          <div className="rounded-xl border border-[#E5E5E5] bg-[#FAFAF9] p-4 space-y-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A8A8A]">
+              Modalità di invio &amp; condivisione
+            </p>
+            <div className="grid sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={addRecipientEmail}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-semibold text-[#111111] hover:border-[#111111]"
+                onClick={() => setShareMode('link')}
+                className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                  shareMode === 'link'
+                    ? 'bg-white border-[#111111] shadow-sm'
+                    : 'bg-white/60 border-[#E5E5E5] hover:border-[#BDBDBD]'
+                }`}
               >
-                <Plus className="w-3 h-3" /> Aggiungi
+                <Link2 className={`w-4 h-4 mt-0.5 shrink-0 ${shareMode === 'link' ? 'text-[#111111]' : 'text-[#8A8A8A]'}`} />
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-semibold text-[#111111]">Genera link da copiare</p>
+                  <p className="text-[11px] text-[#6B6B6B] leading-snug mt-0.5">
+                    Copia il link riservato per incollarlo in una mail separata o WhatsApp.
+                  </p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShareMode('email')}
+                className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                  shareMode === 'email'
+                    ? 'bg-white border-[#111111] shadow-sm'
+                    : 'bg-white/60 border-[#E5E5E5] hover:border-[#BDBDBD]'
+                }`}
+              >
+                <Mail className={`w-4 h-4 mt-0.5 shrink-0 ${shareMode === 'email' ? 'text-[#111111]' : 'text-[#8A8A8A]'}`} />
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-semibold text-[#111111]">Invia alla mail del progetto</p>
+                  <p className="text-[11px] text-[#6B6B6B] leading-snug mt-0.5">
+                    Prepara l&apos;invio diretto con link tracciato alle email di {project.client}.
+                  </p>
+                </div>
               </button>
             </div>
+
+            {shareMode === 'email' && (
+              <div className="pt-2.5 border-t border-[#E5E5E5] space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <p className="text-[11px] font-semibold text-[#6B6B6B]">
+                    Destinatari associati al progetto ({selectedRecipientEmails.length})
+                  </p>
+                </div>
+                {recipientEmails.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {recipientEmails.map((email) => {
+                      const active = selectedRecipientEmails.includes(email);
+                      return (
+                        <button
+                          key={email}
+                          type="button"
+                          onClick={() => toggleRecipient(email)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#111111] border-[#111111] text-white'
+                              : 'bg-white border-[#E5E5E5] text-[#6B6B6B] hover:border-[#111111]'
+                          }`}
+                        >
+                          {active && <Check className="w-3 h-3" />}
+                          {email}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                    Nessuna email ancora associata al progetto. Aggiungine una qui sotto per procedere con l&apos;invio.
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={newRecipientEmail}
+                    onChange={(e) => setNewRecipientEmail(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addRecipientEmail();
+                      }
+                    }}
+                    placeholder={`Aggiungi email per ${project.client}…`}
+                    className="flex-1 min-w-[200px] px-3 py-1.5 text-[12px] bg-white border border-[#E5E5E5] rounded-lg outline-none focus:border-[#111111]"
+                  />
+                  <button
+                    type="button"
+                    onClick={addRecipientEmail}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E5E5E5] bg-white text-[11.5px] font-semibold text-[#111111] hover:border-[#111111] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Aggiungi
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 5. Cover Note */}
@@ -495,28 +662,38 @@ export default function ProjectPackageBuilderModal({
         <div className="px-6 py-4 border-t border-[#E5E5E5] bg-[#FAFAF9] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <p className="text-[12px] text-[#6B6B6B]">
             <strong className="text-[#111111]">{selectedIds.length}</strong> modell{selectedIds.length === 1 ? 'a' : 'e'} selezionat{selectedIds.length === 1 ? 'a' : 'e'}
-            {selectedRecipientEmails.length > 0 && (
-              <> · <strong className="text-[#111111]">{selectedRecipientEmails.length}</strong> destinatari{selectedRecipientEmails.length === 1 ? 'o' : ''} con link tracciato</>
+            {shareMode === 'email' && selectedRecipientEmails.length > 0 && (
+              <> · <strong className="text-[#111111]">{selectedRecipientEmails.length}</strong> destinatari{selectedRecipientEmails.length === 1 ? 'o' : ''} email</>
             )}
           </p>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-[#E5E5E5] bg-white text-[12.5px] font-semibold text-[#6B6B6B] hover:text-[#111111]"
+              className="px-4 py-2 rounded-xl border border-[#E5E5E5] bg-white text-[12.5px] font-semibold text-[#6B6B6B] hover:text-[#111111] cursor-pointer"
             >
               Annulla
             </button>
             <button
               type="button"
               onClick={handleSave}
-              disabled={selectedIds.length === 0}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40 transition-colors"
+              disabled={selectedIds.length === 0 || !canSubmitEmail}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#111111] text-white text-[12.5px] font-semibold hover:bg-[#2A2A2A] disabled:opacity-40 transition-colors cursor-pointer"
             >
-              <Check className="w-4 h-4" /> Salva Package
+              {shareMode === 'email' ? (
+                <>
+                  <Send className="w-4 h-4" /> Crea &amp; Invia Email
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-4 h-4" /> Crea &amp; Genera Link
+                </>
+              )}
             </button>
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

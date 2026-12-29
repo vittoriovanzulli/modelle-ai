@@ -1,16 +1,31 @@
 import { useState } from 'react';
 import {
-  Check, CheckCircle2, Copy, Pencil, Plus, Printer, Save, Sparkles, Trash2, X, AlertTriangle,
+  Check, CheckCircle2, Copy, Lock, Pencil, Plus, Printer, RotateCcw, Save, ShieldAlert, Sparkles, Trash2, X, AlertTriangle,
 } from 'lucide-react';
-import type { AgencySettings } from '../../lib/types';
+import {
+  formatAgencyContactLine,
+  formatAgencyFullAddress,
+  getAgencyLegalName,
+  type AgencySettings,
+} from '../../lib/types';
 import type { BookingProject } from '../../lib/bookingTypes';
 import {
+  CLIENT_VAT_REGIME_SHORT_LABELS,
+  FISCAL_AREA_SHORT_LABELS,
+  isBillingClientValid,
+  type ClientBrand,
+} from '../../lib/contactsTypes';
+import {
   computeDueDate,
+  DEFAULT_EXCHANGE_RATE_TO_EUR,
   DEFAULT_PAYMENT_TERMS_OPTIONS,
+  foldAgencyFeeLinesForClient,
   formatMoney,
   getInvoiceDaysOverdue,
+  getInvoiceLegalNote,
   getInvoiceLineSection,
   getInvoiceSectionTotals,
+  getInvoiceTotalEur,
   type BankAccount,
   type Invoice,
   type InvoiceLine,
@@ -26,6 +41,7 @@ interface Props {
   bankAccount: BankAccount | undefined;
   settings: AgencySettings;
   projects: BookingProject[];
+  contactsClients?: ClientBrand[];
   paymentTermsOptions?: string[];
   initialShowReminder?: boolean;
   initialEditMode?: boolean;
@@ -42,6 +58,7 @@ export default function InvoicePreviewModal({
   bankAccount,
   settings,
   projects,
+  contactsClients,
   paymentTermsOptions = [],
   initialShowReminder = false,
   initialEditMode = false,
@@ -68,8 +85,9 @@ export default function InvoicePreviewModal({
   const [editPaymentTerms, setEditPaymentTerms] = useState<PaymentTerms>(invoice.paymentTerms);
   const [editStatus, setEditStatus] = useState<InvoiceStatus>(invoice.status);
   const [editVatPct, setEditVatPct] = useState<number>(invoice.vatPct);
+  const [editPoReference, setEditPoReference] = useState(invoice.poReference ?? '');
   const [editNotes, setEditNotes] = useState(invoice.notes ?? '');
-  const [editLines, setEditLines] = useState<InvoiceLine[]>(() => invoice.lines.map((l) => ({ ...l })));
+  const [editLines, setEditLines] = useState<InvoiceLine[]>(() => foldAgencyFeeLinesForClient(invoice.lines));
 
   const startEditMode = () => {
     setEditNumber(invoice.invoiceNumber);
@@ -77,9 +95,23 @@ export default function InvoicePreviewModal({
     setEditPaymentTerms(invoice.paymentTerms);
     setEditStatus(invoice.status);
     setEditVatPct(invoice.vatPct);
+    setEditPoReference(invoice.poReference ?? '');
     setEditNotes(invoice.notes ?? '');
-    setEditLines(invoice.lines.map((l) => ({ ...l })));
+    setEditLines(foldAgencyFeeLinesForClient(invoice.lines));
     setEditMode(true);
+  };
+
+  const saveQuickPoReference = (nextVal: string) => {
+    if (!onUpdateInvoice) return;
+    const cleaned = nextVal.trim() || undefined;
+    if ((invoice.poReference ?? undefined) === cleaned) return;
+    onUpdateInvoice({
+      ...invoice,
+      poReference: cleaned,
+    });
+    if (onToast) {
+      onToast(cleaned ? 'PO / Causale aggiornata in fattura' : 'PO / Causale rimossa dalla fattura');
+    }
   };
 
   const editSubtotal = Math.round(editLines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0) * 100) / 100;
@@ -129,6 +161,12 @@ export default function InvoicePreviewModal({
     const safeVat = Math.max(0, Math.min(100, Number(editVatPct) || 0));
     const vatAmount = Math.round(subtotal * (safeVat / 100) * 100) / 100;
     const total = Math.round((subtotal + vatAmount) * 100) / 100;
+    const safeExchangeRate =
+      invoice.currency === 'EUR'
+        ? 1
+        : (typeof invoice.exchangeRateToEur === 'number' && invoice.exchangeRateToEur > 0
+            ? invoice.exchangeRateToEur
+            : DEFAULT_EXCHANGE_RATE_TO_EUR[invoice.currency]);
     const updated: Invoice = {
       ...invoice,
       invoiceNumber: editNumber.trim() || invoice.invoiceNumber,
@@ -138,8 +176,15 @@ export default function InvoicePreviewModal({
       status: editStatus,
       paidDate: editStatus === 'paid' ? (invoice.paidDate ?? ACCOUNTING_TODAY) : undefined,
       vatPct: safeVat,
+      legalNote: safeVat === 0 ? (invoice.legalNote || getInvoiceLegalNote(invoice.vatRegime, safeVat)) : undefined,
+      exchangeRateToEur: safeExchangeRate,
+      subtotalEur: invoice.currency === 'EUR' ? subtotal : Math.round(subtotal * safeExchangeRate * 100) / 100,
+      vatAmountEur: invoice.currency === 'EUR' ? vatAmount : Math.round(vatAmount * safeExchangeRate * 100) / 100,
+      totalEur: invoice.currency === 'EUR' ? total : Math.round(total * safeExchangeRate * 100) / 100,
+      poReference: editPoReference.trim() || undefined,
       notes: editNotes.trim() || undefined,
       lines: cleanLines,
+      groupAgencyFees: false,
       subtotal,
       vatAmount,
       total,
@@ -151,8 +196,9 @@ export default function InvoicePreviewModal({
   };
 
   const overdueDays = getInvoiceDaysOverdue(invoice, ACCOUNTING_TODAY);
-  const feeLines = invoice.lines.filter((l) => getInvoiceLineSection(l) !== 'expense');
-  const expenseLines = invoice.lines.filter((l) => getInvoiceLineSection(l) === 'expense');
+  const displayLines = foldAgencyFeeLinesForClient(invoice.lines);
+  const feeLines = displayLines.filter((l) => getInvoiceLineSection(l) !== 'expense');
+  const expenseLines = displayLines.filter((l) => getInvoiceLineSection(l) === 'expense');
   const sectionTotals = getInvoiceSectionTotals(invoice);
   const linkedProjects = invoice.projectIds
     .map((pid) => projects.find((p) => p.id === pid))
@@ -373,8 +419,7 @@ export default function InvoicePreviewModal({
                         onChange={(e) => updateEditLine(line.id, { section: e.target.value as InvoiceLineSection })}
                         className="px-2 py-1.5 text-[11.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none"
                       >
-                        <option value="honorarium">Onorario</option>
-                        <option value="agency_fee">Agency Fee</option>
+                        <option value="honorarium">Onorario / Prestazione</option>
                         <option value="expense">Rimborso Spesa</option>
                       </select>
                       <input
@@ -395,6 +440,18 @@ export default function InvoicePreviewModal({
                     </div>
                   ))}
                 </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
+                  PO / Numero d'Ordine / Causale
+                </label>
+                <input
+                  value={editPoReference}
+                  onChange={(e) => setEditPoReference(e.target.value)}
+                  placeholder="Inserisci numero PO, riferimento ordine cliente o causale personalizzata..."
+                  className="w-full px-3 py-2 text-[12px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111]"
+                />
               </div>
 
               <div>
@@ -434,35 +491,119 @@ export default function InvoicePreviewModal({
           )}
 
           {/* Confirm Draft or Toggle Paid Controls */}
-          {!editMode && invoice.status === 'draft' && (
-            <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 flex flex-wrap items-end gap-3 print:hidden">
-              <div>
-                <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
-                  Conferma Numero
-                </label>
-                <input
-                  value={confirmNum}
-                  onChange={(e) => setConfirmNum(e.target.value)}
-                  className="px-3 py-1.5 text-[12.5px] font-semibold bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none"
-                />
+          {!editMode && invoice.status === 'draft' && (() => {
+            const confirmValidation = contactsClients
+              ? isBillingClientValid({ clientName: invoice.client, clients: contactsClients })
+              : { valid: true, missingFields: [] as string[], reason: undefined };
+            return (
+              <div className="space-y-2.5 print:hidden">
+                {!confirmValidation.valid && (
+                  <div className="rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3 flex items-start gap-2.5">
+                    <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <div className="text-[12px] text-red-900 space-y-1">
+                      <p className="font-bold">Conferma fattura bloccata — verifica CRM non superata</p>
+                      <p>{confirmValidation.reason}</p>
+                      {confirmValidation.missingFields.length > 0 && (
+                        <p className="font-semibold">
+                          Dati mancanti: {confirmValidation.missingFields.join(', ')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 flex flex-wrap items-end gap-3">
+                  <div>
+                    <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
+                      Conferma Numero
+                    </label>
+                    <input
+                      value={confirmNum}
+                      onChange={(e) => setConfirmNum(e.target.value)}
+                      className="px-3 py-1.5 text-[12.5px] font-semibold bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
+                      Data Emissione
+                    </label>
+                    <input
+                      type="date"
+                      value={confirmDate}
+                      onChange={(e) => setConfirmDate(e.target.value)}
+                      className="px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!confirmValidation.valid}
+                    onClick={() => {
+                      if (!confirmValidation.valid) return;
+                      onConfirmInvoice(invoice.id, confirmNum, confirmDate);
+                    }}
+                    className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12px] font-semibold ml-auto transition-colors ${
+                      confirmValidation.valid
+                        ? 'bg-[#111111] text-white hover:bg-[#2A2A2A]'
+                        : 'bg-neutral-200 text-neutral-500 cursor-not-allowed'
+                    }`}
+                  >
+                    {confirmValidation.valid ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" /> Confirm Invoice
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5" /> Emissione Bloccata
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-              <div>
+            );
+          })()}
+
+          {!editMode && onUpdateInvoice && (
+            <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 flex flex-wrap items-end gap-3 print:hidden">
+              <div className="flex-1 min-w-[240px]">
                 <label className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A] block mb-1">
-                  Data Emissione
+                  PO / Numero d'Ordine / Causale
                 </label>
                 <input
-                  type="date"
-                  value={confirmDate}
-                  onChange={(e) => setConfirmDate(e.target.value)}
-                  className="px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none"
+                  value={editPoReference}
+                  onChange={(e) => setEditPoReference(e.target.value)}
+                  onBlur={() => saveQuickPoReference(editPoReference)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      saveQuickPoReference(editPoReference);
+                    }
+                  }}
+                  placeholder="Inserisci numero PO, riferimento ordine cliente o causale personalizzata..."
+                  className="w-full px-3 py-1.5 text-[12.5px] bg-[#F8F8F7] rounded-lg border border-[#E5E5E5] outline-none focus:bg-white focus:border-[#111111]"
                 />
               </div>
               <button
-                onClick={() => onConfirmInvoice(invoice.id, confirmNum, confirmDate)}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] ml-auto"
+                type="button"
+                onClick={() => saveQuickPoReference(editPoReference)}
+                disabled={(invoice.poReference ?? '') === editPoReference.trim()}
+                className={`px-3 py-1.5 rounded-lg text-[11.5px] font-semibold transition-colors ${
+                  (invoice.poReference ?? '') === editPoReference.trim()
+                    ? 'bg-[#F0F0EE] text-[#8A8A8A] cursor-not-allowed'
+                    : 'bg-[#111111] text-white hover:bg-[#2A2A2A]'
+                }`}
               >
-                <Check className="w-3.5 h-3.5" /> Confirm Invoice
+                Aggiorna PO
               </button>
+              {editPoReference.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditPoReference('');
+                    saveQuickPoReference('');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] text-[11.5px] font-medium text-[#6B6B6B] hover:text-[#111111] hover:bg-[#F8F8F7]"
+                >
+                  Svuota
+                </button>
+              )}
             </div>
           )}
 
@@ -486,19 +627,29 @@ export default function InvoicePreviewModal({
                   />
                 )}
                 <button
+                  type="button"
                   onClick={() =>
                     invoice.status === 'paid'
                       ? onTogglePaid(invoice.id, false)
                       : onTogglePaid(invoice.id, true, paidDate)
                   }
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-semibold transition-colors ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] transition-colors whitespace-nowrap ${
                     invoice.status === 'paid'
-                      ? 'border border-[#E5E5E5] text-[#6B6B6B] hover:text-[#111111] bg-white'
-                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      ? 'border border-[#E5E5E5] text-[#6B6B6B] hover:text-[#111111] hover:border-[#B0B0B0] bg-white font-medium'
+                      : 'bg-emerald-600 text-white hover:bg-emerald-700 font-semibold'
                   }`}
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  {invoice.status === 'paid' ? 'Segna come Not Paid' : 'Segna come Paid'}
+                  {invoice.status === 'paid' ? (
+                    <>
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Annulla Pagamento / Riporta da Saldare</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Segna come Pagata</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -567,16 +718,50 @@ export default function InvoicePreviewModal({
                 <div>
                   <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-[#8A8A8A]">Fattura / Invoice</p>
                   <h2 className="text-[26px] font-semibold tracking-tight text-[#111111] mt-1">
-                    {settings.name}
+                    {getAgencyLegalName(settings)}
                   </h2>
-                  <p className="text-[12px] text-[#6B6B6B]">{settings.city}, Italia · P.IVA IT 09876540152</p>
+                  {(() => {
+                    const fullAddr = formatAgencyFullAddress(settings);
+                    const fiscalParts = [
+                      settings.vatNumber ? `P.IVA ${settings.vatNumber}` : '',
+                      settings.taxCode ? `C.F. ${settings.taxCode}` : '',
+                    ].filter(Boolean);
+                    const eInvoiceParts = [
+                      settings.sdiCode ? `SDI ${settings.sdiCode}` : '',
+                      settings.pec ? `PEC ${settings.pec}` : '',
+                    ].filter(Boolean);
+                    const contactLine = formatAgencyContactLine(settings);
+                    return (
+                      <div className="space-y-0.5 text-[11.5px] text-[#6B6B6B] mt-0.5">
+                        {fullAddr && <p>{fullAddr}</p>}
+                        {fiscalParts.length > 0 && <p className="font-mono text-[11px]">{fiscalParts.join(' · ')}</p>}
+                        {eInvoiceParts.length > 0 && <p className="font-mono text-[11px]">{eInvoiceParts.join(' · ')}</p>}
+                        {contactLine && <p className="text-[11px] text-[#8A8A8A]">{contactLine}</p>}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
               <div className="text-right space-y-1 text-[12px]">
                 <p className="text-[18px] font-semibold text-[#111111]">{invoice.invoiceNumber}</p>
                 <p className="text-[#6B6B6B]">Data emissione: <strong className="text-[#111111]">{invoice.issueDate}</strong></p>
                 <p className="text-[#6B6B6B]">Scadenza ({invoice.paymentTerms}): <strong className="text-[#111111]">{invoice.dueDate}</strong></p>
-                <p className="text-[#6B6B6B]">Valuta: <strong className="text-[#111111]">{invoice.currency}</strong></p>
+                <p className="text-[#6B6B6B]">
+                  Valuta: <strong className="text-[#111111]">{invoice.currency}</strong>
+                  {invoice.currency !== 'EUR' && (
+                    <span className="ml-1.5 text-[11px] text-indigo-700 font-medium">
+                      (1 {invoice.currency} = {(invoice.exchangeRateToEur ?? DEFAULT_EXCHANGE_RATE_TO_EUR[invoice.currency]).toFixed(4)} EUR)
+                    </span>
+                  )}
+                </p>
+                {invoice.fiscalArea && invoice.vatRegime && (
+                  <p className="text-[11px] text-[#6B6B6B]">
+                    Regime:{' '}
+                    <strong className="text-[#111111]">
+                      {FISCAL_AREA_SHORT_LABELS[invoice.fiscalArea]} · {CLIENT_VAT_REGIME_SHORT_LABELS[invoice.vatRegime]}
+                    </strong>
+                  </p>
+                )}
               </div>
             </div>
 
@@ -585,7 +770,9 @@ export default function InvoicePreviewModal({
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-1">Intestata a / Bill To</p>
                 <p className="text-[15px] font-semibold text-[#111111]">{invoice.client}</p>
                 <p className="text-[#6B6B6B] mt-0.5">{invoice.clientAddress}</p>
-                <p className="text-[#6B6B6B] mt-0.5">P.IVA / VAT: {invoice.clientVat}</p>
+                <p className="text-[#6B6B6B] mt-0.5">
+                  {invoice.fiscalArea === 'EXTRA_EU' ? 'Tax ID' : 'P.IVA / VAT'}: {invoice.clientVat || '—'}
+                </p>
                 {hasDistinctBrand && (
                   <p className="text-[#111111] font-medium mt-2">
                     Rif. Brand / Referente:{' '}
@@ -601,36 +788,34 @@ export default function InvoicePreviewModal({
               </div>
               <div className="sm:text-right">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8A8A] mb-1">Coordinate Bancarie</p>
-                <p className="font-semibold text-[#111111]">{bankAccount?.bankName ?? 'Intesa Sanpaolo S.p.A.'}</p>
-                <p className="text-[#6B6B6B] font-mono text-[11.5px] mt-0.5">{bankAccount?.iban ?? 'IT60 X030 6909 6061 0000 0123 456'}</p>
-                <p className="text-[#6B6B6B] text-[11.5px]">BIC/SWIFT: {bankAccount?.bic ?? 'BCITITMM'}</p>
+                <p className="font-semibold text-[#111111]">
+                  {settings.bankName?.trim() || bankAccount?.bankName || 'Intesa Sanpaolo S.p.A.'}
+                </p>
+                <p className="text-[#6B6B6B] text-[11.5px]">
+                  Intestatario: {settings.accountHolder?.trim() || getAgencyLegalName(settings)}
+                </p>
+                <p className="text-[#6B6B6B] font-mono text-[11.5px] mt-0.5">
+                  {settings.iban?.trim() || bankAccount?.iban || 'IT60 X030 6909 6061 0000 0123 456'}
+                </p>
+                <p className="text-[#6B6B6B] text-[11.5px]">
+                  BIC/SWIFT: {settings.bic?.trim() || bankAccount?.bic || 'BCITITMM'}
+                </p>
               </div>
             </div>
 
-            {(projectRefLabel || hasDistinctBrand) && (
-              <div className="rounded-lg bg-[#F8F8F7] border border-[#E5E5E5] px-4 py-2.5 text-[12px] text-[#525252] print:bg-neutral-50">
-                <strong className="text-[#111111]">Causale:</strong> Prestazioni professionali, onorari ed eventuali rimborsi spese relativi{' '}
-                {projectRefLabel ? (
-                  <>
-                    {linkedProjectTitles.length === 1 ? 'al progetto' : 'ai progetti'}{' '}
-                    <strong className="text-[#111111]">{projectRefLabel}</strong>
-                  </>
-                ) : null}
-                {hasDistinctBrand ? (
-                  <>
-                    {projectRefLabel ? ' — ' : ''}Brand: <strong className="text-[#111111]">{brandRefLabel}</strong>
-                  </>
-                ) : null}
-                .
+            {invoice.poReference?.trim() && (
+              <div className="rounded-lg bg-[#F8F8F7] border border-[#E5E5E5] px-4 py-2.5 text-[12px] text-[#525252] print:bg-neutral-50 whitespace-normal break-words">
+                <strong className="text-[#111111]">PO / Numero d&apos;Ordine / Causale:</strong>{' '}
+                <span className="text-[#111111] font-medium">{invoice.poReference.trim()}</span>
               </div>
             )}
 
             <div className="space-y-6">
-              {/* Section 1: Onorari & Agency Fee */}
+              {/* Section 1: Onorari & Prestazioni */}
               <div>
                 <div className="flex items-center justify-between pb-2 border-b border-[#111111]">
                   <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] text-[#111111]">
-                    1. Onorari &amp; Agency Fee
+                    1. Onorari &amp; Prestazioni
                   </p>
                   <p className="text-[11px] font-semibold text-[#111111] tabular-nums">
                     Subtotale: {formatMoney(sectionTotals.feesTotal, invoice.currency)}
@@ -640,13 +825,12 @@ export default function InvoicePreviewModal({
                   <tbody className="divide-y divide-[#EFEFED] text-[13px]">
                     {feeLines.length === 0 ? (
                       <tr>
-                        <td className="py-3 text-[12px] text-[#8A8A8A]" colSpan={2}>Nessun onorario o agency fee in questa fattura.</td>
+                        <td className="py-3 text-[12px] text-[#8A8A8A]" colSpan={2}>Nessuna prestazione in questa fattura.</td>
                       </tr>
                     ) : (
                       feeLines.map((line) => {
-                        const isFee = getInvoiceLineSection(line) === 'agency_fee';
-                        const isWorkDayUsages = !isFee && line.category === 'work_day_usages';
-                        const isBuyout = !isFee && line.category === 'buyout';
+                        const isWorkDayUsages = line.category === 'work_day_usages';
+                        const isBuyout = line.category === 'buyout';
                         return (
                           <tr key={line.id}>
                             <td className="py-3 pr-4 text-[#111111]">
@@ -654,22 +838,18 @@ export default function InvoicePreviewModal({
                                 <span>{line.description}</span>
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
-                                    isFee
-                                      ? 'bg-neutral-100 text-neutral-700 border-neutral-300'
-                                      : isWorkDayUsages
-                                        ? 'bg-indigo-50 text-indigo-800 border-indigo-200 uppercase tracking-wide'
-                                        : isBuyout
-                                          ? 'bg-violet-50 text-violet-800 border-violet-200'
-                                          : 'bg-[#111111] text-white border-[#111111]'
+                                    isWorkDayUsages
+                                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200 uppercase tracking-wide'
+                                      : isBuyout
+                                        ? 'bg-violet-50 text-violet-800 border-violet-200'
+                                        : 'bg-[#111111] text-white border-[#111111]'
                                   }`}
                                 >
-                                  {isFee
-                                    ? 'Agency Fee'
-                                    : isWorkDayUsages
-                                      ? 'WORK DAY + USAGES'
-                                      : isBuyout
-                                        ? 'Usage / Buyout'
-                                        : 'Onorario'}
+                                  {isWorkDayUsages
+                                    ? 'WORK DAY + USAGES'
+                                    : isBuyout
+                                      ? 'Usage / Buyout'
+                                      : 'Onorario'}
                                 </span>
                               </div>
                             </td>
@@ -719,15 +899,25 @@ export default function InvoicePreviewModal({
             </div>
 
             <div className="flex flex-wrap items-end justify-between gap-6 pt-4 border-t border-[#111111]">
-              <div className="max-w-md text-[11.5px] text-[#6B6B6B] space-y-1">
+              <div className="max-w-md text-[11.5px] text-[#6B6B6B] space-y-2">
+                {(() => {
+                  const legalFooter =
+                    invoice.legalNote || (invoice.vatPct === 0 ? getInvoiceLegalNote(invoice.vatRegime, invoice.vatPct) : '');
+                  if (!legalFooter) return null;
+                  return (
+                    <div className="rounded-lg border border-[#E5E5E5] bg-[#FAFAF9] px-3.5 py-2.5 text-[11.5px] text-[#111111] print:bg-neutral-50">
+                      <p className="text-[9.5px] font-bold uppercase tracking-wider text-[#6B6B6B] mb-0.5">
+                        Dicitura di legge
+                      </p>
+                      <p className="font-medium italic">{legalFooter}</p>
+                    </div>
+                  );
+                })()}
                 {invoice.notes && <p>{invoice.notes}</p>}
-                {invoice.groupAgencyFees && (
-                  <p className="text-[#8A8A8A]">Le commissioni di agenzia sono raggruppate in un&apos;unica voce riepilogativa.</p>
-                )}
               </div>
               <div className="w-72 space-y-1.5 text-[12.5px]">
                 <div className="flex justify-between text-[#6B6B6B]">
-                  <span>Onorari &amp; Agency Fee</span>
+                  <span>Onorari &amp; Prestazioni</span>
                   <span className="tabular-nums text-[#111111] font-medium">
                     {formatMoney(sectionTotals.feesTotal, invoice.currency)}
                   </span>
@@ -754,6 +944,12 @@ export default function InvoicePreviewModal({
                   <span>Totale</span>
                   <span className="tabular-nums">{formatMoney(invoice.total, invoice.currency)}</span>
                 </div>
+                {invoice.currency !== 'EUR' && (
+                  <div className="flex justify-between text-[11.5px] font-semibold text-indigo-800 pt-1">
+                    <span>Controvalore EUR</span>
+                    <span className="tabular-nums">{formatMoney(getInvoiceTotalEur(invoice), 'EUR')}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>

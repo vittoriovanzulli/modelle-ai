@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Check, Globe, Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Check, ClipboardList, Globe, Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { TodoTask } from '../lib/modelDetail';
 
 interface Props {
@@ -12,6 +12,7 @@ interface Props {
   onUpdate?: (todoId: string, patch: Partial<Omit<TodoTask, 'id'>>) => void;
   placeholder?: string;
   emptyText?: string;
+  addButtonLabel?: string;
 }
 
 export default function PersistentTodoCard({
@@ -24,7 +25,9 @@ export default function PersistentTodoCard({
   onUpdate,
   placeholder = 'Nuova attività…',
   emptyText = 'Nessuna attività salvata.',
+  addButtonLabel = 'Aggiungi',
 }: Props) {
+  const inputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
   const [draftDueDate, setDraftDueDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [visibility, setVisibility] = useState<'personal' | 'team'>('team');
@@ -105,7 +108,14 @@ export default function PersistentTodoCard({
 
       <div className="space-y-1.5 mb-3.5 max-h-[260px] overflow-y-auto pr-1">
         {todos.length === 0 && (
-          <p className="text-[12px] text-[#8A8A8A] py-2">{emptyText}</p>
+          <button
+            type="button"
+            onClick={() => inputRef.current?.focus()}
+            className="w-full rounded-xl border border-dashed border-[#E5E5E5] bg-[#FAFAF9] hover:border-[#D4D4D4] px-4 py-6 text-center transition-colors flex flex-col items-center justify-center gap-1.5"
+          >
+            <ClipboardList className="w-4 h-4 text-[#B0B0B0]" />
+            <p className="text-[12px] text-[#737373] leading-snug">{emptyText}</p>
+          </button>
         )}
         {todos.map((t) =>
           editingId === t.id ? (
@@ -207,6 +217,7 @@ export default function PersistentTodoCard({
 
       <div className="flex flex-wrap sm:flex-nowrap gap-2">
         <input
+          ref={inputRef}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -227,7 +238,7 @@ export default function PersistentTodoCard({
           onClick={handleAdd}
           className="px-3.5 py-2 rounded-lg bg-[#111111] text-white text-[12px] font-semibold hover:bg-[#2A2A2A] transition-colors flex items-center gap-1 shrink-0"
         >
-          <Plus className="w-3.5 h-3.5" /> Aggiungi
+          <Plus className="w-3.5 h-3.5" /> {addButtonLabel}
         </button>
       </div>
     </div>

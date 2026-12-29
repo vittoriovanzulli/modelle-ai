@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import type { AgencySettings, Model, Package as Pkg, PackageVote, Verdict } from '../lib/types';
 import AdaptiveCoverImg from './AdaptiveCoverImg';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../lib/sizeCharts';
 
 interface CreateModalProps {
   models: Model[];
@@ -110,15 +111,15 @@ export function PackageList({ packages, models, votes, onOpenCasting, onCopyLink
           const pkgVotes = votes[p.id] ?? [];
           const shortlist = pkgVotes.filter((v) => v.verdict === 'shortlist').length;
           return (
-            <div key={p.id} className="flex items-center gap-4 p-4 rounded-xl border border-[#E5E5E5] bg-white hover:shadow-sm transition-shadow">
+            <div key={p.id} className="flex flex-wrap items-center gap-4 p-4 rounded-xl border border-[#E5E5E5] bg-white hover:shadow-sm transition-shadow">
               <div className="flex -space-x-3 shrink-0">
                 {included.slice(0, 4).map((m) => (
                   <img key={m.id} src={m.cover} alt={m.name} className="w-11 h-11 rounded-lg object-cover border-2 border-white" />
                 ))}
               </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[14px] font-semibold text-[#111111] truncate">{p.title}</p>
-                <p className="text-[12px] text-[#8A8A8A]">
+              <div className="min-w-[160px] flex-1">
+                <p className="text-[14px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">{p.title}</p>
+                <p className="text-[12px] text-[#8A8A8A] whitespace-normal break-words">
                   {included.length} modelle · {shortlist} shortlist{pkgVotes.length ? '' : ' · nessun voto ancora'}
                 </p>
               </div>
@@ -241,7 +242,7 @@ export function CastingView({ pkg, models, settings, votes, onVote, onBack }: Ca
                 {v && (
                   <div className="flex items-center gap-1.5 px-3.5 pb-3.5">
                     <span className={`w-1.5 h-1.5 rounded-full ${VERDICT_STYLE[v.verdict]}`} />
-                    <p className="text-[11px] text-[#8A8A8A] truncate">{v.note || (v.verdict === 'shortlist' ? 'Shortlistata' : v.verdict === 'maybe' ? 'Forse' : 'Scartata')}</p>
+                    <p className="text-[11px] text-[#8A8A8A] whitespace-normal break-words leading-snug">{v.note || (v.verdict === 'shortlist' ? 'Shortlistata' : v.verdict === 'maybe' ? 'Forse' : 'Scartata')}</p>
                   </div>
                 )}
               </div>
@@ -263,7 +264,11 @@ export function CastingView({ pkg, models, settings, votes, onVote, onBack }: Ca
                     <p className="text-[12px] text-[#8A8A8A] mt-0.5">
                       {openModel.heightCm} cm · {openModel.bust}–{openModel.waist}–{openModel.hips}
                     </p>
-                    <p className="text-[12px] text-[#8A8A8A]">Scarpa {openModel.shoe} · {openModel.eyes} · {openModel.hair}</p>
+                    <p className="text-[12px] text-[#8A8A8A]">
+                      {openModel.sizes?.it ? `${formatClothingSizeFull(openModel.sizes.it, openModel.division)} · ` : ''}
+                      {openModel.shoe ? `Scarpa ${formatShoeSizeFull(openModel.shoe)} · ` : ''}
+                      {openModel.eyes} · {openModel.hair}
+                    </p>
                   </div>
                   <button onClick={() => setOpenModel(null)} className="p-1.5 hover:bg-[#F8F8F7] rounded-md" aria-label="Chiudi">
                     <X className="w-4 h-4 text-[#6B6B6B]" />

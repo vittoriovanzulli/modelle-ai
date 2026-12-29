@@ -69,10 +69,10 @@ export default function RemoveModelFromProjectModal({
               <p className="text-[10px] font-bold uppercase tracking-wider text-red-600">
                 Rimuovi dal Progetto
               </p>
-              <h3 className="text-[15px] font-semibold text-[#111111] truncate">
+              <h3 className="text-[15px] font-semibold text-[#111111] whitespace-normal break-words leading-snug">
                 {model.name}
               </h3>
-              <p className="text-[11.5px] text-[#6B6B6B] truncate">
+              <p className="text-[11.5px] text-[#6B6B6B] whitespace-normal break-words leading-snug">
                 {project.client} — {project.title}
               </p>
             </div>

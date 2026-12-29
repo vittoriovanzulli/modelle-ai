@@ -2,10 +2,18 @@ import { useEffect, useState } from 'react';
 import { Plus, MapPin, Building2, Trash2, Info, Edit3 } from 'lucide-react';
 import type { LocationPeriod } from '../../lib/modelDetail';
 import { MODEL_LOCATIONS_STORAGE_KEY } from '../../lib/seedControl';
-import type { Model } from '../../lib/types';
+import { TAX_RESIDENCE_AREA_LABELS, type Model } from '../../lib/types';
 import type { FullEditorTab } from '../ModelFullEditorModal';
 import SocialLinksBar from '../SocialLinksBar';
 import { buildSocialLinks } from '../../lib/socialLinks';
+import { formatClothingSizeFull, formatShoeSizeFull } from '../../lib/sizeCharts';
+import {
+  useI18n,
+  translateEthnicity,
+  translateEyeColor,
+  translateHairColor,
+  translateHairstyle,
+} from '../../lib/i18n';
 
 function loadModelLocations(modelId: string): LocationPeriod[] {
   try {
@@ -67,7 +75,7 @@ const LOC_CHIP = {
   upcoming: 'bg-sky-50 text-sky-700 border-sky-200',
   past: 'bg-neutral-100 text-neutral-600 border-neutral-200',
 };
-const LOC_LABEL = { current: 'Attuale', upcoming: 'In arrivo', past: 'Passato' };
+
 
 export default function DetailsTab({
   model,
@@ -78,6 +86,12 @@ export default function DetailsTab({
   onToast: (m: string) => void;
   onEditSection?: (tab: FullEditorTab) => void;
 }) {
+  const { lang, locale, tr } = useI18n();
+  const locLabels: Record<'current' | 'upcoming' | 'past', string> = {
+    current: tr('Attuale', 'Current'),
+    upcoming: tr('In arrivo', 'Upcoming'),
+    past: tr('Passato', 'Past'),
+  };
   const [locations, setLocations] = useState<LocationPeriod[]>(() => loadModelLocations(model.id));
   const [addOpen, setAddOpen] = useState(false);
   const [newCity, setNewCity] = useState('');
@@ -114,31 +128,27 @@ export default function DetailsTab({
     saveModelLocations(model.id, next);
   };
 
-  const shoeNum = parseInt(model.shoe, 10);
-  const shoeLabel = !model.shoe?.trim()
-    ? '—'
-    : Number.isFinite(shoeNum) && shoeNum > 0
-      ? `${model.shoe} EU · ${shoeNum - 33} US · ${(shoeNum - 3.5).toFixed(1).replace(/\.0$/, '')} UK`
-      : `${model.shoe} EU`;
-
-  const sizeParts = [model.sizes?.it, model.sizes?.us, model.sizes?.uk].filter(Boolean);
-  const sizesValue = sizeParts.length > 0
-    ? `${model.sizes?.it || '—'} / ${model.sizes?.us || '—'} / ${model.sizes?.uk || '—'}${model.cup ? ` · Coppa ${model.cup}` : ''}`
+  const shoeLabel = model.shoe?.trim() ? formatShoeSizeFull(model.shoe) : '—';
+  const clothingLabel = model.sizes?.it?.trim()
+    ? formatClothingSizeFull(model.sizes.it, model.division)
+    : '';
+  const sizesValue = clothingLabel
+    ? `${clothingLabel}${model.cup ? ` · Coppa ${model.cup}` : ''}`
     : (model.cup ? `Coppa ${model.cup}` : '—');
 
   const details: [string, string][] = [
-    ['Ethnicity / Etnia', model.ethnicity || '—'],
-    ['Hairstyle', model.hairstyle || '—'],
-    ['Tono pelle', model.skinTone || '—'],
-    ['Taglie (IT / US / UK)', sizesValue],
-    ['Peso', model.weightKg > 0 ? `${model.weightKg} kg` : '—'],
-    ['Denti', model.teethDesc || (model.traits?.teeth ? 'Denti perfetti / sorriso regolare' : '—')],
-    ['Piercing', model.traits?.piercings ? 'Sì' : 'No'],
-    ['Tatuaggi', model.traits?.tattoos ? (model.tattoosDesc || 'Sì') : 'No'],
-    ['Lentiggini', model.traits?.freckles ? 'Sì' : 'No'],
-    ['Cicatrici', model.traits?.scars ? 'Sì' : 'No'],
-    ['Sport / Skill', model.sportDesc || (model.skills?.length ? model.skills.join(', ') : '—')],
-    ['Lingue', model.languages?.length ? model.languages.join(', ') : '—'],
+    [tr('Ethnicity / Etnia', 'Ethnicity'), model.ethnicity ? translateEthnicity(model.ethnicity, lang) : '—'],
+    ['Hairstyle', model.hairstyle ? translateHairstyle(model.hairstyle, lang) : '—'],
+    [tr('Tono pelle', 'Skin tone'), model.skinTone || '—'],
+    [tr('Taglie (EU / US / UK)', 'Sizes (EU / US / UK)'), sizesValue],
+    [tr('Peso', 'Weight'), model.weightKg > 0 ? `${model.weightKg} kg` : '—'],
+    [tr('Denti', 'Teeth'), model.teethDesc || (model.traits?.teeth ? tr('Denti perfetti / sorriso regolare', 'Perfect teeth / even smile') : '—')],
+    [tr('Piercing', 'Piercings'), model.traits?.piercings ? tr('Sì', 'Yes') : 'No'],
+    [tr('Tatuaggi', 'Tattoos'), model.traits?.tattoos ? (model.tattoosDesc || tr('Sì', 'Yes')) : 'No'],
+    [tr('Lentiggini', 'Freckles'), model.traits?.freckles ? tr('Sì', 'Yes') : 'No'],
+    [tr('Cicatrici', 'Scars'), model.traits?.scars ? tr('Sì', 'Yes') : 'No'],
+    [tr('Sport / Skill', 'Sports / Skills'), model.sportDesc || (model.skills?.length ? model.skills.join(', ') : '—')],
+    [tr('Lingue', 'Languages'), model.languages?.length ? model.languages.join(', ') : '—'],
   ];
 
   const hasMotherAgency = Boolean((model.motherAgencyDetails?.name || model.motherAgency || '').trim());
@@ -149,29 +159,31 @@ export default function DetailsTab({
     <div className="space-y-6">
       <div>
         <div className="flex items-center justify-between mb-2.5">
-          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Misure & Caratteristiche</h3>
+          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">{tr('Misure & Caratteristiche', 'Measurements & Details')}</h3>
           {onEditSection && (
             <button
               onClick={() => onEditSection('misure')}
               className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E5E5E5] text-[11px] font-medium text-[#111111] hover:bg-[#F8F8F7]"
             >
-              <Edit3 className="w-3 h-3" /> Modifica Misure
+              <Edit3 className="w-3 h-3" /> {tr('Modifica Misure', 'Edit Measurements')}
             </button>
           )}
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          <MeasureRow label="Altezza" cm={model.heightCm} />
-          <MeasureRow label="Busto" cm={model.bust} />
-          <MeasureRow label="Vita" cm={model.waist} />
-          <MeasureRow label="Fianchi" cm={model.hips} />
+          <MeasureRow label={tr('Altezza', 'Height')} cm={model.heightCm} />
+          <MeasureRow label={tr('Busto', 'Bust')} cm={model.bust} />
+          <MeasureRow label={tr('Vita', 'Waist')} cm={model.waist} />
+          <MeasureRow label={tr('Fianchi', 'Hips')} cm={model.hips} />
           <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
-            <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">Scarpa</p>
+            <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">{tr('Scarpa', 'Shoes')}</p>
             <p className="text-[13px] font-semibold text-[#111111] mt-0.5">{shoeLabel}</p>
           </div>
           <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5]">
-            <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">Occhi / Capelli</p>
+            <p className="text-[10.5px] uppercase tracking-wider text-[#8A8A8A] font-medium">{tr('Occhi / Capelli', 'Eyes / Hair')}</p>
             <p className="text-[13px] font-semibold text-[#111111] mt-0.5">
-              {model.eyes || model.hair ? `${model.eyes || '—'} · ${model.hair || '—'}` : '—'}
+              {model.eyes || model.hair
+                ? `${model.eyes ? translateEyeColor(model.eyes, lang) : '—'} · ${model.hair ? translateHairColor(model.hair, lang) : '—'}`
+                : '—'}
             </p>
           </div>
         </div>
@@ -218,6 +230,57 @@ export default function DetailsTab({
 
       <div>
         <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+            {tr('Logistica & Alloggio', 'Logistics & Accommodation')}
+          </h3>
+          {onEditSection && (
+            <button
+              onClick={() => onEditSection('anagrafica')}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E5E5E5] text-[11px] font-medium text-[#111111] hover:bg-[#F8F8F7]"
+            >
+              <Edit3 className="w-3 h-3" /> {tr('Modifica', 'Edit')}
+            </button>
+          )}
+        </div>
+        <div className="grid sm:grid-cols-2 gap-2.5">
+          <div className="px-3.5 py-3 rounded-lg border border-[#E5E5E5] bg-white">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+              {tr('Città / Paese di Residenza', 'City / Country of Residence')}
+            </p>
+            <p className="text-[13px] font-semibold text-[#111111] mt-1">
+              {model.city?.trim() || '—'}
+            </p>
+            <p className="text-[10.5px] text-[#8A8A8A] mt-0.5">
+              {tr('Base abituale per valutare voli, treni o trasferte', 'Home base for flights, trains & travel planning')}
+            </p>
+          </div>
+          <div className={`px-3.5 py-3 rounded-lg border ${
+            model.status === 'in-town'
+              ? 'border-emerald-200 bg-emerald-50/40'
+              : 'border-[#E5E5E5] bg-white'
+          }`}>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A8A8A]">
+                {tr('Indirizzo Alloggio in In Town', 'In Town Accommodation / Address')}
+              </p>
+              {model.status === 'in-town' && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9.5px] font-bold">
+                  In Town
+                </span>
+              )}
+            </div>
+            <p className="text-[13px] font-semibold text-[#111111] mt-1">
+              {model.inTownAddress?.trim() || '—'}
+            </p>
+            <p className="text-[10.5px] text-[#8A8A8A] mt-0.5">
+              {tr('Usato per driver, ritiri e Call Sheet nei giorni In Town', 'Used for drivers, pickups & Call Sheets while In Town')}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between mb-2.5">
           <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Location & Viaggi</h3>
           <button
             onClick={() => setAddOpen(true)}
@@ -250,10 +313,10 @@ export default function DetailsTab({
                   <div className="flex-1 min-w-0">
                     <p className="text-[12.5px] font-semibold text-[#111111]">{l.city}</p>
                     <p className="text-[11px] text-[#8A8A8A]">
-                      {new Date(l.from).toLocaleDateString('it-IT')} → {l.to ? new Date(l.to).toLocaleDateString('it-IT') : 'in corso'}
+                      {new Date(l.from).toLocaleDateString(locale)} → {l.to ? new Date(l.to).toLocaleDateString(locale) : tr('in corso', 'ongoing')}
                     </p>
                   </div>
-                  <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${LOC_CHIP[l.kind]}`}>{LOC_LABEL[l.kind]}</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${LOC_CHIP[l.kind]}`}>{locLabels[l.kind]}</span>
                   <button onClick={() => removePeriod(l.id)} className="p-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity" aria-label="Rimuovi periodo">
                     <Trash2 className="w-3 h-3 text-[#B0B0B0] hover:text-red-500" />
                   </button>
@@ -302,6 +365,7 @@ export default function DetailsTab({
                     {model.motherAgencyDetails?.name || model.motherAgency}
                   </p>
                   <p className="text-[11px] text-[#8A8A8A]">
+                    {model.motherAgencyDetails?.fiscalArea ? `${TAX_RESIDENCE_AREA_LABELS[model.motherAgencyDetails.fiscalArea]} · ` : ''}
                     {model.motherAgencyDetails?.contactName ? `${model.motherAgencyDetails.contactName} · ` : ''}
                     {model.motherAgencyDetails?.email ? `${model.motherAgencyDetails.email} · ` : ''}
                     {typeof model.motherAgencyDetails?.commissionPct === 'number'
